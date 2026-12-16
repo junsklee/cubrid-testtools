@@ -12,6 +12,7 @@ public class TestRequest {
     private final String buildPackage;
     private final String requestId;
     private final String runMode;
+    private final boolean ramDisk;
     private final int minRuns;
     private final int maxRuns;
     private final Long timeBudgetMs;
@@ -28,6 +29,8 @@ public class TestRequest {
     private final int attemptNumber;
     private final String buildType;
     private final PredictedDemand predictedDemand;  // Resource predictions for enforcement
+    private final double observedPeakMemMb;  // set by the tester from its own stats, -1 if none
+    private final int caseTimeoutMinutes;    // set by the tester from its own stats, -1 if none
     private final String customShellScript;  // Custom script contents to execute instead of test
     private final String customShellScriptBase64; // The same as exact bytes (an EUC-KR case is not UTF-8 text)
     private final List<CustomAttachment> customAttachments; // Additional files for custom script mode
@@ -63,6 +66,7 @@ public class TestRequest {
         this.testName = json.optString("testName", null);
         this.containerName = json.optString("containerName", null);
         this.attemptNumber = json.optInt("attemptNumber", 1);
+        this.ramDisk = json.optBoolean("useRamDisk", false);
         org.json.JSONObject batch = json.optJSONObject("sqlBatch");
         if (batch != null && batch.optJSONArray("dirs") != null) {
             List<String> dirs = new java.util.ArrayList<>();
@@ -108,6 +112,8 @@ public class TestRequest {
 
         // Parse predicted demand for resource enforcement
         this.predictedDemand = PredictedDemand.fromRequest(json, null);
+        this.observedPeakMemMb = json.optDouble("observedPeakMemMb", -1.0);
+        this.caseTimeoutMinutes = json.optInt("caseTimeoutMinutes", -1);
     }
 
     private List<CustomAttachment> parseCustomAttachments(JSONObject json) {
@@ -170,9 +176,13 @@ public class TestRequest {
     public String getTestScript() { return testScript; }
     public String getTestName() { return testName; }
     public String getContainerName() { return containerName; }
+    public boolean isRamDisk() { return ramDisk; }
     public int getAttemptNumber() { return attemptNumber; }
     public String getBuildType() { return buildType; }
     public PredictedDemand getPredictedDemand() { return predictedDemand; }
+    public double getObservedPeakMemMb() { return observedPeakMemMb; }
+    /** Per-case shell timeout in minutes (shell_case_timeout_factor), or -1: the configured one. */
+    public int getCaseTimeoutMinutes() { return caseTimeoutMinutes; }
     public String getCustomShellScript() { return customShellScript; }
     public boolean hasCustomShellScript() {
         return (customShellScript != null && !customShellScript.isEmpty()) || customShellScriptBase64 != null;

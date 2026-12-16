@@ -100,7 +100,11 @@ public class SqlBatchDockerExecutor implements ExecutorStrategy {
         Path out = Files.createDirectories(ws.resolve("out"));
         int staged;
         try {
-            Path repoRoot = sqlTcSync.prepareRequestWorkspace(
+            // only read here: the shard's cases are copied out of it
+            Path repoRoot = config.isTcCheckoutShared()
+                ? sqlTcSync.prepareSharedCheckout(
+                    testLogger, request.getRequestId(), request.getSqlTcBranch(), request.getSqlTcCommit())
+                : sqlTcSync.prepareRequestWorkspace(
                 testLogger, request.getRequestId(), request.getSqlTcBranch(), request.getSqlTcCommit());
             staged = SqlBatch.stageShardTree(repoRoot, request.getSqlBatchDirs(), tree);
             CtpProvisioner.CtpPayload ctp = ctpProvisioner.preparePayload(request.getCtpSqlBaseSha(), testLogger);

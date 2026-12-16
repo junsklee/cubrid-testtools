@@ -709,11 +709,125 @@ public class BuilderConfig {
         return properties.getProperty(CTP_SQL_REPO, "https://github.com/CUBRID/cubrid-testtools.git");
     }
 
+    public boolean useEngineMergeForTestcases() {
+        String policy = properties.getProperty("tc_revision_policy", "branch").trim();
+        if ("engine_merge".equalsIgnoreCase(policy)) return true;
+        if ("branch".equalsIgnoreCase(policy)) return false;
+        throw new IllegalArgumentException("Unknown tc_revision_policy " + policy);
+    }
+
+    /** Read-only Docker testcase caches are opt-in. Direct and VM executors stay private. */
+    public boolean isTcCheckoutShared() {
+        return "shared".equalsIgnoreCase(properties.getProperty("tc_checkout_mode", "per_request").trim());
+    }
+
+    /** Store a pristine offline SQL environment and clone it on a reflink-capable filesystem. */
+    public boolean isSqlSeedEnabled() {
+        return Boolean.parseBoolean(properties.getProperty("sql_seed_enabled", "false").trim());
+    }
+
+    public int getShellRamSlots() {
+        return Integer.parseInt(properties.getProperty("shell_ram_slots", "0").trim());
+    }
+
     /**
-     * Directory listing of the official CUBRID builds (one directory per version, each with
-     * drop/CUBRID-&lt;version&gt;-Linux.x86_64[-debug].tar.gz). Requests naming officialBuilds are
-     * tested on those packages instead of building. Always ends with '/'.
+     * Host-pressure admission pause (GHA safety item 2; tester.HostPressure). Each limit 0 = off
+     * (the default); with all four 0 there is no gate.
      */
+    public long getAdmissionMemAvailFloorMb() {
+        return intProperty("admission_mem_avail_floor_mb", 0, 0, 10_000_000);
+    }
+
+    public int getAdmissionRamDeviceMaxPct() {
+        return intProperty("admission_ram_device_max_pct", 0, 0, 100);
+    }
+
+    public long getAdmissionDiskFreeMinGb() {
+        return intProperty("admission_disk_free_min_gb", 0, 0, 1_000_000);
+    }
+
+    public long getAdmissionSwapFreeMinMb() {
+        return intProperty("admission_swap_free_min_mb", 0, 0, 10_000_000);
+    }
+
+    /** Running tests below which the host-pressure gate never holds. */
+    public int getAdmissionHostFloor() {
+        return intProperty("admission_host_floor", 1, 1, 1000);
+    }
+
+    /** true: the host-pressure gate logs the pauses it would make and admits anyway. */
+    public boolean isAdmissionHostLogOnly() {
+        return Boolean.parseBoolean(properties.getProperty("admission_host_log_only", "false").trim());
+    }
+
+    /**
+     * Memory eviction (exec.MemoryEviction): under this MemAvailable (MiB) the tester stops one
+     * running Docker shell case and runs it again later. 0 = off (the default).
+     */
+    public long getShellEvictMemAvailFloorMb() {
+        return intProperty("shell_evict_mem_avail_floor_mb", 0, 0, 10_000_000);
+    }
+
+    /** How often one case may be stopped by the memory eviction. */
+    public int getShellEvictMaxPerCase() {
+        return intProperty("shell_evict_max_per_case", 2, 1, 10);
+    }
+
+    /** Least time between two memory evictions, except under half the floor. */
+    public int getShellEvictGapSeconds() {
+        return intProperty("shell_evict_gap_seconds", 10, 0, 3600);
+    }
+
+    /** A stopped case starts again after this wait whatever the memory. */
+    public int getShellEvictWaitMaxMinutes() {
+        return intProperty("shell_evict_wait_max_minutes", 30, 0, 24 * 60);
+    }
+
+    /** true: the memory eviction logs the case it would stop and stops nothing. */
+    public boolean isShellEvictLogOnly() {
+        return Boolean.parseBoolean(properties.getProperty("shell_evict_log_only", "false").trim());
+    }
+
+    /** Block device for the opt-in device-pressure admission gate (e.g. vda); empty disables it. */
+    public String getAdmissionIoDevice() {
+        return properties.getProperty("admission_io_device", "").trim();
+    }
+
+    /** Running tests below which the device-pressure gate never holds. */
+    public int getAdmissionIoFloor() {
+        return Integer.parseInt(properties.getProperty("admission_io_floor", "4").trim());
+    }
+
+    public double getAdmissionIoUtilPct() {
+        return Double.parseDouble(properties.getProperty("admission_io_util_pct", "90").trim());
+    }
+
+    public double getAdmissionIoAwaitMs() {
+        return Double.parseDouble(properties.getProperty("admission_io_await_ms", "15").trim());
+    }
+
+    public int getAdmissionIoWindowSeconds() {
+        return Integer.parseInt(properties.getProperty("admission_io_window_s", "5").trim());
+    }
+
+    /** Wait after each admission above the floor before the next, so the signal can react. */
+    public int getAdmissionIoSettleSeconds() {
+        return Integer.parseInt(properties.getProperty("admission_io_settle_s", "10").trim());
+    }
+
+    /** The settle wait applies only while the device is this busy and this slow (warm). */
+    public double getAdmissionIoSettleUtilPct() {
+        return Double.parseDouble(properties.getProperty("admission_io_settle_util_pct", "75").trim());
+    }
+
+    public double getAdmissionIoSettleAwaitMs() {
+        return Double.parseDouble(properties.getProperty("admission_io_settle_await_ms", "10").trim());
+    }
+
+    public Path getSqlBatchTimingsDir() {
+        return resolveConfigPath(properties.getProperty("sql_batch_timings_dir", "").trim());
+    }
+
     /**
      * sqlFullSuite runs as cubridci's gha-ci runs the SQL suite: shards of whole top-level sql/
      * directories, each one normal CTP SQL run on a tester, then the failed cases one by one.
@@ -745,6 +859,20 @@ public class BuilderConfig {
         return intProperty("sql_batch_rerun_max", 1000, 0, 100000);
     }
 
+    /**
+     * Failed shell cases re-run alone after the request's other cases (GHA safety item 1; see
+     * ShellRerun). The most failed cases of a request that are re-run; more failures than this and
+     * none is re-run. 0 (the default) = off.
+     */
+    public int getShellRerunFailedAloneMax() {
+        return intProperty("shell_rerun_failed_alone_max", 0, 0, 100000);
+    }
+
+    /** How many of those re-runs at a time (low load). */
+    public int getShellRerunFailedAloneParallel() {
+        return intProperty("shell_rerun_failed_alone_parallel", 2, 1, 64);
+    }
+
     /** A shard's wall clock on the tester. */
     public int getSqlBatchTimeoutMinutes() {
         return intProperty("sql_batch_timeout_minutes", 180, 10, 1440);
@@ -758,6 +886,29 @@ public class BuilderConfig {
         return intProperty("sql_batch_shard_mem_mb", 4096, 1024, 65536);
     }
 
+    /**
+     * Per-case shell timeout (GHA safety item 4; exec.CaseTimeout): a shell run's wall clock is
+     * this factor x the longest time the tester has observed for the case, kept within
+     * shell_case_timeout_min_minutes..shell_case_timeout_max_minutes and never above
+     * test_read_timeout_minutes. 0 = off (the default): every case keeps test_read_timeout_minutes.
+     */
+    public int getShellCaseTimeoutFactor() {
+        return intProperty("shell_case_timeout_factor", 0, 0, 100);
+    }
+
+    public int getShellCaseTimeoutMinMinutes() {
+        return intProperty("shell_case_timeout_min_minutes", 15, 1, 100_000);
+    }
+
+    public int getShellCaseTimeoutMaxMinutes() {
+        return intProperty("shell_case_timeout_max_minutes", 90, 1, 100_000);
+    }
+
+    /** --pids-limit for each shell test container; 0 = not set (the default). */
+    public int getShellContainerPidsLimit() {
+        return intProperty("shell_container_pids_limit", 0, 0, 10_000_000);
+    }
+
     private int intProperty(String key, int dflt, int min, int max) {
         int value;
         try {
@@ -768,6 +919,11 @@ public class BuilderConfig {
         return Math.max(min, Math.min(max, value));
     }
 
+    /**
+     * Directory listing of the official CUBRID builds (one directory per version, each with
+     * drop/CUBRID-&lt;version&gt;-Linux.x86_64[-debug].tar.gz). Requests naming officialBuilds are
+     * tested on those packages instead of building. Always ends with '/'.
+     */
     public String getOfficialBuildStoreUrl() {
         String raw = properties.getProperty(OFFICIAL_BUILD_STORE_URL, OfficialBuilds.DEFAULT_STORE_URL).trim();
         if (raw.isEmpty()) {
@@ -1054,6 +1210,107 @@ public class BuilderConfig {
     }
 
     /**
+     * Requests the Builder works on at once (default 1, as before). At 1 a request that needs no
+     * build (an official or cached one) still waits for the whole of every request before it: 48%
+     * of all the time users waited (docs/perf/PLAN.md). Above 1, only one heavy request (a full
+     * suite, or heavy_request_units or more build x test units) runs at a time, because each
+     * request plans tester capacity and SQL shards for itself; light requests run beside it and
+     * are admitted test by test by the tester, whose reservations are shared by all requests.
+     * Builds themselves stay one at a time (one build workspace).
+     */
+    public int getMaxConcurrentRequests() {
+        return intProperty("max_concurrent_requests", 1, 1, 64);
+    }
+
+    /**
+     * request_slot_sharing=fair: requests running side by side share the tester slots. A request
+     * holding its share (slots / requests with work) leaves a freed slot to a request holding
+     * less, for at most request_slot_yield_seconds per slot. Default "none": each request takes
+     * whatever slot it sees free, as before, which lets a running suite keep every slot.
+     */
+    public boolean isRequestSlotSharingFair() {
+        return "fair".equalsIgnoreCase(properties.getProperty("request_slot_sharing", "none").trim());
+    }
+
+    public int getRequestSlotYieldSeconds() {
+        return intProperty("request_slot_yield_seconds", 20, 1, 600);
+    }
+
+    /**
+     * shell_overlay_volatile=true: Docker shell runs mount their scratch overlay with the overlayfs
+     * "volatile" option, which skips fsync on it. Unlike a RAM disk the files stay on disk, so free
+     * space is unchanged. Off by default; a hypothesis under benchmark (docs/perf/PLAN.md 3.3).
+     */
+    public boolean isShellOverlayVolatile() {
+        return Boolean.parseBoolean(properties.getProperty("shell_overlay_volatile", "false").trim());
+    }
+
+    /**
+     * shell_scratch_dir: host directory that holds each Docker shell run's scratch layer (the
+     * overlay's upper layer and the run's databases) instead of the tester's work directory.
+     * Meant for a filesystem on a compressed RAM block device. Empty (default): unchanged.
+     */
+    public String getShellScratchDir() {
+        return properties.getProperty("shell_scratch_dir", "").trim();
+    }
+
+    /**
+     * shell_scratch_max_used_percent: a run starts on shell_scratch_dir only while the compressed
+     * RAM device under it uses less than this share of its memory limit; otherwise the run stays
+     * on the work directory. 0 turns the check off. No effect when the directory is not on such
+     * a device or the device has no limit.
+     */
+    public int getShellScratchMaxUsedPercent() {
+        return intProperty("shell_scratch_max_used_percent", 70, 0, 100);
+    }
+
+    /**
+     * shell_scratch_max_case_write_mb: a run whose predicted write volume (predicted write rate x
+     * predicted duration) is above this many MiB stays on the work directory instead of
+     * shell_scratch_dir. 0 (default): no such check. A run without a prediction is not judged.
+     */
+    public long getShellScratchMaxCaseWriteMb() {
+        try {
+            return Math.max(0L, Long.parseLong(properties.getProperty("shell_scratch_max_case_write_mb", "0").trim()));
+        } catch (NumberFormatException e) {
+            return 0L;
+        }
+    }
+
+    /**
+     * shell_container_prestart=true: while a Docker shell run is in flight, one more container
+     * with the same docker run arguments is started and waits for the request's next run, which
+     * then skips docker create and start. One container per run as before, none is reused.
+     * Default false.
+     */
+    public boolean isShellContainerPrestart() {
+        return Boolean.parseBoolean(properties.getProperty("shell_container_prestart", "false").trim());
+    }
+
+    /**
+     * shell_release_slot_at_script_end=true: a Docker shell run is reported when its script has
+     * ended; container exit, removal and directory cleanup finish in the background.
+     * Default false.
+     */
+    public boolean isShellReleaseSlotAtScriptEnd() {
+        return Boolean.parseBoolean(properties.getProperty("shell_release_slot_at_script_end", "false").trim());
+    }
+
+    /** Build x test units from which a request counts as heavy (see max_concurrent_requests). */
+    public int getHeavyRequestUnits() {
+        return intProperty("heavy_request_units", 20, 2, 100000);
+    }
+
+    /**
+     * Runs of one fixed-runs test that a Docker tester may execute at once; 1 (default) runs them
+     * one after another, as before. Every run beyond the first takes its own reservation, so it
+     * starts only when the node admits it. A request can lower it with "attemptParallelism".
+     */
+    public int getAttemptParallelism() {
+        return intProperty("attempt_parallelism", 1, 1, 16);
+    }
+
+    /**
      * With ccache: build every commit as version x.y.z.0000-0000000 rather than its own
      * (commit count and hash, as regression builds report). Faster across commits (ccache direct
      * mode), but a case that prints or checks its build string sees zeros.
@@ -1150,6 +1407,40 @@ public class BuilderConfig {
      * If set, this overrides the predicted demand value.
      * @return Memory limit in MB, or null to use predicted demand
      */
+    /**
+     * Source of the container memory limit when docker_enforce_memory_limits=true: "predicted"
+     * (default; the configured docker_memory_limit_mb, else the predicted demand) or "peak" (the
+     * tester's observed peak for the test x docker_memory_limit_peak_factor, at least
+     * docker_memory_limit_floor_mb; tests without an observed peak fall back to the configured
+     * limit, or run unlimited).
+     */
+    public boolean isDockerMemoryLimitFromPeak() {
+        return "peak".equalsIgnoreCase(properties.getProperty("docker_memory_limit_source", "predicted").trim());
+    }
+
+    /**
+     * admission_memory_source: what the tester reserves for a test's memory when it admits it.
+     * "predicted" (default, unchanged) is the builder's prediction, which at high confidence is the
+     * test's mean memory. "peak" raises it to the tester's own observed peak for the test x
+     * admission_memory_peak_factor, so that tests whose peaks would not fit together are not
+     * started together. Tests the tester has not measured keep the prediction.
+     */
+    public boolean isAdmissionMemoryFromPeak() {
+        return "peak".equalsIgnoreCase(properties.getProperty("admission_memory_source", "predicted").trim());
+    }
+
+    public double getAdmissionMemoryPeakFactor() {
+        return Double.parseDouble(properties.getProperty("admission_memory_peak_factor", "1.0").trim());
+    }
+
+    public double getDockerMemoryLimitPeakFactor() {
+        return Double.parseDouble(properties.getProperty("docker_memory_limit_peak_factor", "2.0").trim());
+    }
+
+    public long getDockerMemoryLimitFloorMb() {
+        return Long.parseLong(properties.getProperty("docker_memory_limit_floor_mb", "512").trim());
+    }
+
     public Integer getDockerMemoryLimitMb() {
         String value = properties.getProperty(DOCKER_MEMORY_LIMIT_MB);
         if (value == null || value.trim().isEmpty()) {
@@ -1624,6 +1915,29 @@ public class BuilderConfig {
 
     public double getSchedulingWeightAgeBoost() {
         return Double.parseDouble(properties.getProperty(SCHEDULING_WEIGHT_AGE_BOOST, "0.10"));
+    }
+
+    /**
+     * How the Builder corrects a tester's last /health snapshot between polls.
+     * {@code grace} (default): its own dispatches count as extra load until a snapshot arrives
+     * 10 s after them; a test that returned still counts as running until the next poll.
+     * {@code exact}: dispatches count until a snapshot requested after them (1 s grace), a returned
+     * test frees its slot and predicted CPU/memory at once, its own tests in flight are never
+     * undercounted, and the scheduler wakes when a test returns instead of sleeping 5 s.
+     * Every eligibility and headroom check is unchanged; only their inputs are fresher.
+     */
+    /**
+     * Order in which pending tests of a request are offered for placement. {@code weighted} (default):
+     * 80% of picks try the longest elephant first, 20% the shortest mouse first
+     * (scheduling_elephant_weight). {@code longest}: always the longest predicted duration among
+     * elephants and mice, ties by path; tests that fit no node are skipped (backfilled) as before.
+     */
+    public boolean isLongestFirstOrder() {
+        return "longest".equalsIgnoreCase(properties.getProperty("scheduling_order", "weighted").trim());
+    }
+
+    public boolean isExactSlotAccounting() {
+        return "exact".equalsIgnoreCase(properties.getProperty("scheduling_slot_accounting", "grace").trim());
     }
 
     public long getSchedulingNodePollIntervalSeconds() {

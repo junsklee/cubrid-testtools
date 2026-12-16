@@ -411,6 +411,15 @@
                         </div>
                     </div>
                     
+                    <div class="form-group" id="shellStorageSection">
+                        <label class="form-label" for="shellStorage">Docker shell storage</label>
+                        <select class="form-select" id="shellStorage">
+                            <option value="disk">Disk only</option>
+                            <option value="auto">Auto</option>
+                            <option value="ramdisk">RAM disk only</option>
+                        </select>
+                        <p class="segment-note">Auto uses available RAM slots and confirms any non-pass on disk. RAM disk only reports a capacity error when no slot is free.</p>
+                    </div>
                     <div class="form-group" id="reuseArtifactsSection">
                         <label class="form-label">
                             Re-use Artifacts

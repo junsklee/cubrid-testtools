@@ -3,6 +3,7 @@
  */
 package com.navercorp.cubridqa.builder;
 
+import com.navercorp.cubridqa.builder.git.EngineMerge;
 import com.navercorp.cubridqa.builder.logging.RequestIds;
 import com.navercorp.cubridqa.builder.consumer.ConsumerPool;
 import com.navercorp.cubridqa.builder.exec.SqlBatch;
@@ -111,6 +112,15 @@ public class BuilderTask {
     private volatile Set<String> duplicateShellBasenames = Collections.emptySet();
     // Packages this request tests with; build-directory rotation keeps them while it runs
     private final Set<String> packagesInUse = ConcurrentHashMap.newKeySet();
+
+    // Requests run side by side (max_concurrent_requests), and these are shared by all of them:
+    // the CUBRID checkout (fetch, checkout -B, PR refs), each testcase repo's FETCH_HEAD, and the
+    // build of one commit, which a second request must wait for and then find in the cache.
+    private static final Object CUBRID_REPO_LOCK = new Object();
+    private static final Object SHELL_TC_REPO_LOCK = new Object();
+    private static final Object SQL_TC_REPO_LOCK = new Object();
+    private static final ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock> BUILD_KEY_LOCKS =
+        new ConcurrentHashMap<>();
     private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
     private final AtomicBoolean deleteLogsOnCancel = new AtomicBoolean(false);
     private final Set<HttpURLConnection> inflightConnections = ConcurrentHashMap.newKeySet();
@@ -210,16 +220,30 @@ public class BuilderTask {
             String cubridBranch = getCubridBranch();
             taskLogger.info("Using CUBRID branch: " + cubridBranch);
             boolean sqlMode = "sql".equals(request.optString("testType", "shell"));
+            EngineMerge merge = null;
+            if (!buildOnly && config.useEngineMergeForTestcases()) {
+                // A request has one TC checkout and one suite manifest. Never silently
+                // apply one engine's cutoff to a different build or a live PR.
+                if (prNumber != null || this.buildsTotal != 1) {
+                    throw new IllegalArgumentException("engine_merge requires one merged engine per request");
+                }
+                String revision = officialVersions == null ? commits.getString(0)
+                    : OfficialBuilds.commitOf(officialVersions.get(0));
+                merge = new EngineMerge(new File(config.getCubridSrcDir()), revision);
+                request.put("tcEngineCommit", merge.engine);
+                request.put("tcEngineMergeEpoch", merge.epoch);
+                taskLogger.info("Testcase cutoff for " + merge.engine + " is " + java.time.Instant.ofEpochSecond(merge.epoch));
+            }
             ShellTcResolution shellTcResolution = null;
             if (!buildOnly && !sqlMode) {
-                shellTcResolution = resolveShellTcReference();
+                shellTcResolution = resolveShellTcReference(merge);
                 taskLogger.info(String.format("Using shell testcase branch %s at commit %s via remote %s",
                     shellTcResolution.branch,
                     shellTcResolution.commit.substring(0, Math.min(12, shellTcResolution.commit.length())),
                     shellTcResolution.remote));
             }
             if (!buildOnly && sqlMode) {
-                ShellTcResolution sqlTcResolution = resolveSqlTcReference();
+                ShellTcResolution sqlTcResolution = resolveSqlTcReference(merge);
                 taskLogger.info(String.format("Using SQL testcase branch %s at commit %s via remote %s",
                     sqlTcResolution.branch,
                     sqlTcResolution.commit.substring(0, Math.min(12, sqlTcResolution.commit.length())),
@@ -476,6 +500,11 @@ public class BuilderTask {
                 distributeTestsLegacy(builtPackages, tests, workerCapacities, dispatchCounts, finalBuildType, testRequestId, totalTestExecutions, testersUsed);
             }
             
+            // Failed shell cases once more, alone (off unless shell_rerun_failed_alone_max > 0)
+            if (!consumerMode && !(sqlFullSuite && config.isSqlFullSuiteBatch())) {
+                rerunFailedShellCasesAlone(builtPackages, workerIps, finalBuildType, testRequestId, testersUsed);
+            }
+
             // Send finalize requests to all testers that received tests for this requestId
             if (testRequestId != null && !testRequestId.isEmpty() && !testersUsed.isEmpty()) {
                 checkCancelled("before_finalize_requests");
@@ -625,7 +654,34 @@ public class BuilderTask {
         }
     }
 
-    private ShellTcResolution resolveShellTcReference() {
+    private String fetchTestcaseRevision(ProcessBuilder pb, String remote, String branch, EngineMerge merge)
+            throws IOException, InterruptedException {
+        if (merge == null) {
+            executeCommand(pb, "git", "fetch", remote, branch);
+            return executeCommandAndGetOutput(pb, "git", "rev-parse", "FETCH_HEAD").trim();
+        }
+        // The tester may fetch in the same repository. Never select from its FETCH_HEAD.
+        executeCommand(pb, "git", "check-ref-format", "refs/heads/" + branch);
+        String ref = "refs/builder-tester/" + UUID.randomUUID();
+        executeCommand(pb, "git", "fetch", "--no-tags", remote, "refs/heads/" + branch + ":" + ref);
+        try {
+            String tip = executeCommandAndGetOutput(pb, "git", "rev-parse", "--verify", ref).trim();
+            String revision = merge.at(pb.directory(), tip);
+            taskLogger.info("Selected testcase " + branch + " at " + revision + " from " + tip);
+            request.put("tcBranchTip", tip);
+            return revision;
+        } finally {
+            executeCommand(pb, "git", "update-ref", "-d", ref);
+        }
+    }
+
+    private ShellTcResolution resolveShellTcReference(EngineMerge merge) {
+        synchronized (SHELL_TC_REPO_LOCK) {
+            return resolveShellTcReferenceLocked(merge);
+        }
+    }
+
+    private ShellTcResolution resolveShellTcReferenceLocked(EngineMerge merge) {
         try {
             File repoRoot = new File(config.getShellTcDir());
             if (!repoRoot.exists() || !repoRoot.isDirectory()) {
@@ -643,8 +699,7 @@ public class BuilderTask {
 
             String remote = selectShellTcRemote(pb, branch);
             taskLogger.info(String.format("Resolving shell testcase branch '%s' via remote '%s'", branch, remote));
-            executeCommand(pb, "git", "fetch", remote, branch);
-            String commit = executeCommandAndGetOutput(pb, "git", "rev-parse", "FETCH_HEAD").trim();
+            String commit = fetchTestcaseRevision(pb, remote, branch, merge);
             if (commit.isEmpty()) {
                 throw new RuntimeException("Failed to resolve testcase commit for branch " + branch);
             }
@@ -669,7 +724,13 @@ public class BuilderTask {
         return sqlTcBranch.isEmpty() ? configuredDefault : sqlTcBranch;
     }
 
-    private ShellTcResolution resolveSqlTcReference() {
+    private ShellTcResolution resolveSqlTcReference(EngineMerge merge) {
+        synchronized (SQL_TC_REPO_LOCK) {
+            return resolveSqlTcReferenceLocked(merge);
+        }
+    }
+
+    private ShellTcResolution resolveSqlTcReferenceLocked(EngineMerge merge) {
         try {
             File repoRoot = new File(config.getSqlTcDir());
             if (!repoRoot.exists() || !repoRoot.isDirectory()) {
@@ -687,8 +748,7 @@ public class BuilderTask {
 
             String remote = selectTcRemote(pb, branch, config.getSqlTcPreferredRemote());
             taskLogger.info(String.format("Resolving SQL testcase branch '%s' via remote '%s'", branch, remote));
-            executeCommand(pb, "git", "fetch", remote, branch);
-            String commit = executeCommandAndGetOutput(pb, "git", "rev-parse", "FETCH_HEAD").trim();
+            String commit = fetchTestcaseRevision(pb, remote, branch, merge);
             if (commit.isEmpty()) {
                 throw new RuntimeException("Failed to resolve SQL testcase commit for branch " + branch);
             }
@@ -765,6 +825,12 @@ public class BuilderTask {
     }
 
     private PRResolution resolvePullRequest(int prNumber, String cubridBranch) {
+        synchronized (CUBRID_REPO_LOCK) {
+            return resolvePullRequestLocked(prNumber, cubridBranch);
+        }
+    }
+
+    private PRResolution resolvePullRequestLocked(int prNumber, String cubridBranch) {
         try {
             File repoRoot = new File(config.getCubridSrcDir());
             ProcessBuilder pb = new ProcessBuilder();
@@ -1027,6 +1093,7 @@ public class BuilderTask {
                 break;
             }
 
+            java.util.concurrent.locks.ReentrantLock buildKeyLock = null;
             try {
                 // Set the request context
                 if (requestId != null) {
@@ -1051,6 +1118,18 @@ public class BuilderTask {
                 // Check build cache first
                 String baselineShort = baselineToken.substring(0, Math.min(7, baselineToken.length()));
                 String cacheKey = normalizedCommit + "_" + buildType + "_" + baselineShort;
+                // Another request may be building this very commit: wait for it, then use its package
+                java.util.concurrent.locks.ReentrantLock keyLock =
+                    BUILD_KEY_LOCKS.computeIfAbsent(cacheKey, k -> new java.util.concurrent.locks.ReentrantLock());
+                while (!keyLock.tryLock(1, java.util.concurrent.TimeUnit.SECONDS)) {
+                    if (isCancelRequested()) {
+                        break;
+                    }
+                }
+                if (!keyLock.isHeldByCurrentThread()) {
+                    break;
+                }
+                buildKeyLock = keyLock;
                 String cachedPackage = buildCache.get(cacheKey);
 
                 if (cachedPackage != null && new File(cachedPackage).exists()) {
@@ -1156,6 +1235,15 @@ public class BuilderTask {
                 builtPackages.put(commit, "");
                 progress.put(commit, -1);
             } finally {
+                // In use from here on: a package found in the cache is otherwise unprotected from
+                // the clean-up every new request triggers until this request's tests start
+                String ready = builtPackages.get(commit);
+                if (ready != null && !ready.isEmpty()) {
+                    packagesInUse.add(ready);
+                }
+                if (buildKeyLock != null) {
+                    buildKeyLock.unlock();
+                }
                 RequestContext.clear();
             }
         }
@@ -1955,9 +2043,14 @@ public class BuilderTask {
         return name.length() > 0 ? name.toString() : p.replaceAll("[^a-zA-Z0-9_.-]", "_");
     }
 
+    /** Internal marker on an error result: the tester never answered, so its slot state is unknown. */
+    private static final String RESPONSE_UNCERTAIN = "_responseUncertain";
+
     private JSONObject runTest(String commit, String buildPackage, String testPath,
                                String workerIp, String baselineKey, String buildType, TestInstance testInstance) {
         HttpURLConnection conn = null;
+        // True once the tester answered with a status line: it releases the slot before responding.
+        boolean responded = false;
         try {
             checkCancelled("before_run_test");
             String baselineToken = (baselineKey == null || baselineKey.trim().isEmpty()) ? "unknown" : baselineKey;
@@ -2101,9 +2194,14 @@ public class BuilderTask {
                 .put("expectedBuildVersion", shortSha(commit))
                 .put("buildType", buildType != null ? buildType : "release")  // Add build type for container naming
                 .put("keepAlive", false)
+                .put("shellStorage", request.optString("shellStorage", "disk"))
                 .put("runMode", runModeOverride)
                 .put("minRuns", minRunsOverride)
                 .put("maxRuns", maxRunsOverride);
+            // The tester reads this from each test it is sent, not from the user's request
+            if (request.has("attemptParallelism")) {
+                testRequest.put("attemptParallelism", request.optInt("attemptParallelism", 1));
+            }
 
             // Optional time budget
             if (timeBudgetOverride != null) {
@@ -2284,6 +2382,7 @@ public class BuilderTask {
                 }
 
                 httpStatus = conn.getResponseCode();
+                responded = true;
                 contentType = conn.getHeaderField("Content-Type");
                 ByteArrayOutputStream bodyBuffer = new ByteArrayOutputStream();
                 try (InputStream is = (httpStatus >= 200 && httpStatus < 300) ? conn.getInputStream() : conn.getErrorStream()) {
@@ -2378,6 +2477,10 @@ public class BuilderTask {
                 .put("status", responseJson.optString("status", "unknown"))
                 .put("message", responseJson.optString("message", ""));
 
+            if (responseJson.has("storageRuns")) {
+                result.put("shellStorage", request.optString("shellStorage", "disk"));
+                result.put("storageRuns", responseJson.getJSONArray("storageRuns"));
+            }
             // Copy flaky and attempts information if present
             if (responseJson.has("flaky")) {
                 result.put("flaky", responseJson.getBoolean("flaky"));
@@ -2385,7 +2488,14 @@ public class BuilderTask {
             if (responseJson.has("attempts")) {
                 result.put("attempts", responseJson.getInt("attempts"));
             }
-            
+            // shell_evict_mem_avail_floor_mb on the tester: runs stopped under memory pressure and run again
+            if (responseJson.has("memoryEvictions")) {
+                result.put("memoryEvictions", responseJson.optInt("memoryEvictions"));
+                if (responseJson.has("memoryEvictionLog")) {
+                    result.put("memoryEvictionLog", responseJson.getJSONArray("memoryEvictionLog"));
+                }
+            }
+
             // Save log files received via multipart
             if (!logFiles.isEmpty()) {
                 try {
@@ -2674,7 +2784,9 @@ public class BuilderTask {
                 .put("commit", commit)
                 .put("test", testPath)
                 .put("status", "error")
-                .put("message", e.getMessage());
+                .put("message", e.getMessage())
+                // No response: the tester may still hold the slot (read by the smart-scheduling caller)
+                .put(RESPONSE_UNCERTAIN, !responded);
         } finally {
             if (conn != null) {
                 inflightConnections.remove(conn);
@@ -2814,6 +2926,12 @@ public class BuilderTask {
     }
     
     private void setupCubridRepository(String cubridBranch) throws Exception {
+        synchronized (CUBRID_REPO_LOCK) {
+            setupCubridRepositoryLocked(cubridBranch);
+        }
+    }
+
+    private void setupCubridRepositoryLocked(String cubridBranch) throws Exception {
         File srcDir = new File(config.getCubridSrcDir());
         
         if (!srcDir.exists()) {
@@ -3588,6 +3706,15 @@ public class BuilderTask {
             cases.add(tests.getString(i));
         }
         List<SqlFullSuite.Shard> plan = SqlFullSuite.planShards(cases, config.getSqlBatchShards());
+        Path history = config.getSqlBatchTimingsDir();
+        if (history != null && "docker".equals(request.optString("executionMode", "docker"))) {
+            try {
+                int known = SqlFullSuite.orderByHistory(plan, history);
+                taskLogger.info("SQL duration history matched " + known + " of " + cases.size() + " cases");
+            } catch (IOException | IllegalArgumentException e) {
+                taskLogger.warning("Keeping default SQL shard order: " + e.getMessage());
+            }
+        }
         batchShards.clear();
         for (SqlFullSuite.Shard shard : plan) {
             batchShards.put(shard.label(), shard);
@@ -3793,6 +3920,132 @@ public class BuilderTask {
      * Notes on a re-run case's result what its batch said: a pass alone after a batch nok is a
      * case whose outcome depends on what ran before it (marked flaky, as mixed attempts are).
      */
+    /**
+     * GHA safety item 1 (ShellRerun): after the request's other cases, its failed shell cases run
+     * once more, alone, at most shell_rerun_failed_alone_parallel at a time; the suite run's logs
+     * are kept under tests/suite-run/ and its verdict in the result's suiteRun.
+     */
+    private void rerunFailedShellCasesAlone(Map<String, String> builtPackages, List<String> workerIps,
+                                            String buildType, String testRequestId, Set<String> testersUsed) {
+        int max = config.getShellRerunFailedAloneMax();
+        if (max <= 0 || isCancelRequested() || workerIps == null || workerIps.isEmpty()) {
+            return;
+        }
+        int candidates = 0;
+        synchronized (results) {
+            for (JSONObject r : results) {
+                if (ShellRerun.isCandidate(r)) {
+                    candidates++;
+                }
+            }
+        }
+        List<JSONObject> chosen = ShellRerun.select(results, max);
+        if (chosen.isEmpty()) {
+            if (candidates > max) {
+                taskLogger.warning(String.format("%d shell case(s) failed, over shell_rerun_failed_alone_max (%d):"
+                    + " none is re-run alone", candidates, max));
+            }
+            return;
+        }
+        Path testsDir = null;
+        if (testRequestId != null && config.isRequestGroupingEnabled()) {
+            try {
+                testsDir = Paths.get(RequestLogManager.getInstance().createRequestSubdir(testRequestId, "tests"));
+            } catch (Exception e) {
+                taskLogger.warning("Shell re-run: no tests dir (" + e.getMessage() + "); suite-run logs may be overwritten");
+            }
+        }
+        int parallel = Math.min(chosen.size(), config.getShellRerunFailedAloneParallel());
+        taskLogger.info(String.format("Re-running %d failed shell case(s) alone, %d at a time", chosen.size(), parallel));
+        final Path dir = testsDir;
+        AtomicInteger next = new AtomicInteger();
+        AtomicInteger passedAlone = new AtomicInteger();
+        AtomicInteger skippedCore = new AtomicInteger();
+        ExecutorService pool = Executors.newFixedThreadPool(parallel);
+        try {
+            List<Future<?>> running = new ArrayList<>();
+            for (int i = 0; i < chosen.size(); i++) {
+                final JSONObject r = chosen.get(i);
+                running.add(pool.submit(() -> {
+                    if (testRequestId != null) {
+                        RequestContext.setRequestId(testRequestId);
+                    }
+                    try {
+                        if (isCancelRequested()) {
+                            return;
+                        }
+                        String commit = r.optString("commit");
+                        String test = r.getString("test");
+                        String buildPackage = null;
+                        for (Map.Entry<String, String> b : builtPackages.entrySet()) {
+                            if (b.getKey().equals(commit) || b.getKey().startsWith(commit) || commit.startsWith(b.getKey())) {
+                                buildPackage = b.getValue();
+                                break;
+                            }
+                        }
+                        if (buildPackage == null || buildPackage.isEmpty()) {
+                            return;
+                        }
+                        String name = buildShellTestName(test, duplicateShellBasenames).replaceAll("[^a-zA-Z0-9_.-]", "_");
+                        List<Path> moved;
+                        try {
+                            moved = ShellRerun.moveSuiteRunFiles(dir, shortSha(commit), name);
+                        } catch (IOException e) {
+                            taskLogger.warning("Shell re-run of " + test + " skipped: suite-run logs not kept (" + e.getMessage() + ")");
+                            return;
+                        }
+                        JSONObject suite = ShellRerun.suiteRecord(r, dir);
+                        if (ShellRerun.mentionsCore(moved)) {
+                            skippedCore.incrementAndGet();
+                            synchronized (results) {
+                                r.put("suiteRun", suite);
+                                if (r.has("logPath") && suite.has("logPath")) {
+                                    r.put("logPath", suite.getString("logPath"));
+                                }
+                                r.put("rerunAlone", "skipped: " + ShellRerun.CORE_MARK);
+                            }
+                            return;
+                        }
+                        String worker = workerIps.get(next.getAndIncrement() % workerIps.size());
+                        testersUsed.add(worker);
+                        this.currentTest = "re-run alone: " + test;
+                        JSONObject alone;
+                        try {
+                            alone = runTest(commit, buildPackage, test, worker, this.baselineKey, buildType, null);
+                            alone.remove(RESPONSE_UNCERTAIN);
+                        } catch (CancelledException e) {
+                            return;
+                        } catch (Exception e) {
+                            alone = new JSONObject().put("status", "execution_error").put("message", String.valueOf(e.getMessage()));
+                        }
+                        synchronized (results) {
+                            ShellRerun.merge(r, suite, alone);
+                        }
+                        if ("pass".equals(alone.optString("status"))) {
+                            passedAlone.incrementAndGet();
+                        }
+                        taskLogger.info(String.format("Shell re-run alone: %s on %s: %s", test, worker, alone.optString("status")));
+                    } finally {
+                        RequestContext.clear();
+                    }
+                }));
+            }
+            for (Future<?> f : running) {
+                try {
+                    f.get();
+                } catch (ExecutionException e) {
+                    taskLogger.log(Level.WARNING, "A shell re-run failed", e.getCause());
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            pool.shutdownNow();
+        }
+        taskLogger.info(String.format("Shell re-run alone: %d case(s), %d passed alone, %d not re-run (core file)",
+            chosen.size(), passedAlone.get(), skippedCore.get()));
+    }
+
     private void markRerunResults(String commit, Set<String> rerunCases, Map<String, String> rerunWhy) {
         synchronized (results) {
             for (JSONObject r : results) {
@@ -4009,6 +4262,9 @@ public class BuilderTask {
             config
         );
         nodeDirectory.start();
+        taskLogger.info("[Smart Scheduling] Slot accounting: " + (nodeDirectory.isExactAccounting()
+            ? "exact (returned tests free their slot at once; wake on completion)"
+            : "grace (snapshot less dispatches of the last 10 s; 5 s retry sleep)"));
         // Seed snapshots before offering thousands of tests
         nodeDirectory.pollNow();
         if (nodeDirectory.getHealthyNodes().isEmpty()) {
@@ -4195,6 +4451,8 @@ public class BuilderTask {
 
         ExecutorService testExecutor = Executors.newFixedThreadPool(totalPeak);
         Semaphore capacitySemaphore = new Semaphore(totalHeavy);
+        // Released whenever a dispatched test returns: wakes a scheduler waiting for capacity at once.
+        final Semaphore completionSignal = new Semaphore(0);
         final AtomicInteger currentTotalPermits = new AtomicInteger(totalHeavy);
         Map<String, Boolean> workerSawHeavy = new ConcurrentHashMap<>();
         List<Future<?>> inflightTests = Collections.synchronizedList(new ArrayList<>());
@@ -4203,6 +4461,16 @@ public class BuilderTask {
         int noEligibleCount = 0;
         long idleSinceNanos = -1L;  // since when nothing could be placed while nothing was running
         final long stallTimeoutNanos = TimeUnit.SECONDS.toNanos(config.getSchedulingStallTimeoutSeconds());
+        // request_slot_sharing=fair: requests running side by side share the tester slots
+        final RequestSlotShare slotShare = config.isRequestSlotSharingFair() ? RequestSlotShare.SHARED : null;
+        final int slotShareTotal = totalPeak;
+        final long slotYieldNanos = TimeUnit.SECONDS.toNanos(config.getRequestSlotYieldSeconds());
+        long yieldSinceNanos = -1L;  // since when a free slot has been left to another request
+        if (slotShare != null) {
+            slotShare.join(taskId, completionSignal);
+            taskLogger.info("[Smart Scheduling] Slot sharing: fair (" + slotShareTotal
+                + " slots shared with the requests running beside this one)");
+        }
         try {
             while (scheduler.hasPending()) {
                 if (isCancelRequested()) {
@@ -4254,6 +4522,28 @@ public class BuilderTask {
                     break;
                 }
 
+                if (slotShare != null && slotShare.shouldYield(taskId, slotShareTotal)) {
+                    long now = System.nanoTime();
+                    if (yieldSinceNanos < 0) {
+                        yieldSinceNanos = now;
+                        taskLogger.info("[Smart Scheduling] Leaving a free slot to a request that holds less than its share");
+                    }
+                    if (now - yieldSinceNanos < slotYieldNanos) {
+                        capacitySemaphore.release();
+                        try {
+                            completionSignal.tryAcquire(1, TimeUnit.SECONDS);
+                            completionSignal.drainPermits();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                        continue;
+                    }
+                    yieldSinceNanos = -1L;  // the other request did not take it in time: use this slot
+                } else {
+                    yieldSinceNanos = -1L;
+                }
+
                 Optional<Assignment> assignment = scheduler.assignNext();
                 if (!assignment.isPresent()) {
                     capacitySemaphore.release();
@@ -4261,6 +4551,9 @@ public class BuilderTask {
                     boolean anyRunning;
                     synchronized (inflightTests) {
                         anyRunning = inflightTests.stream().anyMatch(f -> !f.isDone());
+                    }
+                    if (!anyRunning && slotShare != null && slotShare.othersRunning(taskId)) {
+                        anyRunning = true;  // the slots are held by another request of this Builder
                     }
                     if (anyRunning) {
                         idleSinceNanos = -1L;  // running tests will free capacity
@@ -4287,7 +4580,19 @@ public class BuilderTask {
                     if (noEligibleCount > 10) {
                         taskLogger.warning("[Smart Scheduling] No eligible nodes after 10 attempts, waiting...");
                         try {
-                            Thread.sleep(5000);  // Wait 5s for nodes to become available
+                            if (slotShare != null) {
+                                // Woken when a test of this or of another request returns: look at
+                                // the tester at once, the slot it freed may be left to this request
+                                completionSignal.tryAcquire(5, TimeUnit.SECONDS);
+                                completionSignal.drainPermits();
+                                nodeDirectory.pollNow();
+                            } else if (nodeDirectory.isExactAccounting()) {
+                                // Wait for a test to return (or 5s for nodes to become available)
+                                completionSignal.tryAcquire(5, TimeUnit.SECONDS);
+                                completionSignal.drainPermits();
+                            } else {
+                                Thread.sleep(5000);  // Wait 5s for nodes to become available
+                            }
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             break;
@@ -4315,6 +4620,9 @@ public class BuilderTask {
                 String workerIp = extractWorkerKey(nodeId);
                 AtomicInteger inflightCounter = nodeInflight.computeIfAbsent(workerIp, k -> new AtomicInteger());
                 inflightCounter.incrementAndGet();
+                if (slotShare != null) {
+                    slotShare.dispatched(taskId);
+                }
 
                 // Track elephant separately for load balancing
                 boolean isElephant = a.getTest().getPredictedDurationMs() > miceThreshold;
@@ -4326,6 +4634,7 @@ public class BuilderTask {
 
                 final AtomicInteger finalElephantCounter = elephantCounter;
                 Future<?> future = testExecutor.submit(() -> {
+                    boolean released = false;  // tester confirmed the slot free by responding
                     try {
                         if (testRequestId != null) {
                             RequestContext.setRequestId(testRequestId);
@@ -4339,6 +4648,8 @@ public class BuilderTask {
                         this.currentTest = a.getTestKey();
                         JSONObject testResult = runTest(a.getCommit(), a.getTest().getBuildPackage(),
                             a.getTestKey(), workerIp, this.baselineKey, buildType, a.getTest());
+                        released = !testResult.optBoolean(RESPONSE_UNCERTAIN, false);
+                        testResult.remove(RESPONSE_UNCERTAIN);
                         results.add(testResult);
                     } catch (CancelledException e) {
                         taskLogger.warning("Cancellation requested; stopping smart scheduling test");
@@ -4356,12 +4667,20 @@ public class BuilderTask {
                         if (finalElephantCounter != null) {
                             finalElephantCounter.decrementAndGet();
                         }
+                        nodeDirectory.recordCompletion(nodeId, a.getTest(), released);
                         capacitySemaphore.release();
+                        if (slotShare != null) {
+                            slotShare.returned(taskId);
+                        }
+                        completionSignal.release();
                     }
                 });
                 inflightTests.add(future);
             }
         } finally {
+            if (slotShare != null) {
+                slotShare.setPending(taskId, false);  // nothing left to dispatch: nobody yields to this request
+            }
             if (isCancelRequested()) {
                 testExecutor.shutdownNow();
             } else {
@@ -4383,6 +4702,9 @@ public class BuilderTask {
                         break;
                     }
                 }
+            }
+            if (slotShare != null) {
+                slotShare.leave(taskId);
             }
             nodeDirectory.stop();
         }

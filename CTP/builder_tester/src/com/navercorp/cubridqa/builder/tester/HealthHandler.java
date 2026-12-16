@@ -89,6 +89,37 @@ public class HealthHandler implements HttpHandler {
         }
         concurrency.put("running", runningTests);
         concurrency.put("queued", testOrchestrator != null ? testOrchestrator.getQueuedTestCount() : 0);
+        DevicePressure gate = testOrchestrator != null ? testOrchestrator.getDevicePressure() : null;
+        if (gate != null) {
+            JSONObject io = new JSONObject();
+            io.put("floor", gate.floor());
+            io.put("pauses", gate.pauses());
+            io.put("pausedMs", gate.pausedMs());
+            concurrency.put("devicePressure", io);
+        }
+        HostPressure host = testOrchestrator != null ? testOrchestrator.getHostPressure() : null;
+        if (host != null) {
+            JSONObject hp = new JSONObject();
+            hp.put("floor", host.floor());
+            hp.put("logOnly", host.logOnly());
+            hp.put("paused", host.paused());
+            hp.put("pauses", host.pauses());
+            hp.put("pausedMs", host.pausedMs());
+            HostPressure.Reading r = host.lastReading();
+            if (r != null) {
+                hp.put("memAvailMb", r.memAvailMb).put("swapFreeMb", r.swapFreeMb)
+                  .put("ramDevicePct", r.ramDevicePct).put("diskFreeMb", r.diskFreeMb);
+            }
+            concurrency.put("hostPressure", hp);
+        }
+        com.navercorp.cubridqa.builder.exec.MemoryEviction ev = testOrchestrator != null ? testOrchestrator.getMemoryEviction() : null;
+        if (ev != null) {
+            concurrency.put("memoryEviction", new JSONObject()
+                .put("floorMb", ev.floorMb()).put("resumeBaseMb", ev.resumeBaseMb())
+                .put("logOnly", ev.logOnly()).put("evictions", ev.evictions())
+                .put("logOnlyChoices", ev.logOnlyChoices()).put("restarts", ev.restarts())
+                .put("waiting", ev.waiting()).put("memAvailMb", ev.lastAvailMb()));
+        }
         response.put("concurrency", concurrency);
 
         // Back-compat: expose current limit at top level for legacy builders

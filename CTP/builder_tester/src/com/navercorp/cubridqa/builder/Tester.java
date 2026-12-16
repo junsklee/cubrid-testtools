@@ -273,7 +273,9 @@ public class Tester {
         this.server.createContext("/cancel-request", new CancelRequestHandler(shellTcSync, sqlTcSync, sqlAgentPool));
         // /test calls hold a thread for the whole case; keep threads free for /health, /log,
         // /finalize-request and /cancel-request, or the builder sees a busy node as stale.
-        int maxThreads = Math.max(1, config.getMaxConcurrentTests()) + 8;
+        // Several requests now send tests at once, and a test also holds its thread while it waits
+        // for admission: leave room for more waiting callers than there are slots.
+        int maxThreads = Math.max(1, config.getMaxConcurrentTests()) * 3 + 32;
         this.server.setExecutor(Executors.newFixedThreadPool(maxThreads));
     }
     

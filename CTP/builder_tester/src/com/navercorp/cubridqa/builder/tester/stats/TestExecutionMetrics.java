@@ -161,6 +161,7 @@ public final class TestExecutionMetrics {
         private String buildPackageName;
         private long logSizeBytes = UNKNOWN_LONG;
         private boolean metricsComplete = false;
+        private boolean ioNotCounted = false;
 
         private Builder() { }
 
@@ -244,7 +245,22 @@ public final class TestExecutionMetrics {
             return this;
         }
 
+        /**
+         * The run's block I/O was not charged to its container (skip-sync overlay or a scratch
+         * layer on a RAM device), so the measured rate says nothing about what the case writes:
+         * the built metrics carry "unknown" for the I/O rate and IOPS, whatever is set before or
+         * after this call, and the learned I/O average is left as it was.
+         */
+        public Builder ioNotCounted(boolean ioNotCounted) {
+            this.ioNotCounted = ioNotCounted;
+            return this;
+        }
+
         public TestExecutionMetrics build() {
+            if (ioNotCounted) {
+                ioMbPerSecMean = UNKNOWN_DOUBLE;
+                iopsMean = UNKNOWN_DOUBLE;
+            }
             return new TestExecutionMetrics(this);
         }
     }

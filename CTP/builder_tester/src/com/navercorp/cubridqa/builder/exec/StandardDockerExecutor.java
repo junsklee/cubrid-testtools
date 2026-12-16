@@ -52,6 +52,10 @@ public class StandardDockerExecutor implements ExecutorStrategy {
             String buildType = request.getBuildType() != null ? request.getBuildType() : "release";
             containerName = "tester_" + buildType + "_" + request.getTestName().replaceAll("[^a-zA-Z0-9_.-]", "_") + "_" + System.currentTimeMillis();
         }
+        if (request.getAttemptNumber() > 1) {
+            // runs of one test may be in flight together: each needs its own container name
+            containerName = containerName + "_a" + request.getAttemptNumber();
+        }
         
         Path dockerWorkDir = Files.createTempDirectory(workDir, "docker_");
         testLogger.info("Docker work dir: " + dockerWorkDir.toString());
@@ -194,6 +198,11 @@ public class StandardDockerExecutor implements ExecutorStrategy {
             dockerCommand.add("docker");
             dockerCommand.add("run");
 
+        // shell_container_pids_limit (off by default): a process limit per container
+        if (config.getShellContainerPidsLimit() > 0) {
+            dockerCommand.add("--pids-limit=" + config.getShellContainerPidsLimit());
+        }
+
         // Runtime limits from predicted demand or configured values (enforce admission control)
         com.navercorp.cubridqa.builder.tester.demand.PredictedDemand pd = request.getPredictedDemand();
 
@@ -221,7 +230,20 @@ public class StandardDockerExecutor implements ExecutorStrategy {
         // Memory limits: only apply if explicitly enabled via config (default disabled to prioritize test success)
         boolean memLimitsApplied = false;
         long memBytes = 0;
-        if (config.isDockerEnforceMemoryLimits()) {
+        if (config.isDockerEnforceMemoryLimits() && config.isDockerMemoryLimitFromPeak()) {
+            // Containment from the observed peak; without one, the configured limit or none
+            memBytes = MemoryLimit.peakBytes(request.getObservedPeakMemMb(),
+                config.getDockerMemoryLimitPeakFactor(), config.getDockerMemoryLimitFloorMb());
+            Integer configuredMb = config.getDockerMemoryLimitMb();
+            if (memBytes == 0 && configuredMb != null) memBytes = Math.max(256L * 1024 * 1024, configuredMb * 1024L * 1024);
+            if (memBytes > 0) {
+                dockerCommand.add("--memory=" + memBytes);
+                dockerCommand.add("--memory-swap=" + memBytes);
+                memLimitsApplied = true;
+            }
+            testLogger.info(String.format("Memory limit from observed peak %.1f MB: %s", request.getObservedPeakMemMb(),
+                memBytes > 0 ? (memBytes >> 20) + " MB" : "none (no observed peak, no configured limit)"));
+        } else if (config.isDockerEnforceMemoryLimits()) {
             // Priority: configured value > predicted demand > minimum
             Integer configuredMb = config.getDockerMemoryLimitMb();
             if (configuredMb != null) {
@@ -387,7 +409,11 @@ public class StandardDockerExecutor implements ExecutorStrategy {
         
         ProcessIO.StreamReader outputGobbler = new ProcessIO.StreamReader(process.getInputStream(), "DOCKER");
         outputGobbler.start();
-        int timeoutMinutes = Math.max(1, config.getTestReadTimeoutMinutes());
+        // shell_case_timeout_factor (off by default): the tester's per-case timeout, at most the configured one
+        int timeoutMinutes = CaseTimeout.effectiveMinutes(request.getCaseTimeoutMinutes(), config.getTestReadTimeoutMinutes());
+        if (request.getCaseTimeoutMinutes() > 0) {
+            testLogger.info("Per-case timeout: " + timeoutMinutes + " min (shell_case_timeout_factor)");
+        }
         boolean completed = process.waitFor(timeoutMinutes, TimeUnit.MINUTES);
         if (!completed) {
             process.destroyForcibly();

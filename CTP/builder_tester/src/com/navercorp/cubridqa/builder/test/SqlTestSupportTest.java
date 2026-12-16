@@ -26,7 +26,115 @@ public class SqlTestSupportTest {
         testTestRequestTypePlumbing();
         testCaseRunScript();
         testDbCharsetResolution();
+        testFastStartScript();
+        testHbStartOverlap();
         System.out.println("SqlTestSupportTest passed");
+    }
+
+    /**
+     * HA start overlap (Docker start, always on): `cubrid hb start` runs in the background, the setup waits for
+     * "mode is active" (not "to-be-active"), and the case script's finish() prints no verdict
+     * before hb start exited 0. finish() is run in bash for each outcome of hb start.
+     */
+    private static void testHbStartOverlap() throws Exception {
+        String setup = SqlScriptFactory.createEnvSetupScript(new SqlScriptFactory.SqlEnvSettings(
+            "basic", null, null, true, null, null, "d0cfb4d", true));
+        String vm = SqlScriptFactory.createEnvSetupScript(new SqlScriptFactory.SqlEnvSettings(
+            "basic", null, null, true, null, null, "d0cfb4d"));
+        assertTrue(vm.contains("  cubrid hb start basic\n") && !vm.contains("hb_start.pending"),
+            "the VM-mode start keeps the blocking hb start");
+        assertTrue(setup.contains("( cubrid hb start basic > \"$WORKSPACE/hb_start.log\" 2>&1; echo $? > ")
+            && setup.contains(") &\n") && setup.contains("touch \"$WORKSPACE/hb_start.pending\""),
+            "hb start runs in the background and leaves its exit status");
+        assertTrue(setup.contains("grep -q -e 'mode is active' -e 'not configured for HA'"),
+            "the setup waits for 'mode is active', which 'to-be-active' does not match");
+        assertTrue(setup.contains("  cubrid server start basic\n"), "without HA the server start is unchanged");
+
+        String run = SqlScriptFactory.createCaseRunScript(60, "/w");
+        int a = run.indexOf("finish() {");
+        int b = run.indexOf("}\n\n", a);
+        assertTrue(a > 0 && b > a, "the case script has finish()");
+        String fn = run.substring(a, b + 2);
+        // rc: null = no hb start (no pending marker); "slow0" = hb start ends 1 s after the case
+        Object[][] cases = {
+            {null, "SQLCASE_RESULT status=ok rc=0 core=0"},
+            {"0", "SQLCASE_RESULT status=ok rc=0 core=0"},
+            {"slow0", "SQLCASE_RESULT status=ok rc=0 core=0"},
+            {"1", "SQLCASE_RESULT status=error rc=0 core=0 reason=hb_start_failed_1"},
+        };
+        for (Object[] c : cases) {
+            Path ws = Files.createTempDirectory("hbws");
+            try {
+                Path out = Files.createDirectories(ws.resolve("out"));
+                Files.write(ws.resolve("hb_start.log"), "@ cubrid heartbeat start\n".getBytes("UTF-8"));
+                String rc = (String) c[0];
+                String pre = "";
+                if (rc != null) {
+                    Files.createFile(ws.resolve("hb_start.pending"));
+                    if ("slow0".equals(rc)) {
+                        pre = "( sleep 1; echo 0 > \"$WORKSPACE/hb_start.rc\" ) &\n";
+                    } else {
+                        Files.write(ws.resolve("hb_start.rc"), (rc + "\n").getBytes("UTF-8"));
+                    }
+                }
+                String sh = "WORKSPACE='" + ws + "'\nOUT='" + out + "'\n" + fn + pre
+                    + "finish \"SQLCASE_RESULT status=ok rc=0 core=0\"\n";
+                Process p = new ProcessBuilder("bash", "-c", sh).redirectErrorStream(true).start();
+                String o = new String(readAll(p.getInputStream()), "UTF-8");
+                assertEquals(0, p.waitFor(), "finish exits 0");
+                String line = new String(Files.readAllBytes(out.resolve("status.line")), "UTF-8").trim();
+                assertEquals((String) c[1], line, "verdict with hb start " + rc);
+                assertTrue(rc == null ? !o.contains("cubrid hb start (exit") : o.contains("@ cubrid heartbeat start"),
+                    "hb start's output is shown once when it ran (" + rc + ")");
+            } finally {
+                Files.walk(ws).sorted(java.util.Comparator.reverseOrder()).forEach(q -> q.toFile().delete());
+            }
+        }
+    }
+
+    /**
+     * The Docker start (SqlDockerExecutor always; it was the sql_fast_start switch): the VM-mode
+     * script (fastStart false) is unchanged byte for byte; the Docker one
+     * has no `service stop` and no fixed sleep after "start database", keeps HA, javasp and the
+     * broker restart, polls every 0.2 s and also waits for the broker in the HA branch.
+     */
+    private static void testFastStartScript() throws Exception {
+        SqlScriptFactory.SqlEnvSettings plain = new SqlScriptFactory.SqlEnvSettings(
+            "basic", null, null, true, null, null, "d0cfb4d");
+        SqlScriptFactory.SqlEnvSettings off = new SqlScriptFactory.SqlEnvSettings(
+            "basic", null, null, true, null, null, "d0cfb4d", false);
+        SqlScriptFactory.SqlEnvSettings on = new SqlScriptFactory.SqlEnvSettings(
+            "basic", null, null, true, null, null, "d0cfb4d", true);
+        String base = SqlScriptFactory.createEnvSetupScript(plain);
+        assertEquals(base, SqlScriptFactory.createEnvSetupScript(off), "fast start off = the old script");
+        String fast = SqlScriptFactory.createEnvSetupScript(on);
+        int i = base.indexOf("echo \"start database basic\"");
+        int j = fast.indexOf("echo \"start database basic\"");
+        assertTrue(i > 0 && j > 0, "both scripts start the database");
+        assertEquals(base.substring(0, i), fast.substring(0, j), "provisioning before the start is identical");
+        String b = base.substring(i), f = fast.substring(j);
+        assertTrue(b.contains("cubrid service stop") && b.contains("sleep 1\n") && b.contains("sleep 2\n"),
+            "the default start keeps run.sh's stop and sleeps");
+        assertTrue(!f.contains("service stop") && !f.contains("sleep 1") && !f.contains("sleep 2"),
+            "the fast start has no stop and no fixed sleep");
+        assertTrue(f.contains("cubrid service start") && f.contains("cubrid hb start basic")
+            && f.contains("cubrid javasp start basic") && f.contains("cubrid broker restart"),
+            "the fast start keeps service start, HA, javasp and the broker restart");
+        assertTrue(f.contains("sleep 0.2") && f.contains("-gt 500") && !f.contains("-gt 50 "),
+            "the fast start polls every 0.2 s, up to the same 100 s");
+        assertTrue(f.contains("while [ -z \"$res\" ] || [ \"$(cubrid broker status"),
+            "the HA readiness loop also waits for the broker");
+        for (String script : new String[] {base, fast}) {
+            Path t = Files.createTempFile("sqlfast", ".sh");
+            try {
+                Files.write(t, script.getBytes("UTF-8"));
+                Process p = new ProcessBuilder("bash", "-n", t.toString()).redirectErrorStream(true).start();
+                String out = new String(readAll(p.getInputStream()), "UTF-8");
+                assertEquals(0, p.waitFor(), "bash -n accepts the script: " + out);
+            } finally {
+                Files.deleteIfExists(t);
+            }
+        }
     }
 
     /**
@@ -249,6 +357,18 @@ public class SqlTestSupportTest {
                 Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(
                     Files.isDirectory(path) ? (writable ? "rwxr-xr-x" : "r-xr-xr-x") : (writable ? "rw-r--r--" : "r--r--r--")));
             }
+        }
+    }
+
+    private static void assertEquals(int expected, int actual, String what) {
+        if (expected != actual) {
+            throw new AssertionError(what + ": expected " + expected + " but got " + actual);
+        }
+    }
+
+    private static void assertTrue(boolean condition, String what) {
+        if (!condition) {
+            throw new AssertionError(what);
         }
     }
 

@@ -27,6 +27,11 @@ public class SqlScriptFactory {
     public static final String TESTCASE_MOUNT = EnvScriptFactory.TESTCASE_MOUNT;
     public static final String CTP_HOME_IN_CONTAINER = "/workspace/CTP";
     public static final String READY_MARKER = "READY";
+    /** `cubrid hb start` runs in the background: its output, exit status, and the marker that one is expected. */
+    public static final String HB_LOG = "hb_start.log";
+    public static final String HB_RC = "hb_start.rc";
+    public static final String HB_PENDING = "hb_start.pending";
+    static final String HB_SHOWN = "hb_start.shown";
 
     /**
      * Parameters for DB provisioning inside the container.
@@ -44,10 +49,26 @@ public class SqlScriptFactory {
         public final Boolean needMakeLocaleOverride; // null → sql.conf need_make_locale (default yes)
         public final Boolean haModeOverride;         // null → sql.conf [sql/cubrid.conf] ha_mode
         public final String expectedBuildVersion;
+        /**
+         * The Docker start (SqlDockerExecutor always; VM mode never, its machine is not fresh):
+         * the container is fresh, so skip `cubrid service stop` and the two `sleep 1`, drop the
+         * `sleep 2` after the broker restart and poll readiness (server active and broker up)
+         * every 0.2 s; in HA mode run `cubrid hb start` in the background and start the case once
+         * the DB is active (its fixed 10 s wait runs beside the case; no verdict before it exited
+         * 0). javasp and the broker restart stay as they are. PLAN.md 4.4.
+         */
+        public final boolean fastStart;
 
         public SqlEnvSettings(String dbName, String dbCharsetOverride, String createdbOptsOverride,
                               boolean loadStoredProcedures, Boolean needMakeLocaleOverride, Boolean haModeOverride,
                               String expectedBuildVersion) {
+            this(dbName, dbCharsetOverride, createdbOptsOverride, loadStoredProcedures, needMakeLocaleOverride,
+                haModeOverride, expectedBuildVersion, false);
+        }
+
+        public SqlEnvSettings(String dbName, String dbCharsetOverride, String createdbOptsOverride,
+                              boolean loadStoredProcedures, Boolean needMakeLocaleOverride, Boolean haModeOverride,
+                              String expectedBuildVersion, boolean fastStart) {
             this.dbName = dbName;
             this.dbCharsetOverride = dbCharsetOverride;
             this.createdbOptsOverride = createdbOptsOverride;
@@ -55,10 +76,17 @@ public class SqlScriptFactory {
             this.needMakeLocaleOverride = needMakeLocaleOverride;
             this.haModeOverride = haModeOverride;
             this.expectedBuildVersion = expectedBuildVersion;
+            this.fastStart = fastStart;
         }
     }
 
+    enum Setup { FULL, PREPARE, CLONE }
+
     public static String createEnvSetupScript(SqlEnvSettings s) {
+        return createEnvSetupScript(s, Setup.FULL);
+    }
+
+    static String createEnvSetupScript(SqlEnvSettings s, Setup setup) {
         String ctpHome = CTP_HOME_IN_CONTAINER;
         StringBuilder sc = new StringBuilder();
         sc.append("#!/bin/bash\n");
@@ -96,7 +124,7 @@ public class SqlScriptFactory {
         sc.append("export PATH=\"$CUBRID/bin:").append(ctpHome).append("/bin:").append(ctpHome).append("/common/script:$PATH\"\n");
         sc.append("export LD_LIBRARY_PATH=\"$CUBRID/lib:$CUBRID/cci/lib:$CUBRID/lib64:").append(ctpHome).append("/common/lib:$LD_LIBRARY_PATH\"\n\n");
         sc.append("SQL_MAIN_CONF=\"$CTP_HOME/conf/sql.conf\"\n");
-        appendProvisioning(sc, s);
+        appendProvisioning(sc, s, setup);
         return sc.toString();
     }
 
@@ -162,12 +190,12 @@ public class SqlScriptFactory {
             sc.append("INI -s \"sql/cubrid.conf\" \"$SQL_MAIN_CONF\" test_mode yes\n");
         }
         sc.append("\n");
-        appendProvisioning(sc, s);
+        appendProvisioning(sc, s, Setup.FULL);
         return sc.toString();
     }
 
     /** Shared provisioning body; expects CUBRID, CTP_HOME, TESTCASE_ROOT, WORKSPACE and SQL_MAIN_CONF. */
-    private static void appendProvisioning(StringBuilder sc, SqlEnvSettings s) {
+    private static void appendProvisioning(StringBuilder sc, SqlEnvSettings s, Setup setup) {
         sc.append("# Locale/timezone environment expected by SQL testcases (see doc/sql_guide.md)\n");
         sc.append("export TZ='Asia/Seoul'\n");
         sc.append("export LC_ALL=en_US.UTF-8\n");
@@ -204,6 +232,156 @@ public class SqlScriptFactory {
             sc.append("fi\n\n");
         }
 
+        if (setup == Setup.CLONE) {
+            // Only the private reflink copy enters the container. The master stays on the host.
+            sc.append("seed=\"$WORKSPACE/offline\"\n");
+            sc.append("test -s \"$seed/databases/databases.txt\"\n");
+            sc.append("chown -R 0:0 \"$seed\"\n");
+            sc.append("mount --bind \"$seed/databases\" \"$CUBRID/databases\"\n");
+            sc.append("cp -a \"$seed/conf/.\" \"$CUBRID/conf/\"\n");
+            sc.append("if [ -f \"$seed/libcubrid_all_locales.so\" ]; then\n");
+            sc.append("  cp -a \"$seed/libcubrid_all_locales.so\" \"$CUBRID/lib/\"\n");
+            sc.append("fi\n");
+            sc.append("{ read -r DB_CHARSET; read -r JDBC_CONFIG_FILE; read -r HA_MODE; read -r SUPPORT_JAVASP; } < \"$seed/settings\"\n");
+            sc.append("cd \"$CUBRID/databases/").append(s.dbName).append("\"\n");
+            sc.append("export CUBRID_CHARSET=\"$DB_CHARSET\"\n");
+        } else {
+            if (setup == Setup.PREPARE) {
+                // Run createdb directly on the work volume so an offline copy needs no export.
+                sc.append("seed=\"$WORKSPACE/offline\"\n");
+                sc.append("mkdir \"$seed\"\n");
+                sc.append("cp -a \"$CUBRID/databases\" \"$seed/\"\n");
+                sc.append("mount --bind \"$seed/databases\" \"$CUBRID/databases\"\n");
+            }
+            appendOfflineProvisioning(sc, s);
+        }
+        if (setup == Setup.PREPARE) {
+            // createdb and loadjava have exited. Never save a running DB or execute a case here.
+            sc.append("test -s \"$CUBRID/databases/databases.txt\"\n");
+            sc.append("cp -a \"$CUBRID/conf\" \"$seed/\"\n");
+            sc.append("if [ \"$NEED_MAKE_LOCALE\" = yes ]; then\n");
+            sc.append("  cp -a \"$CUBRID/lib/libcubrid_all_locales.so\" \"$seed/\"\n");
+            sc.append("fi\n");
+            sc.append("printf '%s\\n' \"$DB_CHARSET\" \"$JDBC_CONFIG_FILE\" \"$HA_MODE\" \"$SUPPORT_JAVASP\" > \"$seed/settings\"\n");
+            sc.append("echo SQL_SEED_READY\n");
+            return;
+        }
+        boolean fast = s.fastStart;
+        String poll = fast ? "0.2" : "2";
+        String maxTries = fast ? "500" : "50";
+        sc.append("echo \"start database ").append(s.dbName).append("\"\n");
+        if (!fast) {
+            sc.append("cubrid service stop >/dev/null 2>&1 || true\n");
+            sc.append("sleep 1\n");
+        }
+        sc.append("cubrid service start\n");
+        if (!fast) {
+            sc.append("sleep 1\n");
+        }
+        sc.append("if [ \"$HA_MODE\" = \"yes\" ]; then\n");
+        if (!fast) {
+            sc.append("  cubrid hb start ").append(s.dbName).append("\n");
+        } else {
+            // `cubrid hb start` starts the server and the HA log copy/apply processes, then sleeps
+            // HB_START_WAITING_TIME_IN_SECS (10 s) and checks those processes (util_service.c
+            // us_hb_process_start). The server is up before the sleep: the case starts once the DB
+            // is active, and sql_run_case.sh reports no verdict before hb start has exited 0.
+            sc.append("  # hb start's fixed 10 s wait runs beside the case; its exit status is checked before the verdict\n");
+            sc.append("  rm -f \"$WORKSPACE/").append(HB_RC).append("\"\n");
+            sc.append("  ( cubrid hb start ").append(s.dbName).append(" > \"$WORKSPACE/").append(HB_LOG).append("\" 2>&1; ")
+              .append("echo $? > \"$WORKSPACE/").append(HB_RC).append(".tmp\"; ")
+              .append("mv \"$WORKSPACE/").append(HB_RC).append(".tmp\" \"$WORKSPACE/").append(HB_RC).append("\" ) &\n");
+            sc.append("  touch \"$WORKSPACE/").append(HB_PENDING).append("\"\n");
+            sc.append("  m=0\n");
+            sc.append("  until cubrid changemode ").append(s.dbName).append(" 2>&1 | grep -q -e 'mode is active' -e 'not configured for HA'; do\n");
+            sc.append("    if [ -f \"$WORKSPACE/").append(HB_RC).append("\" ] && [ \"$(cat \"$WORKSPACE/").append(HB_RC).append("\")\" != 0 ]; then\n");
+            sc.append("      cat \"$WORKSPACE/").append(HB_LOG).append("\"; echo \"ERROR: cubrid hb start failed\" >&2; exit 1\n");
+            sc.append("    fi\n");
+            sc.append("    if [ $m -gt 600 ]; then echo \"ERROR: DB did not become active\" >&2; exit 1; fi\n");
+            sc.append("    sleep 0.2\n");
+            sc.append("    m=$((m + 1))\n");
+            sc.append("  done\n");
+            sc.append("  echo \"").append(s.dbName).append(" is active; cubrid hb start continues in the background\"\n");
+        }
+        sc.append("else\n");
+        sc.append("  cubrid server start ").append(s.dbName).append("\n");
+        sc.append("fi\n");
+        sc.append("if [ \"$SUPPORT_JAVASP\" -gt 0 ]; then\n");
+        sc.append("  cubrid javasp start ").append(s.dbName).append(" >/dev/null 2>&1 || true\n");
+        sc.append("fi\n");
+        sc.append("cubrid broker restart\n");
+        sc.append(fast ? "\n" : "sleep 2\n\n");
+
+        sc.append("# Wait for server + broker to become active (mirrors run.sh check_status)\n");
+        sc.append("if [ \"$HA_MODE\" = \"yes\" ]; then\n");
+        sc.append("  m=0\n");
+        sc.append("  res=$(cubrid changemode ").append(s.dbName).append(" 2>&1 | grep -e active -e 'not configured for HA' || true)\n");
+        if (fast) {
+            // the plain `sleep 2` also covered the broker; with it gone, wait for the broker too
+            sc.append("  while [ -z \"$res\" ] || [ \"$(cubrid broker status 2>/dev/null | grep -c PID || true)\" -eq 0 ]; do\n");
+        } else {
+            sc.append("  while [ -z \"$res\" ]; do\n");
+        }
+        sc.append("    if [ $m -gt ").append(maxTries).append(" ]; then echo \"ERROR: DB did not become active\" >&2; exit 1; fi\n");
+        sc.append("    sleep ").append(poll).append("\n");
+        sc.append("    echo \"waiting for ").append(s.dbName).append(" become active...\"\n");
+        sc.append("    res=$(cubrid changemode ").append(s.dbName).append(" 2>&1 | grep active || true)\n");
+        sc.append("    m=$((m + 1))\n");
+        sc.append("  done\n");
+        sc.append("else\n");
+        sc.append("  m=0\n");
+        sc.append("  server_status=$(cubrid server status | grep -c \"").append(s.dbName).append("\" || true)\n");
+        sc.append("  broker_status=$(cubrid broker status 2>/dev/null | grep -c PID || true)\n");
+        sc.append("  while [ \"$server_status\" -ne 1 ] || [ \"$broker_status\" -eq 0 ]; do\n");
+        sc.append("    if [ $m -gt ").append(maxTries).append(" ]; then echo \"ERROR: server/broker did not become active\" >&2; exit 1; fi\n");
+        sc.append("    sleep ").append(poll).append("\n");
+        sc.append("    echo \"waiting for server and broker become active...\"\n");
+        sc.append("    server_status=$(cubrid server status | grep -c \"").append(s.dbName).append("\" || true)\n");
+        sc.append("    broker_status=$(cubrid broker status 2>/dev/null | grep -c PID || true)\n");
+        sc.append("    m=$((m + 1))\n");
+        sc.append("  done\n");
+        sc.append("fi\n\n");
+
+        sc.append("# Point Function_Db/<db>_qa.xml at the live broker port (mirrors run.sh config_qa_tool)\n");
+        sc.append("QA_DB_XML=\"$CTP_HOME/sql/configuration/Function_Db/").append(s.dbName).append("_qa.xml\"\n");
+        sc.append("if [ ! -f \"$QA_DB_XML\" ]; then\n");
+        sc.append("  echo \"ERROR: missing $QA_DB_XML (db name '").append(s.dbName).append("' needs a Function_Db config)\" >&2\n");
+        sc.append("  exit 2\n");
+        sc.append("fi\n");
+        sc.append("BROKER_PORT=$(awk '/SERVICE[[:space:]]*=[[:space:]]*ON/, /BROKER_PORT/' \"$CUBRID/conf/cubrid_broker.conf\" | grep BROKER_PORT | grep -v '#' | awk -F '=' '{print $2}' | head -1 | tr -d ' ' | tr -d '\\r')\n");
+        sc.append("[ -z \"$BROKER_PORT\" ] && BROKER_PORT=33120\n");
+        sc.append("sed -i \"s#<dburl>.*</dburl>#<dburl>jdbc:cubrid:localhost:${BROKER_PORT}:").append(s.dbName).append(":::</dburl>#g\" \"$QA_DB_XML\"\n");
+        sc.append("sed -i \"s#<version>.*</version>#<version>Main</version>#g\" \"$QA_DB_XML\"\n\n");
+
+        sc.append("# Write local.properties (gitignored upstream, so absent from the payload;\n");
+        sc.append("# ConsoleAgent hard-requires it and uses dbversion/dbbuildnumber in result dir names)\n");
+        sc.append("CUBRID_VER=$(cubrid_rel | grep CUBRID | awk -F'(' '{print $2}' | awk -F')' '{print $1}')\n");
+        sc.append("VER_PREFIX=${CUBRID_VER%.*}\n");
+        sc.append("VER_BUILD=$(echo \"$CUBRID_VER\" | cut -d . -f 4)\n");
+        sc.append("printf 'dbversion=%s\\ndbbuildnumber=%s\\n' \"${VER_PREFIX:-unknown}\" \"${VER_BUILD:-0}\" > \"$CTP_HOME/sql/configuration/local.properties\"\n\n");
+
+        sc.append("# Snapshot the environment for later docker exec sessions (sql_run_case.sh sources this)\n");
+        sc.append("cat > \"$WORKSPACE/sql_env.sh\" <<EOS\n");
+        sc.append("export CUBRID=\"$CUBRID\"\n");
+        sc.append("export CUBRID_DATABASES=\"$CUBRID_DATABASES\"\n");
+        sc.append("export CTP_HOME=\"$CTP_HOME\"\n");
+        sc.append("export TESTCASE_ROOT=\"$TESTCASE_ROOT\"\n");
+        sc.append("export JAVA_HOME=\"$JAVA_HOME\"\n");
+        sc.append("export PATH=\"$PATH\"\n");
+        sc.append("export LD_LIBRARY_PATH=\"$LD_LIBRARY_PATH\"\n");
+        sc.append("export TZ='Asia/Seoul'\n");
+        sc.append("export LC_ALL=en_US.UTF-8\n");
+        sc.append("export CUBRID_CHARSET=\"$CUBRID_CHARSET\"\n");
+        sc.append("export CUBRID_LANG=en_US\n");
+        sc.append("export SQL_DB_NAME=\"").append(s.dbName).append("\"\n");
+        sc.append("export SQL_JDBC_CONFIG_FILE=\"$JDBC_CONFIG_FILE\"\n");
+        sc.append("EOS\n");
+        sc.append("chmod +x \"$WORKSPACE/sql_env.sh\"\n");
+        sc.append("touch \"$WORKSPACE/").append(READY_MARKER).append("\"\n");
+        sc.append("echo \"SQL_ENV_READY\"\n");
+    }
+
+    private static void appendOfflineProvisioning(StringBuilder sc, SqlEnvSettings s) {
         sc.append("INI() { sh \"$CTP_HOME/bin/ini.sh\" \"$@\"; }\n\n");
 
         sc.append("# Resolve provisioning settings from the CTP payload's own conf/sql.conf so the\n");
@@ -320,85 +498,6 @@ public class SqlScriptFactory {
             sc.append("    && rm -f *.class) || echo \"WARNING: stored procedure load failed\"\n");
             sc.append("fi\n\n");
         }
-
-        sc.append("echo \"start database ").append(s.dbName).append("\"\n");
-        sc.append("cubrid service stop >/dev/null 2>&1 || true\n");
-        sc.append("sleep 1\n");
-        sc.append("cubrid service start\n");
-        sc.append("sleep 1\n");
-        sc.append("if [ \"$HA_MODE\" = \"yes\" ]; then\n");
-        sc.append("  cubrid hb start ").append(s.dbName).append("\n");
-        sc.append("else\n");
-        sc.append("  cubrid server start ").append(s.dbName).append("\n");
-        sc.append("fi\n");
-        sc.append("if [ \"$SUPPORT_JAVASP\" -gt 0 ]; then\n");
-        sc.append("  cubrid javasp start ").append(s.dbName).append(" >/dev/null 2>&1 || true\n");
-        sc.append("fi\n");
-        sc.append("cubrid broker restart\n");
-        sc.append("sleep 2\n\n");
-
-        sc.append("# Wait for server + broker to become active (mirrors run.sh check_status)\n");
-        sc.append("if [ \"$HA_MODE\" = \"yes\" ]; then\n");
-        sc.append("  m=0\n");
-        sc.append("  res=$(cubrid changemode ").append(s.dbName).append(" 2>&1 | grep -e active -e 'not configured for HA' || true)\n");
-        sc.append("  while [ -z \"$res\" ]; do\n");
-        sc.append("    if [ $m -gt 50 ]; then echo \"ERROR: DB did not become active\" >&2; exit 1; fi\n");
-        sc.append("    sleep 2\n");
-        sc.append("    echo \"waiting for ").append(s.dbName).append(" become active...\"\n");
-        sc.append("    res=$(cubrid changemode ").append(s.dbName).append(" 2>&1 | grep active || true)\n");
-        sc.append("    m=$((m + 1))\n");
-        sc.append("  done\n");
-        sc.append("else\n");
-        sc.append("  m=0\n");
-        sc.append("  server_status=$(cubrid server status | grep -c \"").append(s.dbName).append("\" || true)\n");
-        sc.append("  broker_status=$(cubrid broker status 2>/dev/null | grep -c PID || true)\n");
-        sc.append("  while [ \"$server_status\" -ne 1 ] || [ \"$broker_status\" -eq 0 ]; do\n");
-        sc.append("    if [ $m -gt 50 ]; then echo \"ERROR: server/broker did not become active\" >&2; exit 1; fi\n");
-        sc.append("    sleep 2\n");
-        sc.append("    echo \"waiting for server and broker become active...\"\n");
-        sc.append("    server_status=$(cubrid server status | grep -c \"").append(s.dbName).append("\" || true)\n");
-        sc.append("    broker_status=$(cubrid broker status 2>/dev/null | grep -c PID || true)\n");
-        sc.append("    m=$((m + 1))\n");
-        sc.append("  done\n");
-        sc.append("fi\n\n");
-
-        sc.append("# Point Function_Db/<db>_qa.xml at the live broker port (mirrors run.sh config_qa_tool)\n");
-        sc.append("QA_DB_XML=\"$CTP_HOME/sql/configuration/Function_Db/").append(s.dbName).append("_qa.xml\"\n");
-        sc.append("if [ ! -f \"$QA_DB_XML\" ]; then\n");
-        sc.append("  echo \"ERROR: missing $QA_DB_XML (db name '").append(s.dbName).append("' needs a Function_Db config)\" >&2\n");
-        sc.append("  exit 2\n");
-        sc.append("fi\n");
-        sc.append("BROKER_PORT=$(awk '/SERVICE[[:space:]]*=[[:space:]]*ON/, /BROKER_PORT/' \"$CUBRID/conf/cubrid_broker.conf\" | grep BROKER_PORT | grep -v '#' | awk -F '=' '{print $2}' | head -1 | tr -d ' ' | tr -d '\\r')\n");
-        sc.append("[ -z \"$BROKER_PORT\" ] && BROKER_PORT=33120\n");
-        sc.append("sed -i \"s#<dburl>.*</dburl>#<dburl>jdbc:cubrid:localhost:${BROKER_PORT}:").append(s.dbName).append(":::</dburl>#g\" \"$QA_DB_XML\"\n");
-        sc.append("sed -i \"s#<version>.*</version>#<version>Main</version>#g\" \"$QA_DB_XML\"\n\n");
-
-        sc.append("# Write local.properties (gitignored upstream, so absent from the payload;\n");
-        sc.append("# ConsoleAgent hard-requires it and uses dbversion/dbbuildnumber in result dir names)\n");
-        sc.append("CUBRID_VER=$(cubrid_rel | grep CUBRID | awk -F'(' '{print $2}' | awk -F')' '{print $1}')\n");
-        sc.append("VER_PREFIX=${CUBRID_VER%.*}\n");
-        sc.append("VER_BUILD=$(echo \"$CUBRID_VER\" | cut -d . -f 4)\n");
-        sc.append("printf 'dbversion=%s\\ndbbuildnumber=%s\\n' \"${VER_PREFIX:-unknown}\" \"${VER_BUILD:-0}\" > \"$CTP_HOME/sql/configuration/local.properties\"\n\n");
-
-        sc.append("# Snapshot the environment for later docker exec sessions (sql_run_case.sh sources this)\n");
-        sc.append("cat > \"$WORKSPACE/sql_env.sh\" <<EOS\n");
-        sc.append("export CUBRID=\"$CUBRID\"\n");
-        sc.append("export CUBRID_DATABASES=\"$CUBRID_DATABASES\"\n");
-        sc.append("export CTP_HOME=\"$CTP_HOME\"\n");
-        sc.append("export TESTCASE_ROOT=\"$TESTCASE_ROOT\"\n");
-        sc.append("export JAVA_HOME=\"$JAVA_HOME\"\n");
-        sc.append("export PATH=\"$PATH\"\n");
-        sc.append("export LD_LIBRARY_PATH=\"$LD_LIBRARY_PATH\"\n");
-        sc.append("export TZ='Asia/Seoul'\n");
-        sc.append("export LC_ALL=en_US.UTF-8\n");
-        sc.append("export CUBRID_CHARSET=\"$CUBRID_CHARSET\"\n");
-        sc.append("export CUBRID_LANG=en_US\n");
-        sc.append("export SQL_DB_NAME=\"").append(s.dbName).append("\"\n");
-        sc.append("export SQL_JDBC_CONFIG_FILE=\"$JDBC_CONFIG_FILE\"\n");
-        sc.append("EOS\n");
-        sc.append("chmod +x \"$WORKSPACE/sql_env.sh\"\n");
-        sc.append("touch \"$WORKSPACE/").append(READY_MARKER).append("\"\n");
-        sc.append("echo \"SQL_ENV_READY\"\n");
     }
 
     /**
@@ -433,6 +532,20 @@ public class SqlScriptFactory {
         sc.append("OUT=\"$WORKSPACE/results/${SLOT}/attempt_${ATTEMPT}\"\n");
         sc.append("mkdir -p \"$OUT\"\n");
         sc.append("finish() {\n");
+        sc.append("  # The DB was started by `cubrid hb start` in the background: no verdict before it exited 0\n");
+        sc.append("  if [ -f \"$WORKSPACE/").append(HB_PENDING).append("\" ]; then\n");
+        sc.append("    w=0\n");
+        sc.append("    while [ ! -f \"$WORKSPACE/").append(HB_RC).append("\" ] && [ $w -lt 600 ]; do sleep 0.2; w=$((w + 1)); done\n");
+        sc.append("    HB_START_RC=$(cat \"$WORKSPACE/").append(HB_RC).append("\" 2>/dev/null || echo none)\n");
+        sc.append("    if [ ! -f \"$WORKSPACE/").append(HB_SHOWN).append("\" ]; then\n");
+        sc.append("      touch \"$WORKSPACE/").append(HB_SHOWN).append("\"\n");
+        sc.append("      echo \"cubrid hb start (exit $HB_START_RC):\"; cat \"$WORKSPACE/").append(HB_LOG).append("\" 2>/dev/null\n");
+        sc.append("    fi\n");
+        sc.append("    if [ \"$HB_START_RC\" != 0 ]; then\n");
+        sc.append("      echo \"SQLCASE_RESULT status=error rc=0 core=0 reason=hb_start_failed_$HB_START_RC\" | tee \"$OUT/status.line\"\n");
+        sc.append("      exit 0\n");
+        sc.append("    fi\n");
+        sc.append("  fi\n");
         sc.append("  echo \"$1\" | tee \"$OUT/status.line\"\n");
         sc.append("  exit 0\n");
         sc.append("}\n\n");
@@ -556,7 +669,7 @@ public class SqlScriptFactory {
           .append(attemptNumber).append(" case\n");
         sc.append("CASE_RC=$?\n");
         sc.append("if [ -n \"$HOST_UID\" ] && [ -n \"$HOST_GID\" ]; then\n");
-        sc.append("  chown -R \"$HOST_UID:$HOST_GID\" /workspace 2>/dev/null || true\n");
+        sc.append("  find /workspace -maxdepth 1 -mindepth 1 ! -name testcases -exec chown -hR \"$HOST_UID:$HOST_GID\" {} + 2>/dev/null || true\n");
         sc.append("fi\n");
         sc.append("exit $CASE_RC\n");
         return sc.toString();
@@ -575,7 +688,7 @@ public class SqlScriptFactory {
         sc.append("  echo \"AGENT_SETUP_FAILED\" > /workspace/SETUP_FAILED\n");
         sc.append("fi\n");
         sc.append("if [ -n \"$HOST_UID\" ] && [ -n \"$HOST_GID\" ]; then\n");
-        sc.append("  chown -R \"$HOST_UID:$HOST_GID\" /workspace 2>/dev/null || true\n");
+        sc.append("  find /workspace -maxdepth 1 -mindepth 1 ! -name testcases -exec chown -hR \"$HOST_UID:$HOST_GID\" {} + 2>/dev/null || true\n");
         sc.append("fi\n");
         sc.append("tail -f /dev/null\n");
         return sc.toString();

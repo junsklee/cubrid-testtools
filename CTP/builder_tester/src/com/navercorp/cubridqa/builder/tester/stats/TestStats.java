@@ -196,6 +196,15 @@ public class TestStats {
         return percentile(durationWindow, 95);
     }
 
+    /** Longest duration in the window (the last observations, persisted), or 0 when there is none. */
+    public long getDurationMaxMs() {
+        long max = 0;
+        for (Long d : durationWindow) {
+            if (d != null && d > max) max = d;
+        }
+        return max;
+    }
+
     public double getAvgCpuPctMean() {
         return avgCpuPctMean;
     }

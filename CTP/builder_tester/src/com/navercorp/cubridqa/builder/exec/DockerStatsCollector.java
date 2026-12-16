@@ -291,6 +291,7 @@ final class DockerStatsCollector {
         private double cpuMax = 0d;
         private double memSumMb = 0d;
         private double memMaxMb = 0d;
+        private double memLastMb = -1d;
         private long firstSampleNs = -1L;
         private long lastSampleNs = -1L;
         private long firstNetRxBytes = -1L;
@@ -319,6 +320,7 @@ final class DockerStatsCollector {
             cpuMax = Math.max(cpuMax, sample.cpuPercent);
             memSumMb += sample.memUsageMb;
             memMaxMb = Math.max(memMaxMb, sample.memUsageMb);
+            memLastMb = sample.memUsageMb;
 
             lastSampleNs = sample.timestampNs;
             lastNetRxBytes = sample.netRxBytes;
@@ -330,6 +332,15 @@ final class DockerStatsCollector {
         synchronized StatsSummary snapshot() {
             return new StatsSummary(this);
         }
+
+        synchronized double lastMemMb() {
+            return memLastMb;
+        }
+    }
+
+    /** The container's memory in its latest sample (MiB), -1 before the first sample. */
+    double currentMemMb() {
+        return accumulator.lastMemMb();
     }
 
     private static final class Sample {

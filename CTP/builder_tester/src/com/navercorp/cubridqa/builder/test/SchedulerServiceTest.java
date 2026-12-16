@@ -27,6 +27,8 @@ public class SchedulerServiceTest {
         testElephantsChooseBestNode();
         testUnplaceableHeadDoesNotBlockQueue();
         testDispatchesCountAgainstSnapshot();
+        testLongestFirstOrderBackfills();
+        testLongestFirstSearchesPastBlockedPrefix();
 
         System.out.println("\n=== All SchedulerServiceTest tests passed! ===");
     }
@@ -192,6 +194,64 @@ public class SchedulerServiceTest {
         assert assigned == 2 : "Only two 6GB tests fit a 16GB node per snapshot, got " + assigned;
 
         System.out.println("  \u2713 " + assigned + " of 6 assigned before the next snapshot");
+        System.out.println();
+    }
+
+    private static void testLongestFirstOrderBackfills() {
+        System.out.println("Test 6: scheduling_order=longest takes the longest feasible case, backfills the rest");
+
+        NodeDirectory directory = new NodeDirectory(Collections.emptyList(), 5, 60);
+        directory.updateSnapshot("node-a", healthySnapshot("node-a"));
+        ReadyQueue queue = new ReadyQueue(20_000);
+        SchedulerService scheduler = new SchedulerService(directory, new ScoreFunction(), queue, 0.0);
+        scheduler.setLongestFirst(true);
+
+        TestInstance m1 = baseTest("shell/m1.sh").predictedDurationMs(8_000).build();
+        TestInstance m2 = baseTest("shell/m2.sh").predictedDurationMs(15_000).build();
+        TestInstance e1 = baseTest("shell/e1.sh").predictedDurationMs(50_000).build();
+        // Longest, but needs more CPU than the node has free: must not block the others.
+        TestInstance e2 = baseTest("shell/e2.sh").predictedDurationMs(90_000).predictedCpuPct(400.0).build();
+        scheduler.offer(Arrays.asList(m1, e2, m2, e1));
+
+        String[] expected = {"shell/e1.sh", "shell/m2.sh", "shell/m1.sh"};
+        for (String key : expected) {
+            Optional<Assignment> a = scheduler.assignNext();
+            assert a.isPresent() && key.equals(a.get().getTestKey())
+                : "Expected " + key + " but got " + (a.isPresent() ? a.get().getTestKey() : "nothing");
+        }
+        assert scheduler.getPendingCount() == 1 : "The infeasible longest case stays queued";
+        assert !scheduler.assignNext().isPresent() : "It still does not fit";
+
+        System.out.println("  \u2713 e1 (longest feasible), m2, m1; infeasible e2 waits without blocking");
+        System.out.println();
+    }
+
+    private static void testLongestFirstSearchesPastBlockedPrefix() {
+        System.out.println("Test 7: scheduling_order=longest finds a feasible case behind 40 infeasible longer ones");
+
+        NodeDirectory directory = new NodeDirectory(Collections.emptyList(), 5, 60);
+        directory.updateSnapshot("node-a", healthySnapshot("node-a"));
+        ReadyQueue queue = new ReadyQueue(20_000);
+        SchedulerService scheduler = new SchedulerService(directory, new ScoreFunction(), queue, 0.0);
+        scheduler.setLongestFirst(true);
+
+        java.util.List<TestInstance> tests = new java.util.ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            // 20 elephants and 20 mice, all longer than the feasible case, none fits the node
+            long ms = i < 20 ? 100_000 + i : 19_000 - i;
+            tests.add(baseTest(String.format("shell/blocked%02d.sh", i)).predictedDurationMs(ms).predictedCpuPct(400.0).build());
+        }
+        tests.add(baseTest("shell/fits.sh").predictedDurationMs(1_000).build());
+        scheduler.offer(tests);
+
+        Optional<Assignment> a = scheduler.assignNext();
+        assert a.isPresent() && "shell/fits.sh".equals(a.get().getTestKey())
+            : "Expected shell/fits.sh but got " + (a.isPresent() ? a.get().getTestKey() : "nothing");
+        assert scheduler.getPendingCount() == 40 : "All blocked cases stay queued, got " + scheduler.getPendingCount();
+        assert !scheduler.assignNext().isPresent() : "Nothing else fits";
+        assert scheduler.getPendingCount() == 40 : "A failed pick loses no test";
+
+        System.out.println("  \u2713 41st case placed; 40 infeasible cases kept");
         System.out.println();
     }
 

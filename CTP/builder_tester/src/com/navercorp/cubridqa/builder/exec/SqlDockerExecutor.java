@@ -50,6 +50,7 @@ public class SqlDockerExecutor implements ExecutorStrategy {
     // Synthetic case basename for custom ad-hoc SQL (materialized under /workspace/custom_sql)
     private static final String CUSTOM_CASE_BASENAME = "custom_sql_case";
 
+    private final SqlSeedCache seeds = new SqlSeedCache();
     private final Config config;
     private final BuildCache buildCache;
     private final SqlTcSync sqlTcSync;
@@ -148,7 +149,11 @@ public class SqlDockerExecutor implements ExecutorStrategy {
             caseFile = null;
         } else {
             try {
-                repoRoot = sqlTcSync.prepareRequestWorkspace(
+                // mounted read-only below, so every request can share one checkout of the commit
+                repoRoot = config.isTcCheckoutShared()
+                    ? sqlTcSync.prepareSharedCheckout(
+                        testLogger, request.getRequestId(), request.getSqlTcBranch(), request.getSqlTcCommit())
+                    : sqlTcSync.prepareRequestWorkspace(
                     testLogger, request.getRequestId(), request.getSqlTcBranch(), request.getSqlTcCommit());
             } catch (Exception e) {
                 return finalizeResult(errorBuilder(request, TestStatus.ENVIRONMENT_ERROR,
@@ -174,6 +179,20 @@ public class SqlDockerExecutor implements ExecutorStrategy {
                 metricsBuilder, startNs, dockerImage, dockerImageCached);
         }
 
+        String image = dockerImage;
+        if (config.isSqlSeedEnabled()) {
+            try {
+                String id = commandOutput(java.util.Arrays.asList("docker", "image", "inspect", "--format",
+                    "{{.Id}}", dockerImage), 15).trim();
+                if (id.matches("sha256:[a-f0-9]{64}")) image = id;
+            } catch (java.io.IOException e) {
+                testLogger.warning("Cannot pin SQL image, using regular setup: " + e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return finalizeResult(errorBuilder(request, TestStatus.ENVIRONMENT_ERROR, "SQL setup interrupted"),
+                    metricsBuilder, startNs, dockerImage, dockerImageCached);
+            }
+        }
         int attemptNumber = Math.max(1, request.getAttemptNumber());
         // Custom ad-hoc cases always run in a fresh per-case container (no shared warm agents).
         boolean usePool = !customMode && "pool".equals(config.getSqlExecMode())
@@ -182,25 +201,25 @@ public class SqlDockerExecutor implements ExecutorStrategy {
         SqlCaseRun warmRun = null;
         SqlCaseRun finalRun;
         if (usePool) {
-            warmRun = runOnAgentPool(request, workDir, dockerImage, repoRoot, ctpPayload, attemptNumber, testLogger);
+            warmRun = runOnAgentPool(request, workDir, image, repoRoot, ctpPayload, attemptNumber, testLogger);
             if (warmRun == null && CancelledRequests.isCancelled(request.getRequestId())) {
                 finalRun = null;
             } else if (warmRun == null) {
                 testLogger.info("SQL agent pool saturated/unavailable; falling back to per-case container");
-                finalRun = runPerCaseContainer(request, workDir, dockerImage, repoRoot, ctpPayload,
+                finalRun = runPerCaseContainer(request, workDir, image, repoRoot, ctpPayload,
                     attemptNumber, false, testLogger);
             } else if (needsFreshVerify(warmRun) && config.isSqlFreshVerifyOnFail()
                     && !CancelledRequests.isCancelled(request.getRequestId())) {
                 testLogger.info("Warm-agent run was not a pass (" + describe(warmRun)
                     + "); re-verifying in a fresh container");
-                finalRun = runPerCaseContainer(request, workDir, dockerImage, repoRoot, ctpPayload,
+                finalRun = runPerCaseContainer(request, workDir, image, repoRoot, ctpPayload,
                     attemptNumber, true, testLogger);
             } else {
                 finalRun = warmRun;
                 warmRun = null;
             }
         } else {
-            finalRun = runPerCaseContainer(request, workDir, dockerImage, repoRoot, ctpPayload,
+            finalRun = runPerCaseContainer(request, workDir, image, repoRoot, ctpPayload,
                 attemptNumber, false, testLogger);
         }
 
@@ -307,7 +326,7 @@ public class SqlDockerExecutor implements ExecutorStrategy {
             commitShort + "_" + buildType, "agent_" + seq);
         SafeIo.deleteDirectory(agentWorkDir.toFile());
         Files.createDirectories(agentWorkDir);
-        stageContainerWorkspace(agentWorkDir, ctpPayload, request, testLogger);
+        stageContainerWorkspace(agentWorkDir, ctpPayload, request, dockerImage, testLogger);
         Files.write(agentWorkDir.resolve("sql_agent_entry.sh"),
             SqlScriptFactory.createAgentEntryScript().getBytes("UTF-8"));
 
@@ -378,7 +397,7 @@ public class SqlDockerExecutor implements ExecutorStrategy {
         run.executionEnv = "fresh_container";
         try {
             Path dockerWorkDir = Files.createTempDirectory(workDir, "sql_docker_");
-            stageContainerWorkspace(dockerWorkDir, ctpPayload, request, testLogger);
+            stageContainerWorkspace(dockerWorkDir, ctpPayload, request, dockerImage, testLogger);
 
             // Determine the case argument: an absolute path to a materialized ad-hoc
             // case (custom SQL), or the repo-relative path (normal case).
@@ -408,6 +427,9 @@ public class SqlDockerExecutor implements ExecutorStrategy {
             }
             if (freshVerify) {
                 containerName = containerName + "_v" + attemptNumber;
+            } else if (attemptNumber > 1) {
+                // runs of one case may be in flight together: each needs its own container name
+                containerName = containerName + "_a" + attemptNumber;
             }
 
             List<String> cmd = baseDockerRunCommand(containerName, request.getRequestId(), dockerWorkDir, repoRoot, dockerImage);
@@ -460,7 +482,7 @@ public class SqlDockerExecutor implements ExecutorStrategy {
 
     /** Stages CTP payload + generated scripts into a host dir that will be mounted at /workspace. */
     private void stageContainerWorkspace(Path hostWorkspaceDir, CtpProvisioner.CtpPayload ctpPayload,
-                                         TestRequest request, Logger testLogger) throws Exception {
+                                         TestRequest request, String image, Logger testLogger) throws Exception {
         Path ctpTarget = hostWorkspaceDir.resolve("CTP");
         SafeIo.deleteDirectory(ctpTarget.toFile());
         SafeIo.copyTestCaseDirectory(ctpPayload.ctpDir, ctpTarget);
@@ -472,11 +494,62 @@ public class SqlDockerExecutor implements ExecutorStrategy {
             config.isSqlLoadStoredProcedures(),
             config.getSqlNeedMakeLocaleOverride(),
             config.getSqlHaModeOverride(),
-            request.getExpectedBuildVersion());
+            request.getExpectedBuildVersion(),
+            true);   // a fresh container: no run.sh sleeps, hb start's 10 s wait beside the case (SqlEnvSettings.fastStart)
+        SqlScriptFactory.Setup setup = SqlScriptFactory.Setup.FULL;
+        if (config.isSqlSeedEnabled() && image.matches("sha256:[a-f0-9]{64}")
+                && ctpPayload.baseSha != null && ctpPayload.baseSha.matches("[a-f0-9]{40}")) {
+            String script = SqlScriptFactory.createEnvSetupScript(envSettings, SqlScriptFactory.Setup.PREPARE);
+            String key = SqlSeedCache.key(image, ctpPayload.baseSha, script);
+            String id = request.getRequestId();
+            if (seeds.copy(Paths.get(config.getWorkDir(), "sql_seeds"), key, hostWorkspaceDir,
+                    stage -> prepareSeed(stage, ctpPayload, id, image, script, testLogger), testLogger)) {
+                setup = SqlScriptFactory.Setup.CLONE;
+            }
+            if (CancelledRequests.isCancelled(id)) throw new InterruptedException("SQL request cancelled");
+        }
         Files.write(hostWorkspaceDir.resolve("sql_env_setup.sh"),
-            SqlScriptFactory.createEnvSetupScript(envSettings).getBytes("UTF-8"));
+            SqlScriptFactory.createEnvSetupScript(envSettings, setup).getBytes("UTF-8"));
         Files.write(hostWorkspaceDir.resolve("sql_run_case.sh"),
             SqlScriptFactory.createCaseRunScript(config.getSqlCaseTimeoutSec()).getBytes("UTF-8"));
+    }
+
+    private String commandOutput(List<String> cmd, int seconds)
+            throws java.io.IOException, InterruptedException {
+        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        ProcessIO.StreamReader reader = new ProcessIO.StreamReader(p.getInputStream(), "SQLSETUP");
+        reader.start();
+        try {
+            if (!p.waitFor(seconds, TimeUnit.SECONDS)) throw new java.io.IOException("SQL setup timed out");
+            reader.join(5000);
+            if (reader.isAlive()) throw new java.io.IOException("SQL setup output incomplete");
+            String output = reader.getOutput();
+            if (p.exitValue() != 0) throw new java.io.IOException("SQL setup failed: " + tail(output, 1000));
+            return output;
+        } finally {
+            if (p.isAlive()) p.destroyForcibly();
+        }
+    }
+
+    private void prepareSeed(Path stage, CtpProvisioner.CtpPayload ctp, String id, String image,
+                             String script, Logger log) throws Exception {
+        if (CancelledRequests.isCancelled(id)) throw new InterruptedException("SQL request cancelled");
+        SafeIo.copyTestCaseDirectory(ctp.ctpDir, stage.resolve("CTP"));
+        Files.write(stage.resolve("prepare.sh"), script.getBytes("UTF-8"));
+        String name = "tester_sqlseed_" + java.util.UUID.randomUUID();
+        List<String> cmd = baseDockerRunCommand(name, id, stage, Files.createDirectory(stage.resolve("testcases")), image);
+        cmd.add(2, "--rm");
+        cmd.add("-lc");
+        cmd.add("trap 'chown -hR \"$HOST_UID:$HOST_GID\" /workspace/* 2>/dev/null || true' EXIT; bash /workspace/prepare.sh");
+        try {
+            String output = commandOutput(cmd, 300);
+            if (!output.contains("SQL_SEED_READY\n") || output.contains("WARNING:")) {
+                throw new java.io.IOException("Unverified SQL provisioning: " + tail(output, 1200));
+            }
+        } catch (Exception e) {
+            DockerCtl.safeKillAndRemove(name, log);
+            throw e;
+        }
     }
 
     /** Common `docker run` prefix shared by per-case containers and pool agents (no -d/--rm, no command). */

@@ -1,5 +1,9 @@
 package com.navercorp.cubridqa.builder;
 
+import com.navercorp.cubridqa.builder.exec.SqlBatch;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -106,6 +110,46 @@ public final class SqlFullSuite {
             plan.add(new Shard(++index, count, dirs.get(i), members.get(i)));
         }
         return plan;
+    }
+
+    /**
+     * Read one prior run's batch artifacts. Change dispatch order only, preserving shard labels,
+     * membership, order within a shard, and the mapping used for reruns. Estimate new cases with
+     * the global mean. Ambiguous profiles (e.g. two builds) leave the existing plan intact.
+     */
+    public static int orderByHistory(List<Shard> plan, Path directory) throws IOException {
+        Map<String, Long> times = new HashMap<>();
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, "*" + SqlBatch.VERDICTS_SUFFIX)) {
+            for (Path file : files) {
+                String data = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+                for (SqlBatch.Verdict v : SqlBatch.fromTsv(data).values()) {
+                    if (v.ms < 0 || v.ms > TimeUnit.DAYS.toMillis(1) || times.put(v.path, v.ms) != null) {
+                        throw new IllegalArgumentException("Invalid or repeated timing for " + v.path);
+                    }
+                }
+            }
+        }
+        int matched = 0;
+        long sum = 0;
+        for (Shard shard : plan) {
+            for (String path : shard.cases) {
+                Long ms = times.get(path);
+                if (ms != null) {
+                    matched++;
+                    sum += ms;
+                }
+            }
+        }
+        if (matched == 0 || sum == 0) return matched;
+        long estimate = sum / matched;
+        Map<Shard, Long> costs = new HashMap<>();
+        for (Shard shard : plan) {
+            long cost = 0;
+            for (String path : shard.cases) cost += times.getOrDefault(path, estimate);
+            costs.put(shard, cost);
+        }
+        plan.sort(Comparator.comparingLong((Shard shard) -> costs.get(shard)).reversed());
+        return matched;
     }
 
     /** cases limited to the top-level directories dirs (all of them when dirs is empty). */

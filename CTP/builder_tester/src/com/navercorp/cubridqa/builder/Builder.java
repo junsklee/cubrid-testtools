@@ -33,7 +33,7 @@ public class Builder {
     private static final Logger logger = Logger.getLogger(Builder.class.getName());
     // The builder runs build requests sequentially: at most 1 BuilderTask at a time.
     // (We still keep an explicit queue for additional requests.)
-    private static final int MAX_CONCURRENT_REQUESTS = 1;
+    private final int maxConcurrentRequests;
     private static final String DEFAULT_CUBRID_BRANCH = "develop";
     // Supported shell testcase roots (request "tests" must start with one of these)
     private static final String[] ALLOWED_SHELL_TEST_ROOTS = new String[] { "shell/", "shell_heavy/", "shell_perf/" };
@@ -78,7 +78,8 @@ public class Builder {
             logger.warning("builder.conf sets " + ignoredRunKeys + ", which have no effect: run settings come from each "
                 + "request (runMode/minRuns/maxRuns/timeBudgetMs; defaults until-pass, 1, 1)");
         }
-        this.buildExecutor = Executors.newFixedThreadPool(MAX_CONCURRENT_REQUESTS);
+        this.maxConcurrentRequests = config.getMaxConcurrentRequests();
+        this.buildExecutor = Executors.newFixedThreadPool(maxConcurrentRequests);
         this.activeTasks = new ConcurrentHashMap<>();
         this.pendingRequests = new LinkedBlockingQueue<>();
         this.dockerManager = new DockerBuildManager(config);
@@ -311,7 +312,7 @@ public class Builder {
         logger.info("Code: " + BuildStamp.describe());
         logger.info("CUBRID source: " + config.getCubridSrcDir());
         logger.info("Work directory: " + config.getWorkDir());
-        logger.info("Max concurrent build requests: " + MAX_CONCURRENT_REQUESTS);
+        logger.info("Max concurrent build requests: " + maxConcurrentRequests);
         logger.info("Docker enabled: " + config.useDocker());
         // Requests of the last run queued again by recoverRequestsOfLastRun
         processNextQueuedRequest();
@@ -373,6 +374,10 @@ public class Builder {
                     throw new IllegalArgumentException("Invalid executionMode '" + executionMode + "': expected docker, vm or consumer");
                 }
                 request.put("executionMode", executionMode);
+                com.navercorp.cubridqa.builder.tester.ShellStorage.validate(
+                    request.optString("shellStorage", "disk"), "docker".equals(executionMode)
+                        && "shell".equals(request.optString("testType", "shell"))
+                        && !request.optBoolean("buildOnly", false));
                 if ("consumer".equals(executionMode) && !request.optBoolean("buildOnly", false)) {
                     if (ConsumerPool.get() == null) {
                         throw new IllegalArgumentException("VM (regression) execution requested, but this Builder has no consumer queue "
@@ -492,7 +497,7 @@ public class Builder {
                     // Queue the request if at capacity, or if others are already waiting: requests
                     // start in arrival order (a slot freed by a finishing task belongs to the
                     // head of the queue, which processNextQueuedRequest starts).
-                    if (activeTasks.size() >= MAX_CONCURRENT_REQUESTS || !pendingRequests.isEmpty()) {
+                    if (!pendingRequests.isEmpty() || !canStartLocked(request)) {
                         QueuedBuildRequest queuedRequest = new QueuedBuildRequest(taskId, request);
                         pendingRequests.offer(queuedRequest);
                         markRequestState(taskId, QUEUED_MARKER);
@@ -501,7 +506,7 @@ public class Builder {
                         int queuePosition = pendingRequests.size();
 
                         logger.info(String.format("[%s] Build request queued at position %d (capacity: %d/%d)",
-                            requestId, queuePosition, activeTasks.size(), MAX_CONCURRENT_REQUESTS));
+                            requestId, queuePosition, activeTasks.size(), maxConcurrentRequests));
 
                         JSONObject response = new JSONObject()
                             .put("status", "queued")
@@ -545,12 +550,66 @@ public class Builder {
         }
     }
 
+    private final Set<String> activeHeavyTasks = ConcurrentHashMap.newKeySet();
+
+    /**
+     * A request that plans much tester capacity for itself: a full SQL suite, or
+     * heavyUnits or more (build x test) units. Only one such request runs at a time.
+     */
+    public static boolean isHeavyRequest(JSONObject request, int heavyUnits) {
+        if (request.optBoolean(SqlFullSuite.REQUEST_FIELD, false)) {
+            return true;
+        }
+        JSONArray tests = request.optJSONArray("tests");
+        int builds = 1;
+        for (String key : new String[] {"commits", OfficialBuilds.REQUEST_FIELD}) {
+            JSONArray list = request.optJSONArray(key);
+            if (list != null && list.length() > 0) {
+                builds = list.length();
+            }
+        }
+        long units = (long) (tests == null ? 1 : Math.max(1, tests.length())) * Math.max(1, builds);
+        return units >= heavyUnits;
+    }
+
+    /**
+     * Whether a request may start now, given what runs and what waits ahead of it. With
+     * max_concurrent_requests=1 this is the rule there was: one request at a time, in order.
+     */
+    public static boolean canStart(boolean heavy, int active, int activeHeavy, int max, boolean heavyWaiting) {
+        if (active >= max) {
+            return false;
+        }
+        if (heavy) {
+            return activeHeavy == 0;
+        }
+        // a waiting heavy request that could otherwise start keeps one slot from light ones
+        return !(heavyWaiting && activeHeavy == 0 && active >= max - 1);
+    }
+
+    /** Called with {@link #taskDispatchLock} held. */
+    private boolean canStartLocked(JSONObject request) {
+        int heavyUnits = config.getHeavyRequestUnits();
+        boolean heavyWaiting = false;
+        for (QueuedBuildRequest q : pendingRequests) {
+            if (isHeavyRequest(q.getRequest(), heavyUnits)) {
+                heavyWaiting = true;
+                break;
+            }
+        }
+        return canStart(isHeavyRequest(request, heavyUnits), activeTasks.size(), activeHeavyTasks.size(),
+            maxConcurrentRequests, heavyWaiting);
+    }
+
     /**
      * Submit a task while holding {@link #taskDispatchLock} to reserve capacity.
      */
     private void submitTaskLocked(String taskId, JSONObject request) {
         BuilderTask task = new BuilderTask(taskId, request, config, dockerManager);
         activeTasks.put(taskId, task);
+        if (isHeavyRequest(request, config.getHeavyRequestUnits())) {
+            activeHeavyTasks.add(taskId);
+        }
         markRequestState(taskId, RUNNING_MARKER);
 
         CompletableFuture.runAsync(() -> {
@@ -559,6 +618,7 @@ public class Builder {
             } finally {
                 markRequestState(taskId, null);
                 activeTasks.remove(taskId);
+                activeHeavyTasks.remove(taskId);
                 if (task.isCancelRequested() && task.shouldDeleteLogsOnCancel()) {
                     logRotationManager.deleteRequestLogDir(taskId);
                 }
@@ -674,7 +734,7 @@ public class Builder {
                     .put("timestamp", System.currentTimeMillis())
                     .put("activeTasks", activeTasks.size())
                     .put("queuedRequests", pendingRequests.size())
-                    .put("maxConcurrentBuilds", MAX_CONCURRENT_REQUESTS)
+                    .put("maxConcurrentBuilds", maxConcurrentRequests)
                     .put("workDir", config.getWorkDir())
                     .put("dockerEnabled", config.useDocker())
                     // The dashboard lists official builds from the store the Builder takes them from
@@ -1847,11 +1907,23 @@ public class Builder {
         while (true) {
             QueuedBuildRequest queuedRequest;
             synchronized (taskDispatchLock) {
-                if (activeTasks.size() >= MAX_CONCURRENT_REQUESTS || pendingRequests.isEmpty()) {
+                if (activeTasks.size() >= maxConcurrentRequests || pendingRequests.isEmpty()) {
                     return;
                 }
-                queuedRequest = pendingRequests.poll();
-                if (queuedRequest == null) {
+                // The first waiting request that may start: in arrival order, except that a light
+                // request passes a heavy one that must wait for the running heavy request
+                queuedRequest = null;
+                int heavyUnits = config.getHeavyRequestUnits();
+                boolean heavyAhead = false;
+                for (QueuedBuildRequest candidate : pendingRequests) {
+                    boolean heavy = isHeavyRequest(candidate.getRequest(), heavyUnits);
+                    if (canStart(heavy, activeTasks.size(), activeHeavyTasks.size(), maxConcurrentRequests, heavyAhead)) {
+                        queuedRequest = candidate;
+                        break;
+                    }
+                    heavyAhead = heavyAhead || heavy;
+                }
+                if (queuedRequest == null || !pendingRequests.remove(queuedRequest)) {
                     return;
                 }
 
