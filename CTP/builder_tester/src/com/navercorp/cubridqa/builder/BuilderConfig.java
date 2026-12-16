@@ -932,6 +932,15 @@ public class BuilderConfig {
     }
 
     /**
+     * What a shard declares to the tester's admission (SqlShardCount.shardDemand): false (default)
+     * sql_batch_shard_mem_mb at confidence 0; true the largest measured shard peak x 1.25 (at most
+     * that limit) at confidence 1, once a peak has been measured.
+     */
+    public boolean isSqlBatchBookMeasuredPeak() {
+        return Boolean.parseBoolean(properties.getProperty("sql_batch_book_measured_peak", "false").trim());
+    }
+
+    /**
      * Per-case shell timeout (GHA safety item 4; exec.CaseTimeout): a shell run's wall clock is
      * this factor x the longest time the tester has observed for the case, kept within
      * shell_case_timeout_min_minutes..shell_case_timeout_max_minutes and never above

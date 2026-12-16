@@ -12,7 +12,13 @@ import java.util.List;
  * <ul>
  * <li>the slots the testers have free (max_concurrent_tests_* minus what runs),</li>
  * <li>the shards their free memory holds (MemAvailable less a 2 GiB reserve, over a shard's memory:
- *     the largest shard peak measured so far x 1.25, or sql_batch_shard_mem_mb before any),</li>
+ *     the largest shard peak measured so far x 1.25, at most sql_batch_shard_mem_mb (the shard
+ *     container's hard limit), or that limit before any peak was measured),</li>
+ * <li>the shards their admission bookkeeping takes (/health?fitMemMb=...: the tester books each
+ *     shard at the demand the builder sends, see {@link #shardDemand}, and a newcomer must find it
+ *     plus a margin free; on func45 on 16 December that took 5 shards of 4,096 MiB at confidence 0
+ *     while MemAvailable held 6, and the 6th waited 7.5 min); a tester that does not answer it
+ *     (older code) is not limited by it,</li>
  * <li>the shards the work is worth: one per MIN_SHARD_CASE_MS of predicted case time. Each shard
  *     costs about 70 s of setup and writes a new database (768 MB with sql.conf's createdb options);
  *     on func45's suite of 14 December more than about 11 shards bring nothing (5.1 min whatever
@@ -35,24 +41,33 @@ public final class SqlShardCount {
         public final int slotLimit;      // max_concurrent_tests (peak) of the tester
         public final int running;
         public final long memAvailMb;
+        /** Shards the tester's admission would take now (/health admission.fits); -1 = not reported. */
+        public final int admitFits;
 
         public Tester(String name, int slotLimit, int running, long memAvailMb) {
+            this(name, slotLimit, running, memAvailMb, -1);
+        }
+
+        public Tester(String name, int slotLimit, int running, long memAvailMb, int admitFits) {
             this.name = name;
             this.slotLimit = slotLimit;
             this.running = running;
             this.memAvailMb = memAvailMb;
+            this.admitFits = admitFits;
         }
 
         int freeSlots() {
             return Math.max(0, slotLimit - Math.max(0, running));
         }
 
-        /** Shards this tester can run at once now: free slots, then memory. */
+        /** Shards this tester can run at once now: free slots, then memory, then its admission. */
         int shardsAtOnce(long shardMemMb) {
-            int slots = freeSlots();
-            if (memAvailMb < 0 || shardMemMb <= 0) return slots;
-            long byMem = (memAvailMb - MEM_RESERVE_MB) / shardMemMb;
-            return (int) Math.max(0, Math.min(slots, byMem));
+            int n = freeSlots();
+            if (memAvailMb >= 0 && shardMemMb > 0) {
+                n = (int) Math.max(0, Math.min(n, (memAvailMb - MEM_RESERVE_MB) / shardMemMb));
+            }
+            if (admitFits >= 0) n = Math.min(n, admitFits);
+            return n;
         }
     }
 
@@ -71,9 +86,61 @@ public final class SqlShardCount {
 
     private SqlShardCount() {}
 
-    /** The memory to count for one shard: the measured peak x PEAK_MARGIN, else the configured limit. */
+    private static String admissionNote(List<Tester> testers) {
+        List<String> fits = new ArrayList<>();
+        for (Tester t : testers) fits.add(t.admitFits >= 0 ? Integer.toString(t.admitFits) : "?");
+        return "; admission takes " + fits;
+    }
+
+    /**
+     * The memory to count for one shard: the measured peak x PEAK_MARGIN, else the configured limit;
+     * never more than the configured limit, which is the shard container's hard memory limit (a
+     * 3,693 MiB peak x 1.25 = 4,617 would otherwise count more than a 4,096 MiB container can use).
+     */
     public static long shardMemMb(long measuredPeakMb, long configuredMb) {
-        return measuredPeakMb > 0 ? (long) Math.ceil(measuredPeakMb * PEAK_MARGIN) : configuredMb;
+        if (measuredPeakMb <= 0) return configuredMb;
+        return Math.min(configuredMb, (long) Math.ceil(measuredPeakMb * PEAK_MARGIN));
+    }
+
+    /** What a shard declares to the tester's admission ("predicted" of its test request). */
+    public static final class ShardDemand {
+        public final long memMb;
+        public final double cpuPct;
+        public final double confidence;
+
+        ShardDemand(long memMb, double cpuPct, double confidence) {
+            this.memMb = memMb;
+            this.cpuPct = cpuPct;
+            this.confidence = confidence;
+        }
+
+        /** The /health query that asks a tester how many of these it would admit now. */
+        public String fitQuery(int max) {
+            return String.format(java.util.Locale.ROOT, "fitMemMb=%d&fitCpuPct=%.1f&fitConfidence=%.2f&fitMax=%d",
+                memMb, cpuPct, confidence, Math.max(1, max));
+        }
+
+        @Override
+        public String toString() {
+            return String.format(java.util.Locale.ROOT, "%d MiB at confidence %.2f", memMb, confidence);
+        }
+    }
+
+    /** CPU a shard declares: two cores (measured on func45: 200-320% each). */
+    public static final double SHARD_CPU_PCT = 200.0;
+
+    /**
+     * A shard's declared demand. By default (bookMeasuredPeak false) as before: the container limit at
+     * confidence 0, which the tester's admission pads by 70% for a newcomer. With
+     * sql_batch_book_measured_peak=true and a measured peak: the peak x PEAK_MARGIN, at most the
+     * limit, at confidence 1 (the margin is in the figure already, and the container cannot go over
+     * the limit), which the tester pads by its base 20% only.
+     */
+    public static ShardDemand shardDemand(long measuredPeakMb, long limitMb, boolean bookMeasuredPeak) {
+        if (bookMeasuredPeak && measuredPeakMb > 0) {
+            return new ShardDemand(shardMemMb(measuredPeakMb, limitMb), SHARD_CPU_PCT, 1.0);
+        }
+        return new ShardDemand(limitMb, SHARD_CPU_PCT, 0.0);
     }
 
     /**
@@ -107,9 +174,9 @@ public final class SqlShardCount {
             perTester.set(0, 1);   // nothing free now: the first tester queues the shards one at a time
         }
         String why = String.format(java.util.Locale.ROOT,
-            "%d shard(s): %d at once by free slots and memory (%s; %d MiB a shard), %d by work (%.1f min of cases,"
+            "%d shard(s): %d at once by free slots, memory and admission (%s; %d MiB a shard%s), %d by work (%.1f min of cases,"
                 + " one shard per %.1f min), %d unit(s), max %d%s",
-            shards, atOnce, perTester, shardMemMb, byWork, caseMs / 60000.0, MIN_SHARD_CASE_MS / 60000.0, units, maxShards,
+            shards, atOnce, perTester, shardMemMb, admissionNote(testers), byWork, caseMs / 60000.0, MIN_SHARD_CASE_MS / 60000.0, units, maxShards,
             fixedShards > 0 ? ", sql_batch_shards=" + fixedShards : "");
         return new Decision(shards, perTester, why);
     }

@@ -2,6 +2,8 @@ package com.navercorp.cubridqa.builder.test;
 
 import com.navercorp.cubridqa.builder.SqlFullSuite;
 import com.navercorp.cubridqa.builder.SqlShardCount;
+import com.navercorp.cubridqa.builder.tester.AdmissionFit;
+import com.navercorp.cubridqa.builder.tester.demand.PredictedDemand;
 import com.navercorp.cubridqa.builder.exec.SqlBatch;
 import com.navercorp.cubridqa.builder.tester.TestRequest;
 import org.json.JSONArray;
@@ -33,6 +35,7 @@ public class SqlBatchTest {
         testPlan();
         testPlanByTime();
         testShardCount();
+        testShardAdmission();
         testLimit();
         testSummary();
         testRequestFields();
@@ -359,6 +362,73 @@ public class SqlBatchTest {
             mem, suite, 475, 16, 0, 0);
         assert d.shards == 1 && d.perTester.get(0) == 1 : d.why;
         System.out.println("  PASS");
+    }
+
+    /**
+     * Work list 3a (16 December): the shard count must not plan more shards than the testers'
+     * admission bookkeeping takes. func45 on 16 December: 16 cores, 31,884 MiB (x 0.80 = 25,507 MiB
+     * effective), MemAvailable about 27 GiB idle; the builder planned 6 by MemAvailable, the tester
+     * admitted 5 (4,096 MiB at confidence 0 needs 6,963 MiB free), the 6th waited 7.5 min.
+     */
+    private static void testShardAdmission() {
+        System.out.println("Test: the shard count takes the testers' admission (SqlShardCount + AdmissionFit)");
+        long suite = 38L * 60_000;
+        // The measured peak is capped at the container limit: 3,693 x 1.25 = 4,617 > 4,096
+        assert SqlShardCount.shardMemMb(3693, 4096) == 4096 : SqlShardCount.shardMemMb(3693, 4096);
+        assert SqlShardCount.shardMemMb(1500, 4096) == 1875;
+        // What a shard declares: by default as before; with the switch and a peak: peak x 1.25 (capped) at confidence 1
+        SqlShardCount.ShardDemand def = SqlShardCount.shardDemand(3693, 4096, false);
+        assert def.memMb == 4096 && def.confidence == 0.0 && def.cpuPct == 200.0 : def;
+        SqlShardCount.ShardDemand none = SqlShardCount.shardDemand(-1, 4096, true);
+        assert none.memMb == 4096 && none.confidence == 0.0 : "no peak yet: as the default " + none;
+        SqlShardCount.ShardDemand peak = SqlShardCount.shardDemand(3693, 4096, true);
+        assert peak.memMb == 4096 && peak.confidence == 1.0 : peak;
+        SqlShardCount.ShardDemand small = SqlShardCount.shardDemand(2000, 4096, true);
+        assert small.memMb == 2500 && small.confidence == 1.0 : small;
+        assert def.fitQuery(28).equals("fitMemMb=4096&fitCpuPct=200.0&fitConfidence=0.00&fitMax=28") : def.fitQuery(28);
+
+        // The tester side, on func45's numbers: the demand as the tester reads the request's "predicted"
+        AdmissionFit.Room f45 = new AdmissionFit.Room(16_000 * 1.5, 31_884 * 0.80, 5000, 5000, 50_000, 1000, 750, 750);
+        assert AdmissionFit.count(f45, demandOf(def), 28) == 5 : "func45 16 Dec: five of 4,096 MiB at confidence 0";
+        assert Math.round(AdmissionFit.requiredMemMb(demandOf(def))) == 6963;
+        assert AdmissionFit.count(f45, demandOf(peak), 28) == 6 : "booked at the limit, confidence 1: six";
+        assert AdmissionFit.count(f45, demandOf(small), 28) == 10 : "2,500 MiB at confidence 1 (3,000 needed; 25,507 - 9 x 2,500 = 3,007): "
+            + AdmissionFit.count(f45, demandOf(small), 28);
+        assert AdmissionFit.count(f45, demandOf(small), 4) == 4 : "never more than asked";
+
+        // The builder: MemAvailable says 6, the admission says 5 -> 5 shards, all at once
+        java.util.function.Function<SqlShardCount.Tester[], List<SqlShardCount.Tester>> list = Arrays::asList;
+        SqlShardCount.Decision d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {
+            new SqlShardCount.Tester("f45", 28, 0, 27_000, 5)}), 4096, suite, 475, 16, 0, 0);
+        assert d.shards == 5 && d.perTester.get(0) == 5 : d.why;
+        assert d.why.contains("admission takes [5]") : d.why;
+        // An older tester (no admission answer) keeps the old count
+        d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {
+            new SqlShardCount.Tester("f45", 28, 0, 27_000)}), 4096, suite, 475, 16, 0, 0);
+        assert d.shards == 6 && d.why.contains("admission takes [?]") : d.why;
+        // The admission answer never raises the count above slots or memory
+        d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {
+            new SqlShardCount.Tester("f45", 28, 24, 27_000, 9)}), 4096, suite, 475, 16, 0, 0);
+        assert d.shards == 4 : "4 free slots: " + d.why;
+        // Two testers: one whose bookkeeping is full (a shell suite reserved it) gets none
+        d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {new SqlShardCount.Tester("a", 28, 3, 27_000, 0),
+            new SqlShardCount.Tester("b", 28, 0, 27_000, 5)}), 4096, suite, 475, 16, 0, 0);
+        assert d.perTester.equals(Arrays.asList(0, 5)) && d.shards == 5 : d.why;
+        // Nothing admitted anywhere: still one shard, queued on the first tester
+        d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {new SqlShardCount.Tester("a", 28, 3, 27_000, 0)}),
+            4096, suite, 475, 16, 0, 0);
+        assert d.shards == 1 && d.perTester.get(0) == 1 : d.why;
+        // With the switch on and a measured peak, func45 idle plans 6 and admits 6
+        d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {new SqlShardCount.Tester("f45", 28, 0, 27_000,
+            AdmissionFit.count(f45, demandOf(peak), 28))}), SqlShardCount.shardMemMb(3693, 4096), suite, 475, 16, 0, 0);
+        assert d.shards == 6 && d.perTester.get(0) == 6 : d.why;
+        System.out.println("  PASS");
+    }
+
+    /** The demand exactly as the tester reads it from a shard request's (and /health's) "predicted". */
+    private static PredictedDemand demandOf(SqlShardCount.ShardDemand sd) {
+        return PredictedDemand.fromRequest(new org.json.JSONObject().put("predicted", new org.json.JSONObject()
+            .put("memMb", sd.memMb).put("cpuPct", sd.cpuPct).put("confidence", sd.confidence)), null);
     }
 
     private static void testStageParts(Path tmp) throws Exception {

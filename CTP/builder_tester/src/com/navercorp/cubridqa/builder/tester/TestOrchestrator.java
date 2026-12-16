@@ -1200,100 +1200,68 @@ public class TestOrchestrator {
         }
         // 1. Circuit Breaker: Check Real-Time System Load
         // If the system is actually sweating (regardless of what our bookkeeping says), stop admitting.
-        // IMPORTANT: Use EFFECTIVE capacity (with overcommit) for circuit breaker thresholds
-        // This ensures circuit breaker trips when actual usage exceeds what we've committed to allow
-        double overcommitCpuCB = config.getSchedulingOvercommitCpu();
-        double overcommitMemCB = config.getSchedulingOvercommitMem();
-        double effectiveCpuCapCB = nodeCapacity.getCpuMillicores() * overcommitCpuCB;
-        double effectiveMemCapCB = nodeCapacity.getMemMb() * overcommitMemCB;
-        
-        if (actualSampler != null) {
-            UtilizationSnapshot actual = actualSampler.getLatestSnapshot();
-            // Calculate actual utilization percentages against EFFECTIVE capacity
-            // Note: actual.getTotalCpuMillicores() is already millicores. 
-            double actualCpuPct = (actual.getTotalCpuMillicores()) / effectiveCpuCapCB * 100.0;
-            double actualMemPct = (actual.getTotalMemBytes() / (1024.0 * 1024.0)) / effectiveMemCapCB * 100.0;
+        if (circuitBreakerTripped(true)) {
+            return false;
+        }
+        // 2. Elastic Overcommit: Admission Control with Overprovisioning (AdmissionFit)
+        return AdmissionFit.fits(freeRoom(), pd);
+    }
 
-            double maxCpu = config.getSchedulingCircuitBreakerCpu();
-            double maxMem = config.getSchedulingCircuitBreakerMem();
+    /**
+     * How many more tests of this demand the tester's bookkeeping would admit now, one after another
+     * (0..max): the same arithmetic as admission (AdmissionFit), against what is reserved now. Slots
+     * and the host-pressure pause are not counted here; a tripped circuit breaker counts 0. The
+     * builder's full-SQL-suite shard count reads it through /health?fitMemMb=...
+     */
+    public int admissibleCount(PredictedDemand pd, int max) {
+        if (config.isVmMode()) return max;
+        if (circuitBreakerTripped(false)) return 0;
+        return AdmissionFit.count(freeRoom(), pd, max);
+    }
 
-            if (actualCpuPct > maxCpu || actualMemPct > maxMem) {
-                // Circuit Breaker Tripped!
+    /**
+     * The circuit breaker: actual (sampled) use over scheduling_circuit_breaker_* percent of the
+     * EFFECTIVE capacity (with overcommit), so it trips when actual usage exceeds what we have
+     * committed to allow.
+     */
+    private boolean circuitBreakerTripped(boolean log) {
+        if (actualSampler == null) return false;
+        double effectiveCpuCapCB = nodeCapacity.getCpuMillicores() * config.getSchedulingOvercommitCpu();
+        double effectiveMemCapCB = nodeCapacity.getMemMb() * config.getSchedulingOvercommitMem();
+        UtilizationSnapshot actual = actualSampler.getLatestSnapshot();
+        // Note: actual.getTotalCpuMillicores() is already millicores.
+        double actualCpuPct = (actual.getTotalCpuMillicores()) / effectiveCpuCapCB * 100.0;
+        double actualMemPct = (actual.getTotalMemBytes() / (1024.0 * 1024.0)) / effectiveMemCapCB * 100.0;
+        double maxCpu = config.getSchedulingCircuitBreakerCpu();
+        double maxMem = config.getSchedulingCircuitBreakerMem();
+        if (actualCpuPct > maxCpu || actualMemPct > maxMem) {
+            if (log) {
                 System.err.printf("[CircuitBreaker] Tripped: CPU %.1f%% (max %.1f%%), MEM %.1f%% (max %.1f%%) of effective capacity%n",
                     actualCpuPct, maxCpu, actualMemPct, maxMem);
-                return false;
             }
+            return true;
         }
+        return false;
+    }
 
-        // 2. Elastic Overcommit: Admission Control with Overprovisioning
-        
-        // Dimension-specific base margins
-        final double baseCpu = 0.10, baseMem = 0.20, baseIoRead = 0.35, baseIoWrite = 0.35;
-        final double baseNet = 0.25, baseIops = 0.25;
-        final double k = 0.50; // Confidence factor
-        final double ioSafetyHeadroom = config.getIoSafetyHeadroomRatio(); // Default 0.15
-
-        // Scalar confidence
-        double conf = Math.max(0.0, Math.min(1.0, pd.getConfidence()));
-
-        // Compute dimension-specific margins with confidence scaling
-        double mCpu = baseCpu + k * (1.0 - conf);
-        double mMem = baseMem + k * (1.0 - conf);
-        double mIoRead = baseIoRead + k * (1.0 - conf);
-        double mIoWrite = baseIoWrite + k * (1.0 - conf);
-        double mNet = baseNet + k * (1.0 - conf);
-        double mIops = baseIops + k * (1.0 - conf);
-
-        // Get current reserved utilization from tracker
+    /**
+     * Free capacity now: effective capacity (physical x scheduling_overcommit_*; I/O and network
+     * are hard physical limits, not overcommitted) less the reservations of the running tests.
+     */
+    private AdmissionFit.Room freeRoom() {
         UtilizationSnapshot reserved = runningTestTracker.getCurrentUtilization();
-
-        // Convert predicted demand to legacy units for comparison
-        // Refactored: use millicores directly
-        double reqCpuMillicores = pd.getCpuMillicores(); 
-        double reqMemMb = pd.getMemBytes() / (1024.0 * 1024.0); // bytes → MB
-        double reqIoReadMbPerSec = pd.getIoReadBytesPerSec() / (1024.0 * 1024.0);
-        double reqIoWriteMbPerSec = pd.getIoWriteBytesPerSec() / (1024.0 * 1024.0);
-        double reqNetMbPerSec = pd.getNetBytesPerSec() / (1024.0 * 1024.0);
-        long reqIops = pd.getIops();
-
-        // Apply margins to required resources
-        double requiredCpu = reqCpuMillicores * (1.0 + mCpu);
-        double requiredMem = reqMemMb + Math.max(reqMemMb * mMem, 100.0); // +100MB floor
-        double requiredIoRead = reqIoReadMbPerSec * (1.0 + mIoRead);
-        double requiredIoWrite = reqIoWriteMbPerSec * (1.0 + mIoWrite);
-        double requiredIops = reqIops * (1.0 + mIops);
-        double requiredNet = reqNetMbPerSec * (1.0 + mNet);
-
-        // Compute free capacity with OVERCOMMIT factors
-        double overcommitCpu = config.getSchedulingOvercommitCpu();
-        double overcommitMem = config.getSchedulingOvercommitMem();
-
-        // Effective Capacity = Physical Capacity * Overcommit Factor
-        // CPU is now in millicores
-        double effectiveCpuCap = nodeCapacity.getCpuMillicores() * overcommitCpu;
-        double effectiveMemCap = nodeCapacity.getMemMb() * overcommitMem;
-
-        double freeCpuPct = effectiveCpuCap - (reserved.getTotalCpuMillicores());
-        double freeMem = effectiveMemCap - (reserved.getTotalMemBytes() / (1024.0 * 1024.0));
-        
-        // I/O and Network are hard physical limits, so we generally don't overcommit them as aggressively
-        // or at all, to prevent thrashing/saturation. Kept at 1.0 (no overcommit) by default logic here.
-        double freeIoRead = nodeCapacity.getIoReadMbPerSec() - reserved.getTotalIoReadBytesPerSec() / (1024.0 * 1024.0);
-        double freeIoWrite = nodeCapacity.getIoWriteMbPerSec() - reserved.getTotalIoWriteBytesPerSec() / (1024.0 * 1024.0);
-        double freeIops = nodeCapacity.getIops() - reserved.getTotalIops();
-        double freeNet = nodeCapacity.getNetMbPerSec() - reserved.getTotalNetBytesPerSec() / (1024.0 * 1024.0);
-
-        // Get safety headroom
-        double keepFreeRead = nodeCapacity.getIoReadMbPerSec() * ioSafetyHeadroom;
-        double keepFreeWrite = nodeCapacity.getIoWriteMbPerSec() * ioSafetyHeadroom;
-
-        // Check all dimensions
-        return freeCpuPct >= requiredCpu
-                && freeMem >= requiredMem
-                && (requiredIoRead <= 0 || (freeIoRead - keepFreeRead >= requiredIoRead))
-                && (requiredIoWrite <= 0 || (freeIoWrite - keepFreeWrite >= requiredIoWrite))
-                && freeIops >= requiredIops
-                && freeNet >= requiredNet;
+        double effectiveCpuCap = nodeCapacity.getCpuMillicores() * config.getSchedulingOvercommitCpu();
+        double effectiveMemCap = nodeCapacity.getMemMb() * config.getSchedulingOvercommitMem();
+        double ioSafetyHeadroom = config.getIoSafetyHeadroomRatio(); // Default 0.15
+        return new AdmissionFit.Room(
+            effectiveCpuCap - reserved.getTotalCpuMillicores(),
+            effectiveMemCap - (reserved.getTotalMemBytes() / (1024.0 * 1024.0)),
+            nodeCapacity.getIoReadMbPerSec() - reserved.getTotalIoReadBytesPerSec() / (1024.0 * 1024.0),
+            nodeCapacity.getIoWriteMbPerSec() - reserved.getTotalIoWriteBytesPerSec() / (1024.0 * 1024.0),
+            nodeCapacity.getIops() - reserved.getTotalIops(),
+            nodeCapacity.getNetMbPerSec() - reserved.getTotalNetBytesPerSec() / (1024.0 * 1024.0),
+            nodeCapacity.getIoReadMbPerSec() * ioSafetyHeadroom,
+            nodeCapacity.getIoWriteMbPerSec() * ioSafetyHeadroom);
     }
 
     private boolean isHeavyTest(PredictedDemand pd) {

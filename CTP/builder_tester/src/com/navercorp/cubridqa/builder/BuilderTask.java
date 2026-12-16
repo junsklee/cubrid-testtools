@@ -57,6 +57,8 @@ public class BuilderTask {
     private final Set<String> batchRerunCases = ConcurrentHashMap.newKeySet();
     /** The full SQL suite's shards by label, while it runs in CTP batches (runFullSuiteInBatches). */
     private final Map<String, SqlFullSuite.Shard> batchShards = new ConcurrentHashMap<>();
+    /** What this build's SQL shards declare to the tester's admission (SqlShardCount.shardDemand). */
+    private volatile SqlShardCount.ShardDemand sqlShardDemand;
     /** What the batch phase did, for the callback: shards, cases re-run one by one. */
     private JSONObject sqlBatchSummary;
     // Live batch progress for /status: shards a build, shard runs to do and done, cases re-run alone
@@ -1312,12 +1314,15 @@ public class BuilderTask {
     /**
      * The tester's free slots and free memory now, for the full SQL suite's shard count
      * (SqlShardCount): slots = slotLimit less /health's running; memory = /health's
-     * host.memAvailMb (or hostPressure's), -1 when it reports neither. An unreachable tester counts
-     * with all its slots free and unknown memory.
+     * host.memAvailMb (or hostPressure's), -1 when it reports neither; admission = how many shards of
+     * this demand its admission bookkeeping takes now (/health?fitMemMb=...: admission.fits), -1 when
+     * it does not answer that (older tester). An unreachable tester counts with all its slots free
+     * and unknown memory and admission.
      */
-    private SqlShardCount.Tester fetchTesterLoad(String workerIp, int slotLimit) {
+    private SqlShardCount.Tester fetchTesterLoad(String workerIp, int slotLimit, SqlShardCount.ShardDemand demand) {
         int running = 0;
         long memAvail = -1;
+        int admitFits = -1;
         try {
             String host = workerIp;
             int port = config.getTesterPort();
@@ -1326,7 +1331,8 @@ public class BuilderTask {
                 host = parts[0];
                 try { port = Integer.parseInt(parts[1]); } catch (NumberFormatException ignore) { port = config.getTesterPort(); }
             }
-            HttpURLConnection conn = (HttpURLConnection) new URL("http://" + host + ":" + port + "/health").openConnection();
+            String query = demand != null ? "?" + demand.fitQuery(Math.max(1, slotLimit)) : "";
+            HttpURLConnection conn = (HttpURLConnection) new URL("http://" + host + ":" + port + "/health" + query).openConnection();
             conn.setConnectTimeout(3000);
             conn.setReadTimeout(3000);
             if (conn.getResponseCode() / 100 == 2) {
@@ -1336,6 +1342,10 @@ public class BuilderTask {
                     while ((line = br.readLine()) != null) body.append(line);
                 }
                 JSONObject json = new JSONObject(body.toString());
+                JSONObject admission = json.optJSONObject("admission");
+                if (admission != null) {
+                    admitFits = admission.optInt("fits", -1);
+                }
                 JSONObject conc = json.optJSONObject("concurrency");
                 if (conc != null) {
                     running = conc.optInt("running", 0);
@@ -1350,7 +1360,7 @@ public class BuilderTask {
         } catch (Exception e) {
             taskLogger.warning("Tester " + workerIp + " /health not read for the SQL shard count: " + e.getMessage());
         }
-        return new SqlShardCount.Tester(workerIp, slotLimit, running, memAvail);
+        return new SqlShardCount.Tester(workerIp, slotLimit, running, memAvail, admitFits);
     }
 
     private TesterCaps fetchTesterCaps(String workerIp) {
@@ -2374,10 +2384,13 @@ public class BuilderTask {
                 testRequest.put("runMode", "fixed-runs").put("minRuns", 1).put("maxRuns", 1);
                 testRequest.remove("timeBudgetMs");
                 if (!consumerWorker) {
+                    // as the shard count asked the testers (SqlShardCount.shardDemand)
+                    SqlShardCount.ShardDemand sd = sqlShardDemand != null ? sqlShardDemand
+                        : SqlShardCount.shardDemand(-1, config.getSqlBatchShardMemMb(), false);
                     JSONObject predicted = new JSONObject()
-                        .put("memMb", config.getSqlBatchShardMemMb())
-                        .put("cpuPct", 200.0)
-                        .put("confidence", 0.0);
+                        .put("memMb", sd.memMb)
+                        .put("cpuPct", sd.cpuPct)
+                        .put("confidence", sd.confidence);
                     if (batchShard.predictedMs > 0) {
                         // the tester's queue takes the longest waiting test first
                         predicted.put("durationMs", batchShard.predictedMs);
@@ -3793,10 +3806,12 @@ public class BuilderTask {
             }
         }
         SqlShardCount.Decision decision = null;
+        sqlShardDemand = SqlShardCount.shardDemand(shardPeakMb, config.getSqlBatchShardMemMb(), config.isSqlBatchBookMeasuredPeak());
         if (dockerSuite && !consumerMode) {
             List<SqlShardCount.Tester> loads = new ArrayList<>();
             for (String worker : workerIps) {
-                loads.add(fetchTesterLoad(worker, workerPeakCaps.getOrDefault(worker, workerCapacities.getOrDefault(worker, 1))));
+                loads.add(fetchTesterLoad(worker, workerPeakCaps.getOrDefault(worker, workerCapacities.getOrDefault(worker, 1)),
+                    sqlShardDemand));
             }
             long fallback = SqlFullSuite.DEFAULT_CASE_MS;
             if (!history.isEmpty()) {
@@ -3816,7 +3831,8 @@ public class BuilderTask {
             for (int i = 0; i < workerIps.size(); i++) {
                 slotsPer.put(workerIps.get(i), decision.perTester.get(i));
             }
-            taskLogger.info("SQL suite " + (byTime ? "" : "(dirs plan: shards at once only) ") + decision.why);
+            taskLogger.info("SQL suite " + (byTime ? "" : "(dirs plan: shards at once only) ") + decision.why
+                + "; a shard declares " + sqlShardDemand);
         }
         List<SqlFullSuite.Shard> plan;
         if (byTime) {
