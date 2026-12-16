@@ -1,6 +1,7 @@
 package com.navercorp.cubridqa.builder.test;
 
 import com.navercorp.cubridqa.builder.SqlFullSuite;
+import com.navercorp.cubridqa.builder.SqlShardCount;
 import com.navercorp.cubridqa.builder.exec.SqlBatch;
 import com.navercorp.cubridqa.builder.tester.TestRequest;
 import org.json.JSONArray;
@@ -31,6 +32,7 @@ public class SqlBatchTest {
         System.out.println("=== SqlBatchTest Suite ===\n");
         testPlan();
         testPlanByTime();
+        testShardCount();
         testLimit();
         testSummary();
         testRequestFields();
@@ -316,6 +318,49 @@ public class SqlBatchTest {
         System.out.println("  PASS");
     }
 
+    private static void testShardCount() {
+        System.out.println("Test: how many shards, from free slots, free memory and the work (SqlShardCount)");
+        long suite = 38L * 60_000;   // func45's suite: about 38 min of case time
+        java.util.function.Function<SqlShardCount.Tester[], List<SqlShardCount.Tester>> list = Arrays::asList;
+        // func45 idle: 28 slots, 27 GiB free; measured shard peak 1,500 MiB -> 1,875 counted
+        long mem = SqlShardCount.shardMemMb(1500, 4096);
+        assert mem == 1875 && SqlShardCount.shardMemMb(-1, 4096) == 4096;
+        SqlShardCount.Decision d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {
+            new SqlShardCount.Tester("f45", 28, 0, 27_000)}), mem, suite, 475, 16, 0, 0);
+        assert d.shards == 11 : "the work sets it: one shard per 3.5 min of cases -> " + d.why;
+        assert d.perTester.get(0) == 13 : "memory: (27,000 - 2,048) / 1,875 = 13 at once -> " + d.why;
+        // Before any shard was measured: 4 GiB a shard
+        d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {new SqlShardCount.Tester("f45", 28, 0, 27_000)}),
+            4096, suite, 475, 16, 0, 0);
+        assert d.shards == 6 && d.perTester.get(0) == 6 : d.why;
+        // A busy tester: 24 of 28 slots running a shell suite
+        d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {new SqlShardCount.Tester("f45", 28, 24, 27_000)}),
+            mem, suite, 475, 16, 0, 0);
+        assert d.shards == 4 && d.perTester.get(0) == 4 : d.why;
+        // The cap of the configuration, a small suite, and a fixed count
+        d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {new SqlShardCount.Tester("a", 64, 0, 200_000)}),
+            mem, 300L * 60_000, 475, 16, 0, 0);
+        assert d.shards == 16 : d.why;
+        d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {new SqlShardCount.Tester("a", 28, 0, 27_000)}),
+            mem, 5L * 60_000, 475, 16, 0, 0);
+        assert d.shards == 2 : "5 min of cases are worth 2 shards: " + d.why;
+        d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {new SqlShardCount.Tester("a", 28, 0, 27_000)}),
+            mem, suite, 3, 16, 0, 0);
+        assert d.shards == 3 : "never more shards than units";
+        d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {new SqlShardCount.Tester("a", 28, 0, 27_000)}),
+            mem, suite, 475, 16, 9, 2);
+        assert d.shards == 9 && d.perTester.get(0) == 2 : "sql_batch_shards and sql_batch_per_tester when set: " + d.why;
+        // Two testers, one without memory to spare; a tester that reports no memory counts by slots
+        d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {new SqlShardCount.Tester("a", 8, 0, 9_000),
+            new SqlShardCount.Tester("b", 8, 0, 2_500), new SqlShardCount.Tester("c", 2, 0, -1)}), mem, suite, 475, 16, 0, 0);
+        assert d.perTester.equals(Arrays.asList(3, 0, 2)) && d.shards == 5 : d.why;
+        // Nothing free anywhere: one shard, queued on the first tester
+        d = SqlShardCount.decide(list.apply(new SqlShardCount.Tester[] {new SqlShardCount.Tester("a", 8, 8, 1_000)}),
+            mem, suite, 475, 16, 0, 0);
+        assert d.shards == 1 && d.perTester.get(0) == 1 : d.why;
+        System.out.println("  PASS");
+    }
+
     private static void testStageParts(Path tmp) throws Exception {
         System.out.println("Test: a shard owning part of a top-level directory");
         Path repo = tmp.resolve("repo_parts");
@@ -364,6 +409,14 @@ public class SqlBatchTest {
         assert t.size() == 3 && t.get("sql/_01_object/a/cases/x.sql") == 200L && t.get("sql/_01_object/a/cases/y.sql") == 3_000L
             && t.get("sql/_01_object/a/cases/z.sql") == 50L : t;
         assert !Files.exists(base.resolveSibling("sql_case_times.tsv.tmp")) : "written by a move";
+        assert com.navercorp.cubridqa.builder.SqlCaseTimes.loadShardPeakMb(base) == -1 : "no shard measured yet";
+        com.navercorp.cubridqa.builder.SqlCaseTimes.update(base, null, 1_400);
+        assert com.navercorp.cubridqa.builder.SqlCaseTimes.loadShardPeakMb(base) == 1_400;
+        com.navercorp.cubridqa.builder.SqlCaseTimes.update(base, new java.util.HashMap<>(), 1_000);
+        assert com.navercorp.cubridqa.builder.SqlCaseTimes.loadShardPeakMb(base) == 1_200 : "halfway down to a lower peak";
+        com.navercorp.cubridqa.builder.SqlCaseTimes.update(base, null, 2_000);
+        assert com.navercorp.cubridqa.builder.SqlCaseTimes.loadShardPeakMb(base) == 2_000 : "never under the last measured";
+        assert com.navercorp.cubridqa.builder.SqlCaseTimes.load(base).size() == 3 : "the peak line is not a case";
         System.out.println("  PASS");
     }
 

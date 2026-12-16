@@ -951,8 +951,33 @@ enough that finer shards buy no balance.
 - So the 19:05 suite would take about 39 min at 2 slots and about 25 min at 8, against 73.6.
 - The run with 6 failures would take about 22 and 8 min, against 37.6.
 
+**How many shards, decided per suite (your decision, 16 December ~20:00):**
+- **The idea:** a shard runs one case at a time, so it is one test on its tester. It takes one
+  slot under `max_concurrent_tests_*`, like a shell case. The count is computed when the suite
+  starts (`SqlShardCount`), with a maximum in builder.conf (`sql_batch_max_shards=16`).
+- **The count** is the smallest of:
+  - the testers' free slots;
+  - the shards their free memory holds (MemAvailable less 2 GiB, divided by a shard's memory:
+    the largest measured shard peak x 1.25, or the 4,096 MB limit before any shard was measured;
+    the tester now samples each shard container and returns its peak, and the builder keeps it
+    with the case times);
+  - one shard per 3.5 min of predicted case time;
+  - the number of units;
+  - the maximum.
+- **Why the work limit:** from 12 shards on, func45's suite takes 5.1 min whatever the slots (the
+  largest unit sets it). Each extra shard only adds ~70 s of setup and a 768 MB `createdb`: 28
+  shards would write about 21 GB at once on func45's busy disk, against about 8 GB for 11.
+- **`sql_batch_per_tester`** now defaults to 0, meaning decided as above. A number caps it.
+- **How SQL is used:** you put it at about 95% single cases, about 3% a few cases (usually under
+  10, almost never over 50), and about 2% the full suite. Only the full suite uses shards; one or a
+  few cases run alone each, in a fresh container or on a warm agent. So what matters for nearly
+  every SQL request is one case's time: about 86 s today without the seed, about 25 s with the seed,
+  and about 11 s expected with the Docker start of 16 December plus the seed. Enabling
+  `sql_seed_enabled` on func45 needs a reflink-capable work directory (§4.4).
+
 **Open:**
-- A shard's peak memory and CPU, measured, to pick `sql_batch_per_tester` for func45.
+- A shard's peak memory and CPU, measured (the live test samples them), to check the memory
+  limit on the shard count above.
 - The verdict check: cutting top-level directories changes which cases run before a case in the
   same database, so a case that depends on an earlier case's leftovers could change verdict. The
   first time-planned full suite is compared, case by case, with a `dirs` run of the same build.

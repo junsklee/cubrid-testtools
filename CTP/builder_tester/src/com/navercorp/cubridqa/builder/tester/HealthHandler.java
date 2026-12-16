@@ -121,6 +121,10 @@ public class HealthHandler implements HttpHandler {
                 .put("waiting", ev.waiting()).put("memAvailMb", ev.lastAvailMb()));
         }
         response.put("concurrency", concurrency);
+        // The host's free memory, for the builder's full-SQL-suite shard count (always, not only with the pause)
+        response.put("host", new JSONObject()
+            .put("memAvailMb", com.navercorp.cubridqa.builder.exec.MemoryEviction.systemMemAvailMb())
+            .put("cpus", Runtime.getRuntime().availableProcessors()));
 
         // Back-compat: expose current limit at top level for legacy builders
         response.put("maxConcurrentTests", activeLimit);

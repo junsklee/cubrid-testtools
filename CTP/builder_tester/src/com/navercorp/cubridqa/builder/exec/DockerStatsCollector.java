@@ -235,6 +235,11 @@ final class DockerStatsCollector {
             return samples;
         }
 
+        /** The highest memory sampled (MiB), 0 without samples. */
+        double getMemMaxMb() {
+            return memMaxMb;
+        }
+
         void applyTo(TestExecutionMetrics.Builder metricsBuilder, long durationMs) {
             if (!hasSamples()) {
                 return;

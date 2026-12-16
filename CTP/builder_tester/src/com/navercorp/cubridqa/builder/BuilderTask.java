@@ -1309,6 +1309,50 @@ public class BuilderTask {
         }
     }
 
+    /**
+     * The tester's free slots and free memory now, for the full SQL suite's shard count
+     * (SqlShardCount): slots = slotLimit less /health's running; memory = /health's
+     * host.memAvailMb (or hostPressure's), -1 when it reports neither. An unreachable tester counts
+     * with all its slots free and unknown memory.
+     */
+    private SqlShardCount.Tester fetchTesterLoad(String workerIp, int slotLimit) {
+        int running = 0;
+        long memAvail = -1;
+        try {
+            String host = workerIp;
+            int port = config.getTesterPort();
+            if (workerIp.contains(":")) {
+                String[] parts = workerIp.split(":");
+                host = parts[0];
+                try { port = Integer.parseInt(parts[1]); } catch (NumberFormatException ignore) { port = config.getTesterPort(); }
+            }
+            HttpURLConnection conn = (HttpURLConnection) new URL("http://" + host + ":" + port + "/health").openConnection();
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(3000);
+            if (conn.getResponseCode() / 100 == 2) {
+                StringBuilder body = new StringBuilder();
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) body.append(line);
+                }
+                JSONObject json = new JSONObject(body.toString());
+                JSONObject conc = json.optJSONObject("concurrency");
+                if (conc != null) {
+                    running = conc.optInt("running", 0);
+                    JSONObject hp = conc.optJSONObject("hostPressure");
+                    if (hp != null) memAvail = hp.optLong("memAvailMb", -1);
+                }
+                JSONObject hostInfo = json.optJSONObject("host");
+                if (hostInfo != null && hostInfo.optLong("memAvailMb", -1) >= 0) {
+                    memAvail = hostInfo.optLong("memAvailMb", -1);
+                }
+            }
+        } catch (Exception e) {
+            taskLogger.warning("Tester " + workerIp + " /health not read for the SQL shard count: " + e.getMessage());
+        }
+        return new SqlShardCount.Tester(workerIp, slotLimit, running, memAvail);
+    }
+
     private TesterCaps fetchTesterCaps(String workerIp) {
         try {
             String host = workerIp;
@@ -2502,6 +2546,9 @@ public class BuilderTask {
             }
             if (responseJson.has("attempts")) {
                 result.put("attempts", responseJson.getInt("attempts"));
+            }
+            if (batchShard != null && responseJson.has("memMbPeak")) {
+                result.put("memMbPeak", responseJson.optLong("memMbPeak"));
             }
             // shell_evict_mem_avail_floor_mb on the tester: runs stopped under memory pressure and run again
             if (responseJson.has("memoryEvictions")) {
@@ -3721,19 +3768,22 @@ public class BuilderTask {
             cases.add(tests.getString(i));
         }
         boolean dockerSuite = "docker".equals(request.optString("executionMode", "docker"));
-        int totalSlots = 0;
-        for (String worker : workerIps) {
-            int capacity = Math.max(1, workerCapacities.getOrDefault(worker, 1));
-            totalSlots += consumerMode ? capacity : Math.min(capacity, config.getSqlBatchPerTester());
-        }
-        totalSlots = Math.max(1, totalSlots);
         boolean byTime = dockerSuite && "time".equals(config.getSqlBatchPlan());
         Path timesFile = SqlCaseTimes.fileFor(config.getSqlCaseTimesFile(), buildType);
-        List<SqlFullSuite.Shard> plan;
-        if (byTime) {
-            Map<String, Long> history = new HashMap<>();
+        // Shards each tester runs at once: a consumer's or a VM's capacity as before; a Docker tester's
+        // from its free slots and memory now (SqlShardCount), at most sql_batch_per_tester when set
+        int perTesterCap = config.getSqlBatchPerTester();
+        Map<String, Integer> slotsPer = new LinkedHashMap<>();
+        for (String worker : workerIps) {
+            int capacity = Math.max(1, workerCapacities.getOrDefault(worker, 1));
+            slotsPer.put(worker, consumerMode || !dockerSuite || perTesterCap <= 0 ? capacity : Math.min(capacity, perTesterCap));
+        }
+        Map<String, Long> history = new HashMap<>();
+        long shardPeakMb = -1;
+        if (dockerSuite) {
             try {
                 history.putAll(SqlCaseTimes.load(timesFile));
+                shardPeakMb = SqlCaseTimes.loadShardPeakMb(timesFile);
                 if (history.isEmpty() && !"release".equalsIgnoreCase(buildType)) {
                     // relative times still balance the shards: a debug build's from the release history
                     history.putAll(SqlCaseTimes.load(config.getSqlCaseTimesFile()));
@@ -3741,21 +3791,53 @@ public class BuilderTask {
             } catch (IOException e) {
                 taskLogger.warning("SQL case times not readable (" + e.getMessage() + "); balancing by case count");
             }
-            int wanted = config.getSqlBatchShards() > 0 ? config.getSqlBatchShards() : totalSlots;
+        }
+        SqlShardCount.Decision decision = null;
+        if (dockerSuite && !consumerMode) {
+            List<SqlShardCount.Tester> loads = new ArrayList<>();
+            for (String worker : workerIps) {
+                loads.add(fetchTesterLoad(worker, workerPeakCaps.getOrDefault(worker, workerCapacities.getOrDefault(worker, 1))));
+            }
+            long fallback = SqlFullSuite.DEFAULT_CASE_MS;
+            if (!history.isEmpty()) {
+                long sum = 0;
+                for (long v : history.values()) sum += v;
+                fallback = Math.max(1, sum / history.size());
+            }
+            long caseMs = 0;
+            Set<String> units = new HashSet<>();
+            for (String c : cases) {
+                caseMs += history.getOrDefault(c, fallback);
+                units.add(SqlFullSuite.unitOf(c));
+            }
+            decision = SqlShardCount.decide(loads, SqlShardCount.shardMemMb(shardPeakMb, config.getSqlBatchShardMemMb()),
+                caseMs, byTime ? units.size() : Integer.MAX_VALUE, byTime ? config.getSqlBatchMaxShards() : Integer.MAX_VALUE,
+                byTime ? config.getSqlBatchShards() : 0, perTesterCap);
+            for (int i = 0; i < workerIps.size(); i++) {
+                slotsPer.put(workerIps.get(i), decision.perTester.get(i));
+            }
+            taskLogger.info("SQL suite " + (byTime ? "" : "(dirs plan: shards at once only) ") + decision.why);
+        }
+        List<SqlFullSuite.Shard> plan;
+        if (byTime) {
+            int atOnce = 0;
+            for (int n : slotsPer.values()) atOnce += n;
+            int wanted = decision != null ? decision.shards
+                : (config.getSqlBatchShards() > 0 ? config.getSqlBatchShards() : Math.max(1, atOnce));
             plan = SqlFullSuite.planShardsByTime(cases, wanted, history);
             int known = 0;
             for (String c : cases) {
                 if (history.containsKey(c)) known++;
             }
-            taskLogger.info(String.format("SQL shards planned by time: %d case time(s) known of %d (%s); %d shard(s) for %d slot(s),"
-                + " predicted %.1f to %.1f min each", known, cases.size(), timesFile, plan.size(), totalSlots,
+            taskLogger.info(String.format("SQL shards planned by time: %d case time(s) known of %d (%s); %d shard(s),"
+                + " predicted %.1f to %.1f min each", known, cases.size(), timesFile, plan.size(),
                 plan.get(plan.size() - 1).predictedMs / 60000.0, plan.get(0).predictedMs / 60000.0));
         } else {
             plan = SqlFullSuite.planShards(cases, config.getSqlBatchShards() > 0 ? config.getSqlBatchShards() : 10);
-            Path history = config.getSqlBatchTimingsDir();
-            if (history != null && dockerSuite) {
+            Path timingsDir = config.getSqlBatchTimingsDir();
+            if (timingsDir != null && dockerSuite) {
                 try {
-                    int known = SqlFullSuite.orderByHistory(plan, history);
+                    int known = SqlFullSuite.orderByHistory(plan, timingsDir);
                     taskLogger.info("SQL duration history matched " + known + " of " + cases.size() + " cases");
                 } catch (IOException | IllegalArgumentException e) {
                     taskLogger.warning("Keeping default SQL shard order: " + e.getMessage());
@@ -3793,16 +3875,16 @@ public class BuilderTask {
         Map<String, List<String>> rerun = new ConcurrentHashMap<>();
         Map<String, String> rerunWhy = new ConcurrentHashMap<>();
         Map<String, Long> observedMs = new ConcurrentHashMap<>();
+        java.util.concurrent.atomic.AtomicLong shardPeakSeen = new java.util.concurrent.atomic.AtomicLong(-1);
         AtomicInteger outstanding = new AtomicInteger(queue.size());
         this.batchShardRunsTotal = queue.size();
         AtomicInteger shardsRun = new AtomicInteger();
         List<Runnable> slots = new ArrayList<>();
         for (String worker : workerIps) {
-            int capacity = Math.max(1, workerCapacities.getOrDefault(worker, 1));
-            int slotsHere = consumerMode ? capacity : Math.min(capacity, config.getSqlBatchPerTester());
+            int slotsHere = slotsPer.getOrDefault(worker, 1);
             for (int s = 0; s < slotsHere; s++) {
-                slots.add(() -> runBatchSlot(worker, queue, outstanding, shardsRun, rerun, rerunWhy, observedMs, buildType,
-                    testRequestId, testersUsed));
+                slots.add(() -> runBatchSlot(worker, queue, outstanding, shardsRun, rerun, rerunWhy, observedMs, shardPeakSeen,
+                    buildType, testRequestId, testersUsed));
             }
         }
         taskLogger.info(String.format("Running %d shard(s) on %d slot(s) across %d tester(s)",
@@ -3823,11 +3905,11 @@ public class BuilderTask {
         } finally {
             pool.shutdownNow();
         }
-        if (dockerSuite && timesFile != null && !observedMs.isEmpty() && !isCancelRequested()) {
+        if (dockerSuite && timesFile != null && (!observedMs.isEmpty() || shardPeakSeen.get() > 0) && !isCancelRequested()) {
             try {
-                int kept = SqlCaseTimes.update(timesFile, observedMs);
-                taskLogger.info(String.format("SQL case times: %d measured in this run folded into %s (%d cases)",
-                    observedMs.size(), timesFile, kept));
+                int kept = SqlCaseTimes.update(timesFile, observedMs, shardPeakSeen.get());
+                taskLogger.info(String.format("SQL case times: %d measured in this run folded into %s (%d cases); largest shard memory %d MiB",
+                    observedMs.size(), timesFile, kept, shardPeakSeen.get()));
             } catch (IOException e) {
                 taskLogger.warning("Could not save SQL case times to " + timesFile + ": " + e.getMessage());
             }
@@ -3896,7 +3978,8 @@ public class BuilderTask {
     /** One slot on worker: takes shards until none are left, and records their verdicts. */
     private void runBatchSlot(String worker, LinkedBlockingDeque<BatchJob> queue, AtomicInteger outstanding,
                               AtomicInteger shardsRun, Map<String, List<String>> rerun, Map<String, String> rerunWhy,
-                              Map<String, Long> observedMs, String buildType, String testRequestId, Set<String> testersUsed) {
+                              Map<String, Long> observedMs, java.util.concurrent.atomic.AtomicLong shardPeakSeen,
+                              String buildType, String testRequestId, Set<String> testersUsed) {
         if (testRequestId != null) {
             RequestContext.setRequestId(testRequestId);
         }
@@ -3923,6 +4006,10 @@ public class BuilderTask {
                 }
                 testersUsed.add(worker);
                 shardsRun.incrementAndGet();
+                long peak = res.optLong("memMbPeak", -1);
+                if (peak > 0) {
+                    shardPeakSeen.accumulateAndGet(peak, Math::max);
+                }
                 String tsv = res.optString("batchVerdicts", null);
                 if (tsv == null || tsv.trim().isEmpty()) {
                     if (job.attempt == 1 && !isCancelRequested()) {

@@ -943,6 +943,11 @@ public class TestOrchestrator {
         JSONObject json = new JSONObject();
         json.put("test", result.getTestName());
         json.put("status", result.getStatus());
+        // A full-suite shard's memory peak: the builder sizes later suites by it
+        if (result.getExecutionMetrics() != null && result.getExecutionMetrics().getMemMbPeak() > 0
+                && "docker_sql_batch".equals(result.getExecutionMode())) {
+            json.put("memMbPeak", Math.round(result.getExecutionMetrics().getMemMbPeak()));
+        }
         
         if (result.getMessage() != null) {
             json.put("message", result.getMessage());

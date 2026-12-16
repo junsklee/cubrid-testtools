@@ -21,6 +21,8 @@ import java.util.TreeMap;
  */
 public final class SqlCaseTimes {
     private static final Object LOCK = new Object();
+    /** The line holding the largest shard memory peak measured (MiB), for SqlShardCount. */
+    static final String SHARD_PEAK_KEY = "#shard_peak_mem_mb";
 
     private SqlCaseTimes() {}
 
@@ -57,24 +59,55 @@ public final class SqlCaseTimes {
         return times;
     }
 
+    /** The shard memory peak kept in file (MiB), -1 when none. */
+    public static long loadShardPeakMb(Path file) throws IOException {
+        if (file == null || !Files.isRegularFile(file)) {
+            return -1;
+        }
+        for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+            if (line.startsWith(SHARD_PEAK_KEY + "\t")) {
+                try {
+                    return Long.parseLong(line.substring(SHARD_PEAK_KEY.length() + 1).trim());
+                } catch (NumberFormatException e) {
+                    return -1;
+                }
+            }
+        }
+        return -1;
+    }
+
+    public static int update(Path file, Map<String, Long> observed) throws IOException {
+        return update(file, observed, -1);
+    }
+
     /**
      * Folds observed into file: a known case becomes (old + new) / 2, a new one its observed time.
-     * Written to a temporary file and moved into place, so a reader never sees half a file.
-     * Returns the number of cases in the file afterwards.
+     * shardPeakMb (&gt; 0): the largest shard memory of this run; the kept value becomes the larger
+     * of it and (old + it) / 2, so it never falls under what was just measured. Written to a
+     * temporary file and moved into place, so a reader never sees half a file. Returns the number
+     * of cases in the file afterwards.
      */
-    public static int update(Path file, Map<String, Long> observed) throws IOException {
-        if (file == null || observed == null || observed.isEmpty()) {
+    public static int update(Path file, Map<String, Long> observed, long shardPeakMb) throws IOException {
+        if (file == null || ((observed == null || observed.isEmpty()) && shardPeakMb <= 0)) {
             return 0;
         }
         synchronized (LOCK) {
+            long peak = loadShardPeakMb(file);
+            if (shardPeakMb > 0) {
+                peak = peak > 0 ? Math.max(shardPeakMb, (peak + shardPeakMb + 1) / 2) : shardPeakMb;
+            }
             Map<String, Long> times = new TreeMap<>(load(file));
+            if (observed == null) observed = Collections.emptyMap();
             for (Map.Entry<String, Long> e : observed.entrySet()) {
                 Long ms = e.getValue();
                 if (ms == null || ms < 0 || !Builder.isAllowedSqlTestPath(e.getKey())) continue;
                 Long old = times.get(e.getKey());
                 times.put(e.getKey(), old == null ? ms : (old + ms + 1) / 2);
             }
-            List<String> lines = new ArrayList<>(times.size());
+            List<String> lines = new ArrayList<>(times.size() + 1);
+            if (peak > 0) {
+                lines.add(SHARD_PEAK_KEY + "\t" + peak);
+            }
             for (Map.Entry<String, Long> e : times.entrySet()) {
                 lines.add(e.getKey() + "\t" + e.getValue());
             }

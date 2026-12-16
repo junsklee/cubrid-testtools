@@ -127,8 +127,12 @@ public class SqlBatchDockerExecutor implements ExecutorStrategy {
         String console;
         boolean timedOut = false;
         boolean cancelled = false;
+        DockerStatsCollector stats = null;
         try {
             Process process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            // The shard's memory: the builder sizes later suites' shard counts by its peak
+            stats = config.isStatsEnabled() ? new DockerStatsCollector(containerName, testLogger, config.getDockerStatsIntervalMs()) : null;
+            if (stats != null) stats.start();
             ProcessIO.StreamReader reader = new ProcessIO.StreamReader(process.getInputStream(), "SQLBATCH");
             reader.start();
             long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(timeout);
@@ -151,6 +155,14 @@ public class SqlBatchDockerExecutor implements ExecutorStrategy {
             testLogger.log(Level.WARNING, "SQL shard container failed", e);
             DockerCtl.safeKillAndRemove(containerName, testLogger);
             console = "SQL shard container failed: " + e;
+        }
+
+        if (stats != null) {
+            DockerStatsCollector.StatsSummary summary = stats.stopAndSummarize();
+            summary.applyTo(metrics, System.currentTimeMillis() - startedAt);
+            if (summary.hasSamples()) {
+                testLogger.info(String.format(Locale.ROOT, "SQL shard %s peak memory %.0f MiB", request.getSqlBatchShard(), summary.getMemMaxMb()));
+            }
         }
 
         // 4) The verdicts CTP wrote, by repository path

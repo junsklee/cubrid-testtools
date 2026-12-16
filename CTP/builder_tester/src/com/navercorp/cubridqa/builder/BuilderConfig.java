@@ -883,12 +883,17 @@ public class BuilderConfig {
     }
 
     /**
-     * How many shards one Docker tester runs at once. Each runs a CUBRID server and CTP, so this
-     * is the tester's memory divided by sql_batch_shard_mem_mb, not its case slots. A VM tester
-     * runs one at a time; VM (regression) runs one a VM.
+     * How many shards one Docker tester runs at once. 0 (the default): what its free slots
+     * (max_concurrent_tests_*) and free memory allow when the suite starts (SqlShardCount); a
+     * number: at most that. A VM tester runs one at a time; VM (regression) runs one a VM.
      */
     public int getSqlBatchPerTester() {
-        return intProperty("sql_batch_per_tester", 2, 1, 64);
+        return intProperty("sql_batch_per_tester", 0, 0, 256);
+    }
+
+    /** The most shards a build's full SQL suite is cut into when the count is decided (SqlShardCount). */
+    public int getSqlBatchMaxShards() {
+        return intProperty("sql_batch_max_shards", 16, 1, 256);
     }
 
     /**
