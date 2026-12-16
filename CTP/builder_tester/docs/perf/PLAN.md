@@ -983,6 +983,59 @@ enough that finer shards buy no balance.
   first time-planned full suite is compared, case by case, with a `dirs` run of the same build.
   Any difference is run alone on both.
 
+**Measured on func45 (NOTE7 step 4, arm L = c179cadc, 16 December 21:21:48–21:38:07; copy in
+`~/bt_bench/dev/f45-sqlL/`):**
+- **978.9 s, 18,053 of 18,053 pass, done, no cancel; MemAvailable minimum 15,550 MiB; 0 agent
+  launches.** Production's 19:05 suite on 14 December: 4,417 s, 301 failures (4.5x).
+- **Not like for like:** the builder took testcases develop at `cff88996`, not production's
+  `b6dbd878` (`fetchTestcaseRevision ... from b6dbd878`). 245 cases failed in production and pass
+  here, and **all 245 had their files changed between the two commits** (`fail-pass-split.json`:
+  245 changed, 0 unchanged); 137 cases exist only in production's run, 1 only here. No case
+  passed in production and failed here. So most of production's 41.5 min of re-runs is gone
+  because the newer testcases pass, not because of the plan.
+- **Decision line:** 6 shards = 6 by free slots and memory (MemAvailable; 4,096 MiB a shard, no
+  peak measured yet), 11 by work (38.0 min of cases), 475 units; 18,051 of 18,053 case times known;
+  all 6 predicted at 7.5 min.
+- **Shard phase:** shards 1–5 ended 7.5–8.2 min after the start (prediction 7.5: good). **Shard 6
+  waited 7.5 min in the tester** (received 21:21:49, started 21:29:21, ended 21:37:22): the
+  tester's own admission (`scheduling_overcommit_mem=0.80` of its memory capacity, each shard
+  booked at its 4,096 MiB limit) fit only 5, while the builder's count (MemAvailable − 2 GiB over
+  4,096) said 6. With 6 at once the suite would have taken about 9.5 min instead of 16.3.
+  **Fix (written 16 December 22:10, see below):** the shard count must also take the testers' admission room (what their
+  bookkeeping admits), not only MemAvailable; and a shard should be booked at its measured peak
+  x 1.25 once known. Measured peaks: 1,989–3,693 MiB (CPU 200–320% each).
+- **Why 5 and not 6 (the tester's arithmetic):** a newcomer must find its demand plus a margin
+  free, `mem + max(mem x (0.20 + 0.5 x (1 - confidence)), 100)`; once admitted only `mem` is
+  reserved. func45: 31,884 MiB x 0.80 = 25,507 MiB effective; a shard declares 4,096 MiB at
+  confidence 0, so it needs 6,963 MiB free; after 5 shards 25,507 − 5 x 4,096 = 5,027 is left.
+  CPU is not the bound (2 cores declared, 24,000 millicores effective: 11 would fit).
+- **Fix written 16 December 22:10 (working tree, uncommitted; diff
+  `~/bt_bench/dev/f45-sqlL/shard-admission.diff`):**
+  1. The tester's admission arithmetic moved unchanged into `tester/AdmissionFit` (checked equal to
+     the old inline code on 200,000 random rooms and demands). `/health?fitMemMb=M&fitCpuPct=C&
+     fitConfidence=F&fitMax=N` answers `admission.fits`: how many more of that demand its
+     bookkeeping takes now (a tripped circuit breaker counts 0), read exactly as a request's
+     `predicted` is read.
+  2. The builder asks each tester with the demand it will send the shards and takes the minimum
+     of slots, MemAvailable and that answer (`SqlShardCount`; an older tester that does not answer
+     is not limited by it). On func45 idle with today's demand: **5 shards, all running at once**
+     (38.0 min / 5 + 70 s ≈ 8.8 min predicted a shard; suite about 10–10.5 min, against 16.3 with
+     6 shards of which one waited).
+  3. The measured peak counted for MemAvailable is capped at the shard container's hard limit
+     (3,693 x 1.25 = 4,617 would have counted more than a 4,096 MiB container can use, and cut the
+     next count to 5 by MemAvailable).
+  4. **Switch `sql_batch_book_measured_peak` (builder.conf, off by default):** once a shard peak is
+     measured, a shard declares that peak x 1.25 (at most the limit) at confidence 1, so the tester
+     pads it by 20% instead of 70%. On func45: **6 shards fit and run at once** (the 6th needs
+     4,915 MiB and finds 5,027), 7.5 min predicted a shard: the suite about 9.5 min, as estimated
+     above. Not measured yet on func45.
+  Tests: `SqlBatchTest.testShardAdmission`, new `AdmissionFitTest`, `HealthHandlerConcurrencyTest`
+  (func45's capacity: fits 5 at confidence 0, 6 at confidence 1); full compile check 50 of 50.
+- **Re-run:** 1 case nok in its shard (`_31_cherry/issue_22054_on_update/create_view_data_type`,
+  shard 2) passed alone in a fresh container (reported pass, `flaky`, both logs kept), 42 s.
+- Still open: a like-for-like comparison (same testcase commit as production) and the `dirs`
+  check above.
+
 ## 5. Design
 
 Principles are unchanged from revision 2: keep the existing distribution; every change is a
@@ -1439,6 +1492,36 @@ within 10% in both directions and the process memory within about 10%.
   - **Local check:** the live check R6 (forced eviction, 3 short cases at 2 slots), then work
     list 2i option (g) with it: 6 slots, pause at 3,072 MiB, eviction at 2,048 MiB, harness
     floor 1,024 MiB (`~/bt_bench/dev/evict-g.sh`).
+  - **func45, NOTE7 (approved 16 December 20:45): full shell suite on arm L (c179cadc, W2's
+    scratch settings, cap 28, no peak admission, pause 10,240 / eviction 6,144 / harness cancel
+    4,096 MiB) CANCELLED by the harness floor at 21:20:34, after 26 min** (MemAvailable 3,951
+    MiB; run kept as `runs-full/failed-006-L-c28-fullL-rc1`, copy in `~/bt_bench/dev/f45-fullL/`).
+    127 cases had answered (`bug_bts_5342` with a fail). In those 26 min: 8 evictions, 7
+    restarts (all by room), 33 pauses (870 s in all), running 14–28. Not the RAM device: zram
+    used at most 3.7 GiB of 6.4. **The containers' own memory was:** process memory of all live
+    containers 17–21.6 GiB, swap full (SwapFree 0) from minute 3, MemAvailable median 8–11 GiB
+    and swinging by up to 5 GiB within 1–2 s (`bug_bts_15330_1` alone alternates 1.3 ↔ 2.6 GiB).
+    **Production's own 14 December suite (disk, cap 28) had the same profile:** minimum 3,572
+    MiB in its first 5 min, 5 one-second samples under 4 GiB and 51 under 6 GiB, median 10–11.5
+    GiB in the first 25 min (`~/bt_bench/s2-review/data/fullsuite/samples.jsonl.gz`). So at cap
+    28 the heavy first half hour of the suite reaches the 4 GiB level on func45 with or without
+    the RAM scratch; the harness floor is stricter than what production itself does.
+    **What the eviction did wrong (fixed 21:45, see below):** (1) restarts were judged on one
+    MemAvailable reading: `cbrd_23389` and `02_logic_02` (stopped at 1.8 and 3.6 GiB) restarted
+    16 s apart at 21:18:18/34 on peaks of 15.7 and 16.3 GiB in a minute whose low was 6.9 GiB,
+    and were at 3.4 and 2.8 GiB when memory ran out two minutes later; (2) after the stop at
+    21:20:25 (4,200 MiB) MemAvailable fell to 3,951 within the 10 s gap, and the gap's
+    exception (under half the floor, 3,072) lies below the harness floor, so it could not act.
+    **Fix (21:45, in the working tree, not committed; switch still off by default):** a restart
+    needs room over the last 60 s (lowest reading of the window, `ROOM_WINDOW_MS`); the gap is
+    lifted when, 3 s or more after a stop, MemAvailable is still under that stop's reading
+    (`FALLING_AFTER_MS`). `MemoryEvictionTest` 31 -> 35 checks. With (1) neither large case
+    would have restarted at 21:18. Whether (2) alone would have saved the run is doubtful: the
+    last drop was 7,130 -> 3,951 MiB in 2 s.
+    **Options for a second L run (your go-ahead needed):** (a) the fix plus eviction floor
+    7,168 and pause floor 11,264 (harness 4 GiB kept); (b) the fix plus cap 24; (c) the fix and
+    the harness floor at 3 GiB, i.e. at production's own minimum. Recommended: (a); the pause
+    floor already held running at 14–24 for much of the run, so (b) costs little more.
 - **Product defect shown by W2's cancel (func45 finding 44; not caused by our switches as far
   as known):** a request cancelled through the builder's `/queue/remove` had its log
   directory deleted and its containers removed by the builder at 12:02:33, but the tester was
@@ -1468,7 +1551,7 @@ within 10% in both directions and the process memory within about 10%.
 | `bug_bts_5595` alone, func45 | 69–72 s | 18–20 s with skip-sync or the RAM scratch | 13 s of CPU |
 | Full shell suite | 8,258 s, production (28–42 slots, 14 December); the disk arm at 16 slots on 16 December: projected 23,400–27,400 s on a slow array | **RAM scratch, arm W, 16 slots: 6,973 s**, 3,827 pass, qualified (16 December, §4.1; estimate was 6,500–8,300 s); slot-bound (91% of slot-seconds used, 30 s tail) | 2,851 s: 45,622 CPU-seconds on 16 cores. Before that: about 4,200–4,400 s with no disk wait at production's concurrency (estimate); with the RAM scratch and today's memory about 6,500 s at 16 slots, 4,350 s at 24 (estimates) |
 | Shell case time against the GHA CI's pod (343 cases, §5.2) | disk: 1.12x at 8 slots, 1.39x at 16, 1.76x at 24 and in production | RAM scratch: 0.93x at 8 slots, 0.98x at 16 | 1.0x is an uncontended case (GHA runs the debug build) |
-| Full SQL suite | 2,260–4,417 s | none | unchanged from revision 2 |
+| Full SQL suite | 2,260–4,417 s (production 14 December 19:05: 4,417 s, 301 failures) | **978.9 s on func45, arm L, 18,053 pass (16 December 21:38; newer testcases `cff88996`, so not like for like, §4.5)**; one of 6 shards waited 7.5 min for tester admission: about 570 s without that | shard phase 7.5 min at 6 shards (planner); 5.1 min from 12 shards (largest unit) |
 | Ad-hoc SQL case | 86 s (local seed off: 86.1 s median of 5) | 29.9 s warm (session 2, one run); locally 25.3 s warm (median of 4, seed on), pool 2.4 s per extra case (§4.4) | 18.6 s for a fresh container with HA as today (10 s of it CUBRID's fixed HA wait); 2.4 s marginal in the pool; the case itself about 1 s |
 
 No workload has reached 100x. For the full shell suite the most that this host allows is 2.9x,
@@ -1482,6 +1565,10 @@ panel; idea7.sh did not start W2 (400/400 clause, flaky case), so W2 needs your 
 *16 December 12:15: W2 (approved ~10:45) was cancelled by the 4 GiB memory floor after 27
 minutes (§5.3): capacity 26,000 is too much for func45 at suite scale. Arm W at 16 slots
 (6,973 s) stays the measured suite result.*
+*16 December 21:20: NOTE7's arm L (cap 28, pause and eviction floors, no peak admission) was
+cancelled the same way after 26 min (MemAvailable 3,951 MiB; §5.3 (d)). Production's own
+14 December suite went to 3,572 MiB at cap 28, so the harness floor, not the configuration,
+is what a cap-28 suite on func45 cannot keep. Still 6,973 s at 16 slots.*
 
 ## 7. How we measure
 
@@ -1870,7 +1957,7 @@ slot-sharing mechanisms must not both be on). Not done; the user's decision.
 | 8 | Safety switches of §5.2: (a) admissions pause, log only, then active; (b) per-case timeout; (c) process limit; (d) a failed shell case is run again alone | (a) `admission_mem_avail_floor_mb=6144` with `admission_host_log_only=true` for one night, then `=false`; (b) `shell_case_timeout_factor=3`, `shell_case_timeout_min_minutes=30`, `shell_case_timeout_max_minutes=90`; (c) `shell_container_pids_limit=4096` (provisional, §5.2; 705 seen in one container on 16 December); (d) `shell_rerun_failed_alone_max` (e.g. 20; parallel 2 by default) | the local live checks of work list 2h: (a) pausing and (b) timeout confirmed 16 December 15:59 (§5.2); (c) 1,024 ran clean (the value for production is 4,096); (d) the rerun fired and a 638 s pause passed without a builder `error`, both confirmed 16 December 16:23 (§5.2); each sub-step on its own night | (a) the pauses it logs, and the builder must not call a paused tester stalled or answer `error`; (b) no case stopped by its timeout that passed the night before; (c) no case fails with "fork: retry" or "Resource temporarily unavailable"; (d) the report shows "failed in the suite, passed alone" and keeps both logs | no gain. These make steps 10–11 safe to run unattended |
 | 9 | Skip disk sync on disk | `shell_overlay_volatile=true` | 1; the learned-write-rate fix (work list 2e) is in the build (it is in the merged tree) | `bug_bts_5595` (69–72 s before); host writes; **the learned write rates must stay as they were** (a run that hides its writes must not lower them) | heavy cases 0.73 of disk at 16 slots (heavy16, §5.1); the suite gains little while the disk array is contended |
 | 10 | **RAM scratch: the write path** | root, once, and again after every reboot: `host-settings.sh zram-apply` (6,376 MiB limit on func45); then `shell_scratch_dir=/mnt/bt_scratch`, `shell_scratch_max_used_percent=70`, `shell_scratch_max_case_write_mb=4096` (approved 16 December; W ran at 1,900, W2 runs at 4,096), keeping step 9 for the cases that stay on disk; **`max_concurrent_tests=16`**, with heavy queue and post-heavy at 16 too | 7, 8, 9; learned write rates from disk runs (step 9 keeps them); a way to make the device come back after a reboot (today nothing in `host-settings.sh` survives one: a startup unit is yours to choose) | device peak (21% of the limit in the W run at 1,900; predicted 2.3–4.4 GiB at 4,096, W2 measures it); cases the threshold kept on disk (480 at 1,900; predicted 142 at 4,096); guard fallbacks; `bug_bts_8144` and `bug_bts_6867` | **the configuration that was measured: arm W, 6,973 s vs 8,258 s**, 3,827 of 3,835 pass, 2.6x fewer bytes written to the host disk (§4.1). 16 slots is the measured value; 28 is not carried over from disk (decision 10): at 24 and 32 fixed slots the RAM-scratch runs were cancelled on host memory (§4.1) |
-| 11 | Admission by peak memory with a higher cap | `admission_memory_source=peak`, `admission_memory_peak_factor=1.0`, `node_mem_mb_capacity=26000`, `max_concurrent_tests=32` (later 48) | 10 and 8(a) active; **one full-suite run of this configuration on the shadow (W2): approved 16 December ~10:45 (cap 48, capacity 26,000, threshold 4,096); CANCELLED 12:02 by the 4 GiB MemAvailable floor after 27 min (§5.3): not ready for rollout at 26,000**; candidate: capacity about 18,000–22,000 with step 8(a)'s pause floor at about 10 GiB and the memory eviction of §5.3 (d) at about 6 GiB, measured on the shadow first (your go-ahead); the panel already reached 5.1 GiB MemAvailable at cap 48 | MemAvailable minimum (it must stay above 4 GiB, and the pause floor of 8(a) should rarely act); live containers over time; whether admission held cases back | 0.77 of 16 slots on the 400-case panel (§5.3). For the suite this is not measured; its floor is 2,851 s (§11) |
+| 11 | Admission by peak memory with a higher cap | `admission_memory_source=peak`, `admission_memory_peak_factor=1.0`, `node_mem_mb_capacity=26000`, `max_concurrent_tests=32` (later 48) | 10 and 8(a) active; **one full-suite run of this configuration on the shadow (W2): approved 16 December ~10:45 (cap 48, capacity 26,000, threshold 4,096); CANCELLED 12:02 by the 4 GiB MemAvailable floor after 27 min (§5.3): not ready for rollout at 26,000**; candidate: capacity about 18,000–22,000 with step 8(a)'s pause floor at about 10 GiB and the memory eviction of §5.3 (d) at about 6 GiB, measured on the shadow first (your go-ahead); the panel already reached 5.1 GiB MemAvailable at cap 48. **16 December 21:20: arm L (cap 28, pause 10 GiB, eviction 6 GiB, no peak admission) also cancelled by the 4 GiB floor after 26 min; eviction restart rule fixed 21:45; a second L run waits for your go-ahead (§5.3 (d))** | MemAvailable minimum (it must stay above 4 GiB, and the pause floor of 8(a) should rarely act); live containers over time; whether admission held cases back | 0.77 of 16 slots on the 400-case panel (§5.3). For the suite this is not measured; its floor is 2,851 s (§11) |
 | 12 | Ad-hoc requests next to a suite | `max_concurrent_requests` with `heavy_request_units`, **only together with** `request_slot_sharing=fair` (`request_slot_yield_seconds=20`) | 1; never `max_concurrent_requests` alone (it answered `error` twice here, §4.2) | wait of a short request submitted behind a suite; the suite's own elapsed with and without one | a short request behind a 48-case request: 45–54 s instead of 1,030 s (here); the 4,415 s of queueing before the 14 December shell suite goes away (§3.2) |
 | 13 | Parallel runs of a fixed-runs test | `attempt_parallelism` | 12 | verdicts of multi-run requests | 1.27x on a two-run request (here) |
 | 14 | Pre-started container and slot release at script end | `shell_container_prestart=true`, then `shell_release_slot_at_script_end=true` | local comparison done 12:21 (§5.1): verdicts identical, no gain on disk, 1–10% on the RAM scratch (not settled). So only on the RAM scratch, and only after a func45 Z16 pair with alternated order (your go-ahead) | setup seconds per case; no leftover waiting containers; verdicts of cases that read the process list | up to about 450 s of container start and stop in a suite (§3.2), mostly on the RAM scratch; on disk less |
