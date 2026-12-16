@@ -3346,24 +3346,39 @@
          */
         function shortVerdict(verdict) {
             const text = (verdict.text || '').toLowerCase();
+            const cls = verdict.class || '';
             // An error's text is a whole message (the tooltip has it): the pill names the kind
-            if (verdict.class === 'verdict-error' || text.startsWith('error')) {
+            if (cls === 'verdict-error' || text.startsWith('error')) {
                 if (text.includes('restarted')) return 'Interrupted';
                 if (text.includes('cancel')) return 'Cancelled';
                 return 'Error';
             }
-            // Checked before the build cases: the text reads "Build successful
-            // ... - artifact upload failed", and the upload is what needs acting on.
-            if (text.includes('upload failed')) return 'Upload failed';
-            if (text.includes('build failed')) return 'Build failed';
+            // Build-only requests. "Build successful ... - artifact upload failed": the upload is
+            // what needs acting on, so it is checked first.
+            if (/uploads? failed/.test(text)) return 'Upload failed';
+            if (text.includes('build regression')) return 'Build regression';
+            if (text.includes('build fixed')) return 'Build fixed';
+            if (text.includes('build failed') || text.includes('builds failed')) return 'Build failed';
             if (text.includes('build successful') || text.includes('builds successful')) return 'Build OK';
-            if (text.includes('no longer observed')) return 'Fixed';
-            if (text.includes('pre-existing') || verdict.class === 'verdict-preexisting') return 'Pre-existing';
-            if (text.includes('failure') || text.includes('failures')) return 'Failure';
-            if (text.includes('all runs passed')) return 'Pass (all runs)';
-            if (text.includes('pass')) return 'Pass';
-            if (verdict.class === 'verdict-flaky' || verdict.class === 'verdict-unstable') return 'Flaky';
-            return verdict.text;
+            // The class says what kind of verdict it is; the text only tells cases of one kind
+            // apart. Matching words across classes labelled "Pass: No failures ..." a Failure,
+            // a fix ("Failure no longer reproduced") a Failure, and "Flaky: Mixed pass/fail" a Pass.
+            if (cls === 'verdict-success') {
+                if (text.includes('no longer') || text.includes('fixed by')) return 'Fixed';
+                if (text.includes('not reproduced')) return 'Not reproduced';
+                if (text.includes('all runs passed')) return 'Pass (all runs)';
+                return 'Pass';
+            }
+            if (cls === 'verdict-flaky') return 'Flaky';
+            if (cls === 'verdict-unstable') return 'Unstable';
+            if (cls === 'verdict-preexisting') return 'Pre-existing';
+            if (cls === 'verdict-bug') {
+                if (text.includes('regression') || text.includes('starting:')) return 'Regression';
+                return 'Failure';
+            }
+            // A verdict without a known class (older reports): its label before the colon
+            const label = (verdict.text || '').split(':')[0].trim();
+            return label || verdict.text;
         }
 
         function verdictPill(verdict) {
