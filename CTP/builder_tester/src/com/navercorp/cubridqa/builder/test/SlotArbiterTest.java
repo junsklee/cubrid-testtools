@@ -40,7 +40,7 @@ public class SlotArbiterTest {
         consumerVmsHaveNoAffinity();
         singleSlotTieAlternates();
         vmHandsOverAfterMaxTime();
-        shippedConfRunsOneAtATime();
+        shippedConfMatchesTheDoc();
         compileThrottlesColocatedTester();
         compileShareZeroStopsColocatedTester();
         singleSlotTesterStaysWithItsRequest();
@@ -335,11 +335,11 @@ public class SlotArbiterTest {
     }
 
     /**
-     * The tracked conf/builder.conf (production runs from it) runs requests one at a time until
-     * someone raises max_concurrent_requests (docs/CONCURRENT_REQUESTS.md, rollout step 1).
+     * The tracked conf/builder.conf (production runs from it) sets the max_concurrent_requests
+     * that docs/CONCURRENT_REQUESTS.md says it ships with (its Configuration block).
      * Found through -Dbuilder.tester.home or upwards from the working directory.
      */
-    private static void shippedConfRunsOneAtATime() throws Exception {
+    private static void shippedConfMatchesTheDoc() throws Exception {
         java.io.File conf = null;
         String home = System.getProperty("builder.tester.home");
         if (home != null) {
@@ -366,8 +366,17 @@ public class SlotArbiterTest {
         try (java.io.InputStream in = new java.io.FileInputStream(conf)) {
             p.load(in);
         }
-        check("1".equals(p.getProperty("max_concurrent_requests", "1").trim()),
-            "shipped builder.conf runs one request at a time (max_concurrent_requests=" + p.getProperty("max_concurrent_requests") + ")");
+        String shipped = p.getProperty("max_concurrent_requests", "1").trim();
+        java.io.File doc = new java.io.File(conf.getParentFile().getParentFile(), "docs/CONCURRENT_REQUESTS.md");
+        String documented = null;
+        for (String line : java.nio.file.Files.readAllLines(doc.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+            if (line.startsWith("max_concurrent_requests=")) {
+                documented = line.substring("max_concurrent_requests=".length()).split("\\s")[0].trim();
+                break;
+            }
+        }
+        check(shipped.equals(documented), "shipped builder.conf has max_concurrent_requests=" + shipped
+            + ", as docs/CONCURRENT_REQUESTS.md says (" + documented + ")");
     }
 
     /** While a compile runs, the tester on the Builder's host takes fewer and no heavy tests. */

@@ -120,8 +120,7 @@ Already safe, per the audits:
 `builder.conf`:
 
 ```properties
-max_concurrent_requests=1          # shipped and code default: one at a time, as before
-# max_concurrent_requests=4        # after rollout step 1 ran well
+max_concurrent_requests=4          # shipped; 1 (the code default) = one at a time, as before
 max_concurrent_bulk_requests=1
 bulk_request_min_cases=1000
 build_colocated_tester_share=0.5   # 0 = nothing new on a co-located tester during a compile
@@ -187,7 +186,7 @@ Not changed here:
 - `SlotArbiterTest` (58 checks):
   - limits across requests and fair turns;
   - equals taking turns on a single-slot tester, and a VM changing hands after its max time;
-  - the shipped `builder.conf` at `max_concurrent_requests=1` (needs
+  - the shipped `builder.conf` agreeing with the value this document gives (needs
     `-Dbuilder.tester.home=<CTP/builder_tester>` when not run from inside the project);
   - passing, and a change during a turn not being lost;
   - compile throttle and share 0;
@@ -224,9 +223,11 @@ No timing on production yet: see the rollout below.
 
 ## Rollout
 
-1. Deploy the code with `max_concurrent_requests=1`, as `conf/builder.conf` ships it. Behaviour
-   is then as before, apart from the shared fixes. Free slots come from the ledger (see Code), and housekeeping runs off the request
-   path.
-2. Set `max_concurrent_requests=2`, then up to 4, and watch `/status` `testerSlots` and the
-   tester's `/health`.
+1. Deploy the code with `max_concurrent_requests=4`, as `conf/builder.conf` ships it: production
+   is the test bed for real incoming load, and does not need to stay stable while it is.
+2. Watch `/status` `testerSlots`, the tester's `/health`, and requests ending as expected
+   (callbacks, cancels, no slots left taken after they end).
 3. Compare queue waits from request ids and `builder.log` start times, as in the table above.
+4. If it misbehaves, `max_concurrent_requests=1` and a Builder restart run requests one at a
+   time again. The shared fixes stay, free slots still come from the ledger (see Code), and
+   housekeeping still runs off the request path.
