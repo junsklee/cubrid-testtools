@@ -271,9 +271,12 @@ public class Tester {
         this.server.createContext("/log/", logStreamHandler);
         this.server.createContext("/finalize-request", finalizeRequestHandler);
         this.server.createContext("/cancel-request", new CancelRequestHandler(shellTcSync, sqlTcSync, sqlAgentPool));
-        // /test calls hold a thread for the whole case; keep threads free for /health, /log,
-        // /finalize-request and /cancel-request, or the builder sees a busy node as stale.
-        int maxThreads = Math.max(1, config.getMaxConcurrentTests()) + 8;
+        // /test calls hold a thread for the whole case, and those beyond the admission limit wait
+        // in the queue holding one too; keep threads free for /health, /log, /finalize-request and
+        // /cancel-request, or the builder sees a busy node as stale and a cancel cannot get through.
+        // One Builder keeps its calls within the limit (its slot ledger), but a Builder's requests
+        // now run concurrently, and other Builders or calls left from a restarted Builder add theirs.
+        int maxThreads = Math.max(1, config.getMaxConcurrentTests()) * 3 + 16;
         this.server.setExecutor(Executors.newFixedThreadPool(maxThreads));
     }
     

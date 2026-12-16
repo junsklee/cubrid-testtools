@@ -1,0 +1,225 @@
+package com.navercorp.cubridqa.builder.scheduler;
+
+import com.navercorp.cubridqa.builder.concurrency.BuildGate;
+
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
+
+/**
+ * How many tests each tester may have in flight from this Builder, and which it may take now.
+ * The rules, all applied across requests:
+ *
+ * <ol>
+ *   <li><b>Capacity.</b> A tester starts at its heavy limit (max_concurrent_tests_heavy_queue) and
+ *       goes up to its post-heavy limit only once heavies were seen, none runs, it is full at the
+ *       heavy limit, and no request still has heavy tests to place there (the rule each request
+ *       applied to itself before, now over all of them, and no longer one-way: a new request with
+ *       heavy tests brings the tester back to its heavy limit).</li>
+ *   <li><b>Compiles.</b> While a compile runs on this Builder, a tester on the same host takes at
+ *       most build_colocated_tester_share of its heavy limit (0 stops it) and no new heavy test
+ *       (I/O-heavy case or CTP batch shard) unless build_colocated_heavy_tests=true. Running tests
+ *       are left alone.</li>
+ *   <li><b>Single-slot testers</b> (VM mode, one case at a time) stay with the request they serve
+ *       while it keeps them busy: switching requests reinstalls CUBRID, CTP and the databases on the
+ *       VM (minutes each). Another request gets the tester once the current one has left it idle for
+ *       vm_tester_affinity_idle_seconds, or after vm_tester_affinity_max_minutes.</li>
+ * </ol>
+ */
+public final class TesterLimits implements SlotArbiter.Limits {
+
+    /** A tester's limits as its /health reported them: heavy (while heavies run) and peak. */
+    public static final class Caps {
+        public final int heavy;
+        public final int peak;
+
+        public Caps(int heavy, int peak) {
+            this.heavy = Math.max(1, heavy);
+            this.peak = Math.max(this.heavy, peak);
+        }
+    }
+
+    private static final Caps DEFAULT_CAPS = new Caps(4, 4);
+
+    private static final class Affinity {
+        final String owner;
+        final long sinceMs;
+        volatile long lastActiveMs;
+
+        Affinity(String owner, long now) {
+            this.owner = owner;
+            this.sinceMs = now;
+            this.lastActiveMs = now;
+        }
+    }
+
+    private final Map<String, Caps> caps = new ConcurrentHashMap<>();
+    // Whether each node shares this host, decided when its caps are recorded: the decision may
+    // resolve a host name, which must not happen under the arbiter's lock
+    private final Map<String, Boolean> colocatedNodes = new ConcurrentHashMap<>();
+    private final Set<String> sawHeavy = ConcurrentHashMap.newKeySet();
+    private final Map<String, Affinity> affinity = new ConcurrentHashMap<>();
+    // The highest ramped limit while the node stays in use: as before, a tester that ramped up
+    // for a request stays up for it (unless a request with heavy tests to place comes)
+    private final Map<String, Integer> ramped = new ConcurrentHashMap<>();
+    // Nodes no request is kept on (the QA consumer VMs: one queue of many VMs, not one VM)
+    private final Set<String> noAffinity = ConcurrentHashMap.newKeySet();
+    private final BuildGate gate;
+    private final Predicate<String> colocated;
+    private final double buildShare;
+    private final boolean heavyWhileBuilding;
+    private final long affinityIdleMs;
+    private final long affinityMaxMs;
+    private volatile NodeDirectory directory;
+    private volatile SlotArbiter arbiter;
+
+    /**
+     * @param colocated          whether a node shares this Builder's host
+     * @param buildShare         share of the heavy limit a co-located tester keeps during a compile
+     * @param heavyWhileBuilding whether co-located testers take heavy tests during a compile
+     */
+    public TesterLimits(BuildGate gate, Predicate<String> colocated, double buildShare, boolean heavyWhileBuilding,
+                        long affinityIdleMs, long affinityMaxMs) {
+        this.gate = gate;
+        this.colocated = colocated;
+        this.buildShare = Math.max(0.0, Math.min(1.0, buildShare));
+        this.heavyWhileBuilding = heavyWhileBuilding;
+        this.affinityIdleMs = Math.max(0L, affinityIdleMs);
+        this.affinityMaxMs = Math.max(0L, affinityMaxMs);
+    }
+
+    void attach(NodeDirectory directory, SlotArbiter arbiter) {
+        this.directory = directory;
+        this.arbiter = arbiter;
+    }
+
+    /** Records a tester's limits (each request asks its testers' /health when it starts). */
+    public void recordCaps(String node, int heavy, int peak) {
+        recordCaps(node, heavy, peak, true);
+    }
+
+    /** @param affinity whether a single-slot node stays with the request it serves (VM testers) */
+    public void recordCaps(String node, int heavy, int peak, boolean affinity) {
+        caps.put(node, new Caps(heavy, peak));
+        if (affinity) {
+            noAffinity.remove(node);
+        } else {
+            noAffinity.add(node);
+        }
+        if (!colocatedNodes.containsKey(node)) {
+            colocatedNodes.put(node, colocated != null && colocated.test(node));
+        }
+    }
+
+    public Caps caps(String node) {
+        Caps c = caps.get(node);
+        return c != null ? c : DEFAULT_CAPS;
+    }
+
+    /** Whether node shares this Builder's host. */
+    public boolean isColocated(String node) {
+        Boolean known = colocatedNodes.get(node);
+        return known != null && known;
+    }
+
+    /** Whether node is held back right now because a compile runs on its host. */
+    public boolean isThrottledByBuild(String node) {
+        return gate != null && gate.isBuilding() && isColocated(node);
+    }
+
+    @Override
+    public int limit(String node) {
+        Caps c = caps(node);
+        int limit = c.heavy;
+        NodeDirectory dir = directory;
+        NodeSnapshot snap = dir != null ? dir.getSnapshot(node) : null;
+        SlotArbiter a = arbiter;
+        boolean backlog = a != null && a.heavyBacklog(node);
+        if (snap != null && c.peak > c.heavy) {
+            if (snap.getHeavyRunning() > 0) {
+                sawHeavy.add(node);
+            }
+            boolean heaviesRunning = snap.getHeavyRunning() > 0 || snap.getActiveLimit() <= snap.getMaxWhileHeavy();
+            if (sawHeavy.contains(node) && !heaviesRunning && snap.getRunningTests() >= snap.getMaxWhileHeavy() && !backlog) {
+                limit = Math.max(c.heavy, Math.min(c.peak, snap.getActiveLimit()));
+                ramped.merge(node, limit, Math::max);
+            }
+        }
+        if (!backlog) {
+            limit = Math.max(limit, ramped.getOrDefault(node, 0));
+        } else {
+            ramped.remove(node);
+        }
+        if (isThrottledByBuild(node)) {
+            int during = buildShare <= 0.0 ? 0 : Math.max(1, (int) Math.floor(c.heavy * buildShare));
+            limit = Math.min(limit, during);
+        }
+        return Math.max(0, limit);
+    }
+
+    @Override
+    public void nodeIdle(String node) {
+        // A new request on this tester starts from its heavy limit, as each request did before
+        sawHeavy.remove(node);
+        ramped.remove(node);
+    }
+
+    @Override
+    public boolean isHeldBack(String node, String requestId) {
+        if (isThrottledByBuild(node)) {
+            return true;
+        }
+        Affinity aff = affinity.get(node);
+        return aff != null && !aff.owner.equals(requestId) && isSingleSlot(node) && isKept(aff);
+    }
+
+    private boolean isKept(Affinity aff) {
+        long now = System.currentTimeMillis();
+        SlotArbiter a = arbiter;
+        boolean ownerActive = a == null || a.isActive(aff.owner);
+        return ownerActive && now - aff.lastActiveMs < affinityIdleMs && now - aff.sinceMs < affinityMaxMs;
+    }
+
+    @Override
+    public boolean admits(String node, String requestId, TestInstance test, boolean heavy) {
+        boolean isHeavy = heavy || (test != null && test.isHeavy());
+        if (isHeavy && !heavyWhileBuilding && isThrottledByBuild(node)) {
+            return false;
+        }
+        Affinity aff = affinity.get(node);
+        return aff == null || aff.owner.equals(requestId) || !isSingleSlot(node) || !isKept(aff);
+    }
+
+    @Override
+    public void placed(String node, String requestId) {
+        if (!isSingleSlot(node)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Affinity aff = affinity.get(node);
+        if (aff == null || !aff.owner.equals(requestId)) {
+            affinity.put(node, new Affinity(requestId, now));
+        } else {
+            aff.lastActiveMs = now;
+        }
+    }
+
+    @Override
+    public void released(String node, String requestId) {
+        Affinity aff = affinity.get(node);
+        if (aff != null && aff.owner.equals(requestId)) {
+            aff.lastActiveMs = System.currentTimeMillis();
+        }
+    }
+
+    /** The request a single-slot tester is kept for, or null. */
+    public String affinityOwner(String node) {
+        Affinity aff = affinity.get(node);
+        return aff == null ? null : aff.owner;
+    }
+
+    private boolean isSingleSlot(String node) {
+        return caps(node).peak <= 1 && !noAffinity.contains(node);
+    }
+}

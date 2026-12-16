@@ -114,8 +114,9 @@ public class SqlBatchDockerExecutor implements ExecutorStrategy {
         }
 
         // 3) One CTP run over the tree
-        String containerName = ("tester_sqlbatch_" + commitShort + "_" + request.getSqlBatchShard() + "_"
-            + System.currentTimeMillis()).replaceAll("[^a-zA-Z0-9_.-]", "_");
+        // The request in the name: two requests can run the same shard of the same commit at once
+        String containerName = ("tester_sqlbatch_" + request.getRequestId() + "_" + commitShort + "_"
+            + request.getSqlBatchShard() + "_" + System.currentTimeMillis()).replaceAll("[^a-zA-Z0-9_.-]", "_");
         List<String> cmd = dockerRun(containerName, request, ws, tree, testtools, out, dockerImage);
         testLogger.info("Executing SQL shard container: " + String.join(" ", cmd));
         long startedAt = System.currentTimeMillis();

@@ -741,6 +741,89 @@ public class BuilderConfig {
         return intProperty("sql_batch_per_tester", 2, 1, 64);
     }
 
+    // ------------------------------------------------------------------ concurrent requests
+
+    /**
+     * Requests the Builder runs at once (max_concurrent_requests; 1, the default, runs them one
+     * after the other as before). Their tests share the testers fairly (SlotArbiter); compiles
+     * stay one at a time (BuildGate).
+     */
+    public int getMaxConcurrentRequests() {
+        return intProperty("max_concurrent_requests", 1, 1, 32);
+    }
+
+    /**
+     * Bulk requests (a full suite, or at least bulk_request_min_cases test executions) the Builder
+     * runs at once. A bulk request waiting for its turn does not hold up small requests queued
+     * behind it.
+     */
+    public int getMaxConcurrentBulkRequests() {
+        return intProperty("max_concurrent_bulk_requests", 1, 1, 32);
+    }
+
+    /** Test executions (cases x builds) from which a request counts as bulk. */
+    public int getBulkRequestMinCases() {
+        return intProperty("bulk_request_min_cases", 1000, 1, Integer.MAX_VALUE);
+    }
+
+    /**
+     * Share of its heavy limit a tester on the Builder's host keeps while a compile runs
+     * (build_colocated_tester_share, 0..1; 0 sends it nothing new until the compile ends).
+     */
+    public double getBuildColocatedTesterShare() {
+        return doubleProperty("build_colocated_tester_share", 0.5, 0.0, 1.0);
+    }
+
+    /** Whether a tester on the Builder's host takes heavy tests while a compile runs (default no). */
+    public boolean isBuildColocatedHeavyTests() {
+        return Boolean.parseBoolean(properties.getProperty("build_colocated_heavy_tests", "false").trim());
+    }
+
+    /**
+     * Testers ("host:port") that share the Builder's host (build_colocated_testers). Empty, the
+     * default, means the tester on tester_port at any address of this host.
+     */
+    public List<String> getBuildColocatedTesters() {
+        List<String> nodes = new ArrayList<>();
+        for (String n : properties.getProperty("build_colocated_testers", "").split(",")) {
+            if (!n.trim().isEmpty()) {
+                nodes.add(n.trim());
+            }
+        }
+        return nodes;
+    }
+
+    /** A single-slot (VM) tester stays with its request until left idle this long. */
+    public int getVmTesterAffinityIdleSeconds() {
+        return intProperty("vm_tester_affinity_idle_seconds", 120, 0, 86400);
+    }
+
+    /** ... or until it served that request this long. */
+    public int getVmTesterAffinityMaxMinutes() {
+        return intProperty("vm_tester_affinity_max_minutes", 60, 0, 1440);
+    }
+
+    /**
+     * Tester: a test image used within this many minutes is not evicted, even past build_cache_size
+     * (concurrent requests rotate through more images than one request did).
+     */
+    public int getImageEvictGraceMinutes() {
+        return intProperty("image_evict_grace_minutes", 30, 0, 1440);
+    }
+
+    private double doubleProperty(String key, double dflt, double min, double max) {
+        double value;
+        try {
+            value = Double.parseDouble(properties.getProperty(key, String.valueOf(dflt)).trim());
+        } catch (NumberFormatException e) {
+            value = dflt;
+        }
+        if (Double.isNaN(value)) {
+            value = dflt;
+        }
+        return Math.max(min, Math.min(max, value));
+    }
+
     /**
      * The most failed cases of a build re-run one by one after its batches. More say the build and
      * the testcases branch do not match; then the batch's verdicts are reported as they are.

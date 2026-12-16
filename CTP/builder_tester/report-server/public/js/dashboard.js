@@ -211,8 +211,11 @@
         }
 
         // Latest queue snapshot (load-first: refreshed on page load, manual refresh, and background polling)
-        // Builder runs at most one request at a time; the rest are queued.
-        let lastQueueSnapshot = { running: null, queued: [] };
+        // The Builder runs up to max_concurrent_requests requests at once (running, oldest first);
+        // the rest are queued.
+        let lastQueueSnapshot = { running: [], queued: [] };
+        const isRunningIn = (snap, id) => !!(snap && Array.isArray(snap.running) && id && snap.running.includes(id));
+        const firstRunningIn = (snap) => (snap && Array.isArray(snap.running) && snap.running.length > 0) ? snap.running[0] : null;
         // Transient UI state: show the most recently finished request in the queue list until a user action clears it.
         let transientFinishedTaskId = null;
         let transientFinishedAtMs = 0;
@@ -227,11 +230,8 @@
             const activeSorted = [...new Set(active)].sort();
             const queuedOrdered = queued; // LinkedBlockingQueue iteration is insertion-ordered
 
-            // Only one request runs at a time.
-            const running = activeSorted.length > 0 ? activeSorted[0] : null;
-
             return {
-                running,
+                running: activeSorted,
                 queued: queuedOrdered
             };
         }
@@ -242,7 +242,7 @@
             if (!summaryEl || !itemsEl) return;
 
             try {
-                const prevRunning = lastQueueSnapshot ? lastQueueSnapshot.running : null;
+                const prevRunning = (lastQueueSnapshot && Array.isArray(lastQueueSnapshot.running)) ? lastQueueSnapshot.running : [];
                 const resp = await fetch('/api/builder/status');
                 if (!resp.ok) {
                     throw new Error(`Queue status unavailable: ${resp.status} ${resp.statusText}`);
@@ -255,23 +255,23 @@
                 const newSnap = buildQueueSnapshot(activeIds, queuedIds);
                 lastQueueSnapshot = newSnap;
 
-                // Detect completion from queue transitions:
-                // if previously we had a running request and it's no longer running AND not queued, consider it finished.
-                if (prevRunning && prevRunning !== newSnap.running) {
-                    const stillQueued = Array.isArray(newSnap.queued) && newSnap.queued.includes(prevRunning);
-                    if (!stillQueued) {
-                        transientFinishedTaskId = prevRunning;
-                        transientFinishedAtMs = Date.now();
+                // Detect completion from queue transitions: a request that was running and is now
+                // neither running nor queued has finished (several can run, so check each)
+                for (const finishedId of prevRunning) {
+                    if (isRunningIn(newSnap, finishedId)) continue;
+                    const stillQueued = Array.isArray(newSnap.queued) && newSnap.queued.includes(finishedId);
+                    if (stillQueued) continue;
+                    transientFinishedTaskId = finishedId;
+                    transientFinishedAtMs = Date.now();
 
-                        // If the status monitor is currently viewing the finished task, refresh it once so it flips to Completed.
-                        try {
-                            const currentViewId = sessionStorage.getItem('viewTaskId') || sessionStorage.getItem('activeTaskId');
-                            if (currentViewId && currentViewId === prevRunning && typeof window.__pollStatus === 'function') {
-                                window.__pollStatus(prevRunning);
-                            }
-                        } catch (e) {
-                            // ignore
+                    // If the status monitor is currently viewing the finished task, refresh it once so it flips to Completed.
+                    try {
+                        const currentViewId = sessionStorage.getItem('viewTaskId') || sessionStorage.getItem('activeTaskId');
+                        if (currentViewId && currentViewId === finishedId && typeof window.__pollStatus === 'function') {
+                            window.__pollStatus(finishedId);
                         }
+                    } catch (e) {
+                        // ignore
                     }
                 }
 
@@ -279,9 +279,9 @@
                 // request kept its first queue position and never showed that it had started.
                 try {
                     const monitoredId = sessionStorage.getItem('viewTaskId') || sessionStorage.getItem('activeTaskId');
-                    const waitingOrRunning = monitoredId && (newSnap.running === monitoredId
+                    const waitingOrRunning = monitoredId && (isRunningIn(newSnap, monitoredId)
                         || (Array.isArray(newSnap.queued) && newSnap.queued.includes(monitoredId)));
-                    if (waitingOrRunning && monitoredId !== prevRunning && typeof window.__pollStatus === 'function') {
+                    if (waitingOrRunning && !prevRunning.includes(monitoredId) && typeof window.__pollStatus === 'function') {
                         window.__pollStatus(monitoredId);
                     }
                 } catch (e) {
@@ -291,7 +291,7 @@
                 const pinnedId = sessionStorage.getItem('activeTaskId');
                 const viewingId = currentId || sessionStorage.getItem('viewTaskId') || pinnedId;
 
-                const runningCount = lastQueueSnapshot.running ? 1 : 0;
+                const runningCount = Array.isArray(lastQueueSnapshot.running) ? lastQueueSnapshot.running.length : 0;
                 const queuedCount = Array.isArray(lastQueueSnapshot.queued) ? lastQueueSnapshot.queued.length : 0;
                 const busy = (runningCount + queuedCount) > 0;
                 summaryEl.innerHTML = '<span class="pipeline-state ' + (busy ? 'busy' : 'idle') + '">' +
@@ -301,10 +301,10 @@
 
                 const items = [];
                 const shouldShowFinished = !!transientFinishedTaskId &&
-                    transientFinishedTaskId !== lastQueueSnapshot.running &&
+                    !isRunningIn(lastQueueSnapshot, transientFinishedTaskId) &&
                     !(Array.isArray(lastQueueSnapshot.queued) && lastQueueSnapshot.queued.includes(transientFinishedTaskId));
 
-                if (!lastQueueSnapshot.running && queuedCount === 0 && !shouldShowFinished) {
+                if (runningCount === 0 && queuedCount === 0 && !shouldShowFinished) {
                     // The static placeholder inside #statusMonitor already says this
                     // when nothing is running; a second copy here just repeats it.
                     itemsEl.innerHTML = '';
@@ -346,9 +346,10 @@
                         'Finished (temporary). Press Refresh Status or click another request to clear.'
                     ));
                 }
-                if (lastQueueSnapshot.running) {
-                    items.push(renderItem(lastQueueSnapshot.running, 'running', 'Currently running on builder'));
-                }
+                // Every running request, oldest first, each with its own cancel button
+                lastQueueSnapshot.running.forEach(id => {
+                    items.push(renderItem(id, 'running', runningCount > 1 ? 'Running on builder (with ' + (runningCount - 1) + ' other' + (runningCount > 2 ? 's' : '') + ')' : 'Currently running on builder'));
+                });
                 // True queued tasks (position based ONLY on queued list)
                 if (Array.isArray(lastQueueSnapshot.queued)) {
                     lastQueueSnapshot.queued.forEach((id, idx) => {
@@ -461,7 +462,7 @@
                     clearTimeout(queueAutoRefreshTimer);
                     queueAutoRefreshTimer = null;
                 }
-                const hasActivity = !!lastQueueSnapshot.running;
+                const hasActivity = runningCount > 0;
                 if (hasActivity) {
                     queueAutoRefreshTimer = setTimeout(() => {
                         refreshBuildQueue(sessionStorage.getItem('viewTaskId') || sessionStorage.getItem('activeTaskId'));
@@ -2391,17 +2392,17 @@
                     // Update hint based on queue snapshot
                     try {
                         const snap = lastQueueSnapshot;
-                        const isRunning = snap && snap.running === id;
+                        const isRunning = isRunningIn(snap, id);
                         const isPinned = id === pinnedTaskId;
                         
                         if (hintEl) {
                             const isQueued = snap && Array.isArray(snap.queued) && snap.queued.includes(id);
-                            if (snap && snap.running && id !== snap.running) {
-                                // Not viewing the highlighted running one
+                            if (firstRunningIn(snap) && !isRunning) {
+                                // Not viewing a running one
                                 let msg = 'Viewing ';
                                 if (isQueued) msg += 'queued';
                                 else msg += 'previous';
-                                msg += ' build. Press <b>Refresh Status</b> to switch to the running build.';
+                                msg += ' build. Press <b>Refresh Status</b> to switch to a running build.';
                                 hintEl.innerHTML = msg;
                                 hintEl.style.display = 'block';
                             } else {
@@ -2460,7 +2461,7 @@
                             statusElement.parentElement.className = 'status checking';
                             progressDetails.textContent = `Waiting in build queue (position ${queuedIdx + 1})`;
                             progressFill.style.width = '0%';
-                        } else if (snap && snap.running === id) {
+                        } else if (isRunningIn(snap, id)) {
                             // Rare transient case: queue says running but status lookup missed it
                             statusElement.textContent = 'Starting...';
                             statusElement.parentElement.className = 'status checking';
@@ -2672,7 +2673,7 @@
                     // If the selected request is queued (not active), don't tail the currently running log.
                     const snap = lastQueueSnapshot;
                     const isQueued = snap && Array.isArray(snap.queued) && snap.queued.includes(id);
-                    const isActive = snap && snap.running === id;
+                    const isActive = isRunningIn(snap, id);
 
                     const logArea = document.getElementById('builderLogArea');
                     if (logArea) {
@@ -2704,19 +2705,20 @@
 
                 const snap = await refreshBuildQueue(viewTaskId);
 
-                // If viewing pinned build and there's a different running build, switch to it.
-                if (pinnedTaskId && viewTaskId === pinnedTaskId && snap && snap.running && snap.running !== pinnedTaskId) {
-                    await switchToTask(snap.running);
-                    await refreshBuildQueue(snap.running);
+                // If viewing the pinned build and it no longer runs while others do, switch to the oldest running one.
+                const firstRunning = firstRunningIn(snap);
+                if (pinnedTaskId && viewTaskId === pinnedTaskId && firstRunning && !isRunningIn(snap, pinnedTaskId)) {
+                    await switchToTask(firstRunning);
+                    await refreshBuildQueue(firstRunning);
                     return;
                 }
 
-                // If a build is currently running and we're not viewing it, switch to it.
-                // If we're already viewing the running build, just refresh status (do NOT cycle to a queued item).
-                if (snap && snap.running) {
-                    if (viewTaskId !== snap.running) {
-                        await switchToTask(snap.running);
-                        await refreshBuildQueue(snap.running);
+                // If builds are running and we're viewing none of them, switch to the oldest running one.
+                // If we're already viewing a running build, just refresh status (do NOT cycle to a queued item).
+                if (firstRunning) {
+                    if (!isRunningIn(snap, viewTaskId)) {
+                        await switchToTask(firstRunning);
+                        await refreshBuildQueue(firstRunning);
                         return;
                     }
                     await pollStatus(viewTaskId);

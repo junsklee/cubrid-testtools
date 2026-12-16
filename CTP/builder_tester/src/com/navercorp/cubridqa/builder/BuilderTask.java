@@ -23,6 +23,8 @@ import com.navercorp.cubridqa.builder.workload.*;
 import com.navercorp.cubridqa.builder.scheduler.*;
 import com.navercorp.cubridqa.builder.tester.stats.*;
 import com.navercorp.cubridqa.builder.transfer.SftpUploader;
+import com.navercorp.cubridqa.builder.concurrency.BuildGate;
+import com.navercorp.cubridqa.builder.concurrency.RepoLocks;
 
 /**
  * BuilderTask - Builds CUBRID at multiple commits and runs tests
@@ -122,6 +124,12 @@ public class BuilderTask {
     private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
     private final AtomicBoolean deleteLogsOnCancel = new AtomicBoolean(false);
     private final Set<HttpURLConnection> inflightConnections = ConcurrentHashMap.newKeySet();
+    // What this request shares with the others the Builder runs: the tester slot ledger and its
+    // fair turns, the tester directory (ClusterScheduler); compiles take turns at BuildGate.
+    private volatile ClusterScheduler cluster;
+    private volatile String requestKey;
+    // Counted down once the testers were told to stop this request's tests after a cancel
+    private final CountDownLatch cancelSettled = new CountDownLatch(1);
 
     private static final class CancelledException extends RuntimeException {
         private CancelledException(String message) {
@@ -144,6 +152,7 @@ public class BuilderTask {
         // Set request context for this thread
         String requestId = request.optString("requestId", taskId);
         RequestContext.setRequestId(requestId);
+        this.requestKey = requestId;
         
         try {
             // Get request-scoped logger
@@ -161,6 +170,9 @@ public class BuilderTask {
         }
         
         long startTime = System.currentTimeMillis();
+        // Taking part in the fair share of tester slots from the start: an older request goes
+        // first when two hold the same number of slots
+        clusterScheduler().arbiter().register(requestKey(), 1.0);
         
         try {
             checkCancelled("startup");
@@ -425,11 +437,16 @@ public class BuilderTask {
                     : fetchTesterCaps(worker);
                 workerCapacities.put(worker, caps.heavyCap);
                 workerPeakCaps.put(worker, caps.peakCap);
+                // The consumer VMs are one queue of many VMs: no request is kept on them
+                clusterScheduler().limits().recordCaps(slotKey(worker), caps.heavyCap, caps.peakCap,
+                    !CONSUMER_WORKER.equals(worker));
                 dispatchCounts.put(worker, new AtomicInteger(0));
                 taskLogger.info(String.format("Tester %s reports max_concurrent_tests=%d (peak=%d)", worker, caps.heavyCap, caps.peakCap));
             }
             // Calculate total number of test executions
-            packagesInUse.addAll(builtPackages.values());
+            for (String pkg : builtPackages.values()) {
+                usePackage(pkg);
+            }
             int totalTestExecutions = builtPackages.size() * tests.length();
             taskLogger.info(String.format("Distributing %d test executions (%d commits × %d tests) across %d workers",
                 totalTestExecutions, builtPackages.size(), tests.length(), workerIps.size()));
@@ -509,6 +526,16 @@ public class BuilderTask {
             } catch (Exception ex) {
                 taskLogger.log(Level.SEVERE, "Failed to send error callback", ex);
             }
+        } finally {
+            // No slot may outlive the request (a test cancelled before it started never releases its own)
+            if (isCancelRequested()) {
+                awaitCancelSettled();
+            }
+            int leftOver = clusterScheduler().arbiter().releaseAll(requestKey());
+            if (leftOver > 0) {
+                taskLogger.warning("Released " + leftOver + " tester slot(s) the request still held when it ended");
+            }
+            clusterScheduler().arbiter().unregister(requestKey());
         }
         
         long duration = System.currentTimeMillis() - startTime;
@@ -549,6 +576,8 @@ public class BuilderTask {
                 if (taskLogger != null) {
                     taskLogger.warning("Cancel request dispatch failed: " + e.getMessage());
                 }
+            } finally {
+                cancelSettled.countDown();
             }
         });
     }
@@ -653,8 +682,7 @@ public class BuilderTask {
 
             String remote = selectShellTcRemote(pb, branch);
             taskLogger.info(String.format("Resolving shell testcase branch '%s' via remote '%s'", branch, remote));
-            executeCommand(pb, "git", "fetch", remote, branch);
-            String commit = executeCommandAndGetOutput(pb, "git", "rev-parse", "FETCH_HEAD").trim();
+            String commit = fetchBranchHead(pb, repoRoot, remote, branch);
             if (commit.isEmpty()) {
                 throw new RuntimeException("Failed to resolve testcase commit for branch " + branch);
             }
@@ -697,8 +725,7 @@ public class BuilderTask {
 
             String remote = selectTcRemote(pb, branch, config.getSqlTcPreferredRemote());
             taskLogger.info(String.format("Resolving SQL testcase branch '%s' via remote '%s'", branch, remote));
-            executeCommand(pb, "git", "fetch", remote, branch);
-            String commit = executeCommandAndGetOutput(pb, "git", "rev-parse", "FETCH_HEAD").trim();
+            String commit = fetchBranchHead(pb, repoRoot, remote, branch);
             if (commit.isEmpty()) {
                 throw new RuntimeException("Failed to resolve SQL testcase commit for branch " + branch);
             }
@@ -775,6 +802,16 @@ public class BuilderTask {
     }
 
     private PRResolution resolvePullRequest(int prNumber, String cubridBranch) {
+        java.util.concurrent.locks.ReentrantLock repoLock = RepoLocks.of(new File(config.getCubridSrcDir()));
+        repoLock.lock();
+        try {
+            return resolvePullRequestLocked(prNumber, cubridBranch);
+        } finally {
+            repoLock.unlock();
+        }
+    }
+
+    private PRResolution resolvePullRequestLocked(int prNumber, String cubridBranch) {
         try {
             File repoRoot = new File(config.getCubridSrcDir());
             ProcessBuilder pb = new ProcessBuilder();
@@ -845,6 +882,7 @@ public class BuilderTask {
         CiOutcome ci = useCiPackage(normalizedCommit, normalizedCommit, buildType);
         if (ci.pkg != null) {
             builtPackages.put(normalizedCommit, ci.pkg);
+            usePackage(ci.pkg);
             progress.put(normalizedCommit, 100);
             buildsCompleted.incrementAndGet();
             return builtPackages;
@@ -866,6 +904,7 @@ public class BuilderTask {
                 taskLogger.info("Using cached build for PR head " + normalizedCommit + " (baseline: " + baselineShort + ")");
                 source.put("cached", true);
                 builtPackages.put(normalizedCommit, cachedPackage);
+                usePackage(cachedPackage);
                 progress.put(normalizedCommit, 100);
                 buildsCompleted.incrementAndGet();
                 createCachedBuildLog(normalizedCommit, cachedPackage, "memory cache");
@@ -883,6 +922,7 @@ public class BuilderTask {
             taskLogger.info("Using cached build from disk for PR head " + normalizedCommit);
             source.put("cached", true);
             builtPackages.put(normalizedCommit, diskPackage);
+            usePackage(diskPackage);
             buildCache.put(cacheKey, diskPackage);
             progress.put(normalizedCommit, 100);
             buildsCompleted.incrementAndGet();
@@ -893,31 +933,58 @@ public class BuilderTask {
 
         progress.put(normalizedCommit, 20);
 
-        // Create work directory
-        Path workDir = Files.createTempDirectory(Paths.get(config.getWorkDir()), "build_pr_" + normalizedShort + "_");
-
-        String buildPackage = null;
-        try {
-            if (config.useDocker() && dockerManager != null && dockerManager.isReady()) {
-                buildPackage = dockerManager.buildPullRequest(pr.prBranch, normalizedCommit, workDir.toFile(), buildType, pr.baselineSha,
-                                                              this.reuseWorkspace, getCubridBranch());
-            } else {
-                // Direct PR build: checkout head SHA and build as-is (no cherry-pick)
-                buildPackage = buildFromHeadDirect(normalizedCommit, buildType, workDir.toFile());
-            }
-
-            if (buildPackage != null) {
-                builtPackages.put(normalizedCommit, buildPackage);
-                buildCache.put(cacheKey, buildPackage);
-                writeBuildMetadata(buildPackage, normalizedCommit, buildType, pr.baselineSha);
-                cleanBuildCache(config.getBuildCacheSize());
-            }
-            progress.put(normalizedCommit, 100);
-            buildsCompleted.incrementAndGet();
-        } catch (Exception e) {
-            taskLogger.log(Level.SEVERE, "Failed to build PR #" + pr.prNumber + " (head " + normalizedCommit + ")", e);
+        // One compile at a time on this Builder (BuildGate); look again once it is our turn
+        BuildGate.Permit buildSlot = acquireBuildSlot("PR #" + pr.prNumber + " " + normalizedShort);
+        if (buildSlot == null) {
             builtPackages.put(normalizedCommit, "");
             progress.put(normalizedCommit, -1);
+            return builtPackages;
+        }
+        try {
+            String meanwhile = findBuiltMeanwhile(cacheKey, normalizedShort, buildType, pr.baselineSha, normalizedCommit);
+            if (meanwhile != null) {
+                taskLogger.info("PR head " + normalizedShort + " was built while this request waited for the build slot; using that package");
+                source.put("cached", true);
+                builtPackages.put(normalizedCommit, meanwhile);
+                usePackage(meanwhile);
+                buildCache.put(cacheKey, meanwhile);
+                progress.put(normalizedCommit, 100);
+                buildsCompleted.incrementAndGet();
+                createCachedBuildLog(normalizedCommit, meanwhile, "built by another request");
+                return builtPackages;
+            }
+
+            // Create work directory
+            Path workDir = Files.createTempDirectory(Paths.get(config.getWorkDir()), "build_pr_" + normalizedShort + "_");
+
+            String buildPackage = null;
+            try {
+                if (config.useDocker() && dockerManager != null && dockerManager.isReady()) {
+                    buildPackage = dockerManager.buildPullRequest(pr.prBranch, normalizedCommit, workDir.toFile(), buildType, pr.baselineSha,
+                                                                  this.reuseWorkspace, getCubridBranch());
+                } else {
+                    // Direct PR build: checkout head SHA and build as-is (no cherry-pick)
+                    final File prWorkDir = workDir.toFile();
+                    buildPackage = RepoLocks.with(new File(config.getCubridSrcDir()),
+                        () -> buildFromHeadDirect(normalizedCommit, buildType, prWorkDir));
+                }
+
+                if (buildPackage != null) {
+                    builtPackages.put(normalizedCommit, buildPackage);
+                    usePackage(buildPackage);
+                    buildCache.put(cacheKey, buildPackage);
+                    writeBuildMetadata(buildPackage, normalizedCommit, buildType, pr.baselineSha);
+                    cleanBuildCache(config.getBuildCacheSize());
+                }
+                progress.put(normalizedCommit, 100);
+                buildsCompleted.incrementAndGet();
+            } catch (Exception e) {
+                taskLogger.log(Level.SEVERE, "Failed to build PR #" + pr.prNumber + " (head " + normalizedCommit + ")", e);
+                builtPackages.put(normalizedCommit, "");
+                progress.put(normalizedCommit, -1);
+            }
+        } finally {
+            buildSlot.close();
         }
 
         return builtPackages;
@@ -1079,6 +1146,7 @@ public class BuilderTask {
                 CiOutcome ci = useCiPackage(commit, normalizedCommit, buildType);
                 if (ci.pkg != null) {
                     builtPackages.put(commit, ci.pkg);
+                    usePackage(ci.pkg);
                     progress.put(commit, 100);
                     buildsCompleted.incrementAndGet();
                     continue;
@@ -1101,6 +1169,7 @@ public class BuilderTask {
                         taskLogger.info("Using cached build for commit " + normalizedCommit + " (baseline: " + baselineShort + ")");
                         source.put("cached", true);
                         builtPackages.put(commit, cachedPackage);
+                        usePackage(cachedPackage);
                         progress.put(commit, 100);
                         buildsCompleted.incrementAndGet();
 
@@ -1122,6 +1191,7 @@ public class BuilderTask {
                     taskLogger.info("Using cached build from disk for commit " + normalizedCommit);
                     source.put("cached", true);
                     builtPackages.put(commit, diskPackage);
+                    usePackage(diskPackage);
                     buildCache.put(cacheKey, diskPackage);
                     progress.put(commit, 100);
                     buildsCompleted.incrementAndGet();
@@ -1139,60 +1209,85 @@ public class BuilderTask {
                 }
                 progress.put(commit, 20); // Building
 
-                // Assign build to a node using WorkloadDistributor
-                if (isCancelRequested()) {
-                    break;
+                // One compile at a time on this Builder (BuildGate): wait for the build slot, then
+                // look again, since another request may have built this commit while we waited
+                BuildGate.Permit buildSlot = acquireBuildSlot(normalizedShort);
+                if (buildSlot == null) {
+                    break;  // cancelled while waiting
                 }
-                String assignedNode = workloadDistributor.assignBuild(normalizedCommit, buildType, baselineToken);
-                taskLogger.info(String.format("Build %d/%d: commit %s assigned to node %s",
-                    i + 1, commits.length(), normalizedShort, assignedNode));
-
-                String buildPackage = null;
                 try {
-                    // Check if assigned node is localhost
+                    String meanwhile = findBuiltMeanwhile(cacheKey, normalizedShort, buildType, baselineToken, normalizedCommit);
+                    if (meanwhile != null) {
+                        taskLogger.info("Commit " + normalizedShort + " was built while this request waited for the build slot; using that package");
+                        source.put("cached", true);
+                        builtPackages.put(commit, meanwhile);
+                        usePackage(meanwhile);
+                        buildCache.put(cacheKey, meanwhile);
+                        progress.put(commit, 100);
+                        buildsCompleted.incrementAndGet();
+                        workloadDistributor.completeBuild("localhost:8089", normalizedCommit, meanwhile);
+                        createCachedBuildLog(commit, meanwhile, "built by another request");
+                        continue;
+                    }
+
+                    // Assign build to a node using WorkloadDistributor
                     if (isCancelRequested()) {
                         break;
                     }
-                    if (workloadDistributor.isNodeLocal(assignedNode)) {
-                        // Build locally
-                        taskLogger.info("Building locally on " + assignedNode);
-                        Path workDir = Files.createTempDirectory(
-                            Paths.get(config.getWorkDir()), "build_" + normalizedShort + "_");
-                        buildPackage = buildCommit(normalizedCommit, buildType, workDir.toFile(), baselineCommit, commitBuildMode);
-                    } else {
-                        // Build remotely
-                        taskLogger.info("Triggering remote build on " + assignedNode);
-                        try {
-                            JSONObject result = RemoteBuildClient.triggerRemoteBuild(
-                                assignedNode, normalizedCommit, buildType, baselineCommit, commitBuildMode);
+                    String assignedNode = workloadDistributor.assignBuild(normalizedCommit, buildType, baselineToken);
+                    taskLogger.info(String.format("Build %d/%d: commit %s assigned to node %s",
+                        i + 1, commits.length(), normalizedShort, assignedNode));
 
-                            if ("success".equals(result.optString("status"))) {
-                                buildPackage = result.optString("packagePath");
-                                taskLogger.info("Remote build succeeded: " + buildPackage);
-                            } else {
-                                taskLogger.warning("Remote build failed: " + result.optString("message"));
-                            }
-                        } catch (IOException e) {
-                            taskLogger.log(Level.SEVERE, "Remote build request failed", e);
+                    String buildPackage = null;
+                    try {
+                        // Check if assigned node is localhost
+                        if (isCancelRequested()) {
+                            break;
                         }
+                        if (workloadDistributor.isNodeLocal(assignedNode)) {
+                            // Build locally
+                            taskLogger.info("Building locally on " + assignedNode);
+                            Path workDir = Files.createTempDirectory(
+                                Paths.get(config.getWorkDir()), "build_" + normalizedShort + "_");
+                            buildPackage = buildCommit(normalizedCommit, buildType, workDir.toFile(), baselineCommit, commitBuildMode);
+                        } else {
+                            // Build remotely
+                            taskLogger.info("Triggering remote build on " + assignedNode);
+                            try {
+                                JSONObject result = RemoteBuildClient.triggerRemoteBuild(
+                                    assignedNode, normalizedCommit, buildType, baselineCommit, commitBuildMode);
+
+                                if ("success".equals(result.optString("status"))) {
+                                    buildPackage = result.optString("packagePath");
+                                    taskLogger.info("Remote build succeeded: " + buildPackage);
+                                } else {
+                                    taskLogger.warning("Remote build failed: " + result.optString("message"));
+                                }
+                            } catch (IOException e) {
+                                taskLogger.log(Level.SEVERE, "Remote build request failed", e);
+                            }
+                        }
+                    } finally {
+                        // Mark build complete in WorkloadDistributor, also when buildCommit throws: a node left
+                        // BUILDING makes every later commit wait 5 minutes and fail without building
+                        workloadDistributor.completeBuild(assignedNode, normalizedCommit, buildPackage);
+                    }
+
+                    if (buildPackage != null && !buildPackage.isEmpty()) {
+                        builtPackages.put(commit, buildPackage);
+                        usePackage(buildPackage);
+                        buildCache.put(cacheKey, buildPackage);
+                        writeBuildMetadata(buildPackage, normalizedCommit, buildType, baselineToken);
+                        cleanBuildCache(config.getBuildCacheSize());
+                        progress.put(commit, 100);
+                        buildsCompleted.incrementAndGet();
+                    } else {
+                        taskLogger.severe("Build failed for commit " + normalizedCommit);
+                        builtPackages.put(commit, "");
+                        progress.put(commit, -1);
                     }
                 } finally {
-                    // Mark build complete in WorkloadDistributor, also when buildCommit throws: a node left
-                    // BUILDING makes every later commit wait 5 minutes and fail without building
-                    workloadDistributor.completeBuild(assignedNode, normalizedCommit, buildPackage);
-                }
-
-                if (buildPackage != null && !buildPackage.isEmpty()) {
-                    builtPackages.put(commit, buildPackage);
-                    buildCache.put(cacheKey, buildPackage);
-                    writeBuildMetadata(buildPackage, normalizedCommit, buildType, baselineToken);
-                    cleanBuildCache(config.getBuildCacheSize());
-                    progress.put(commit, 100);
-                    buildsCompleted.incrementAndGet();
-                } else {
-                    taskLogger.severe("Build failed for commit " + normalizedCommit);
-                    builtPackages.put(commit, "");
-                    progress.put(commit, -1);
+                    buildSlot.close();
                 }
 
             } catch (Exception e) {
@@ -1354,7 +1449,14 @@ public class BuilderTask {
         if (config.useDocker() && dockerManager != null && dockerManager.isReady()) {
             return dockerManager.buildCubrid(commit, workDir, buildType, baselineCommit, commitBuildMode, this.reuseWorkspace, getCubridBranch());
         }
+        // A direct build makes worktrees and branches in cubrid_src_dir, which other requests fetch
+        // into and check out in: hold that checkout's lock (BuildGate keeps it the only compile)
+        return RepoLocks.with(new File(config.getCubridSrcDir()),
+            () -> buildCommitDirect(commit, buildType, workDir, baselineCommit, commitBuildMode));
+    }
 
+    private String buildCommitDirect(String commit, String buildType, File workDir, String baselineCommit,
+                                     String commitBuildMode) throws Exception {
         if (COMMIT_BUILD_MODE_CHECKOUT.equals(commitBuildMode)) {
             return buildFromHeadDirect(commit, buildType, workDir);
         }
@@ -2778,6 +2880,176 @@ public class BuilderTask {
      * Determines if an exception indicates a network/communication failure.
      * Used to trigger circuit breaker for unreachable nodes.
      */
+    // ------------------------------------------------------------------ concurrent requests
+
+    /** The Builder-wide scheduler: tester slots and fair turns shared with the other requests. */
+    private ClusterScheduler clusterScheduler() {
+        ClusterScheduler c = cluster;
+        if (c == null) {
+            c = ClusterScheduler.get(config);
+            cluster = c;
+        }
+        return c;
+    }
+
+    /** This request in the slot ledger (its request ID). */
+    private String requestKey() {
+        String key = requestKey;
+        return key != null ? key : request.optString("requestId", taskId);
+    }
+
+    /** A worker in the slot ledger: "host:port" as the scheduler polls it (consumer VMs by name). */
+    private String slotKey(String worker) {
+        if (worker == null || CONSUMER_WORKER.equals(worker) || worker.contains(":")) {
+            return worker;
+        }
+        return worker + ":" + config.getTesterPort();
+    }
+
+    /**
+     * Takes a slot of worker in the Builder's ledger for one test (legacy and batch dispatch, whose
+     * threads are bound to a worker). Null when the request was cancelled, or noWorkLeft became true,
+     * while waiting: a thread whose worker is busy must not wait on after the other workers' threads
+     * took the last jobs.
+     */
+    private SlotArbiter.Lease acquireSlot(String worker, boolean heavy, java.util.function.BooleanSupplier noWorkLeft) {
+        try {
+            return clusterScheduler().arbiter().acquire(requestKey(), slotKey(worker), heavy,
+                () -> isCancelRequested() || noWorkLeft.getAsBoolean());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
+    /**
+     * Gives a tester slot back. After a cancel, not before the testers were told to stop the
+     * request's tests: the calls to them were cut at once, but the tests run on until the tester
+     * kills them, and a slot handed to another request meanwhile puts one test too many there.
+     */
+    private void releaseSlot(SlotArbiter.Lease lease) {
+        if (lease == null) {
+            return;
+        }
+        if (isCancelRequested()) {
+            awaitCancelSettled();
+        }
+        lease.release();
+    }
+
+    /** Waits (at most a minute, through interrupts) until the testers were told to stop this request. */
+    private void awaitCancelSettled() {
+        long deadline = System.currentTimeMillis() + 60_000L;
+        boolean interrupted = false;
+        while (true) {
+            long left = deadline - System.currentTimeMillis();
+            if (left <= 0) {
+                break;
+            }
+            try {
+                if (cancelSettled.await(left, TimeUnit.MILLISECONDS)) {
+                    break;
+                }
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** A package this request tests: build-directory rotation keeps it until the request ends. */
+    private void usePackage(String pkg) {
+        if (pkg != null && !pkg.isEmpty()) {
+            packagesInUse.add(pkg);
+        }
+    }
+
+    /**
+     * Waits for the Builder's build slot (one compile at a time). Null when the request was
+     * cancelled while waiting.
+     */
+    private BuildGate.Permit acquireBuildSlot(String what) throws InterruptedException {
+        BuildGate gate = BuildGate.get();
+        String phase = currentPhase;
+        if (gate.isBuilding()) {
+            currentPhase = "waiting_for_build_slot";
+        }
+        try {
+            return gate.acquire(requestKey() + " " + what, this::isCancelRequested, taskLogger);
+        } finally {
+            currentPhase = phase;
+        }
+    }
+
+    /** A package of this commit that appeared while the request waited for the build slot, or null. */
+    private String findBuiltMeanwhile(String cacheKey, String commitShort, String buildType, String baseline,
+                                      String fullCommit) {
+        String cached = buildCache.get(cacheKey);
+        if (cached != null && new File(cached).exists() && validateCachedBaseline(cached, fullCommit, baseline)) {
+            return cached;
+        }
+        return findExistingBuildPackageOnDisk(commitShort, buildType, baseline, fullCommit);
+    }
+
+    /**
+     * Fetches branch of remote into refs/remotes/remote/branch and returns its commit, holding the
+     * checkout's lock. FETCH_HEAD is neither read nor written: concurrent requests resolve their
+     * testcase branches in the same checkout, and the tester on this host fetches there too, so
+     * FETCH_HEAD could name another fetch's commit (a request then ran another branch's cases).
+     */
+    private String fetchBranchHead(ProcessBuilder pb, File repoRoot, String remote, String branch) throws Exception {
+        String ref = "refs/remotes/" + remote + "/" + branch;
+        String refspec = "+refs/heads/" + branch + ":" + ref;
+        return RepoLocks.with(repoRoot, () -> {
+            String failure = null;
+            boolean noWriteFetchHead = true;
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                String[] cmd = noWriteFetchHead
+                    ? new String[]{"git", "fetch", "--no-write-fetch-head", remote, refspec}
+                    : new String[]{"git", "fetch", remote, refspec};
+                String[] out = new String[1];
+                int rc = runGit(pb, out, cmd);
+                if (rc == 0) {
+                    failure = null;
+                    break;
+                }
+                failure = out[0];
+                if (noWriteFetchHead && failure.contains("no-write-fetch-head")) {
+                    // git older than 2.29
+                    noWriteFetchHead = false;
+                    attempt--;
+                    continue;
+                }
+                // A ref lock held by another process's fetch (the tester's) is gone in a moment
+                Thread.sleep(1000L * attempt);
+            }
+            if (failure != null) {
+                taskLogger.warning("git fetch " + remote + " " + refspec + " failed: " + failure.trim());
+                throw new RuntimeException("Failed to fetch " + branch + " from " + remote);
+            }
+            return executeCommandAndGetOutput(pb, "git", "rev-parse", "--verify", ref + "^{commit}").trim();
+        });
+    }
+
+    /** Runs a git command; its combined output goes to out[0]. */
+    private static int runGit(ProcessBuilder pb, String[] out, String... command) throws IOException, InterruptedException {
+        pb.command(command);
+        pb.redirectErrorStream(true);
+        Process process = pb.start();
+        StringBuilder output = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                output.append(line).append("\n");
+            }
+        }
+        int rc = process.waitFor();
+        out[0] = output.toString();
+        return rc;
+    }
+
     private boolean isNetworkError(Exception e) {
         if (e == null) return false;
 
@@ -2862,7 +3134,18 @@ public class BuilderTask {
         }
     }
     
+    /**
+     * Fetches and checks out cubridBranch in cubrid_src_dir, holding that checkout's lock: requests
+     * running at once share the checkout, and two fetches or checkouts at once fail on its locks.
+     */
     private void setupCubridRepository(String cubridBranch) throws Exception {
+        RepoLocks.with(new File(config.getCubridSrcDir()), () -> {
+            setupCubridRepositoryLocked(cubridBranch);
+            return null;
+        });
+    }
+
+    private void setupCubridRepositoryLocked(String cubridBranch) throws Exception {
         File srcDir = new File(config.getCubridSrcDir());
         
         if (!srcDir.exists()) {
@@ -3972,77 +4255,94 @@ public class BuilderTask {
         }
         try {
             while (!isCancelRequested() && outstanding.get() > 0) {
-                BatchJob job;
-                try {
-                    job = queue.poll(2, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-                if (job == null) {
+                if (queue.isEmpty()) {
+                    // Shards still running elsewhere may come back for a second run
+                    try {
+                        Thread.sleep(2000L);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
                     continue;
                 }
-                String label = job.shard.label();
-                this.currentTest = "sql batch " + label + " (" + shortSha(job.commit) + ")";
-                JSONObject res;
-                try {
-                    res = runTest(job.commit, job.buildPackage, SqlFullSuite.BATCH_TEST_PREFIX + label, worker,
-                        this.baselineKey, buildType, null);
-                } catch (Exception e) {
-                    res = new JSONObject().put("status", "execution_error").put("message", String.valueOf(e.getMessage()));
+                // A slot of this tester in the Builder's ledger (a shard counts as heavy: a tester on
+                // the Builder's host starts none while a compile runs)
+                SlotArbiter.Lease lease = acquireSlot(worker, true, queue::isEmpty);
+                if (lease == null) {
+                    if (isCancelRequested()) {
+                        return;
+                    }
+                    continue;  // the queue emptied while waiting; a shard may still come back for a second run
                 }
-                testersUsed.add(worker);
-                shardsRun.incrementAndGet();
-                String tsv = res.optString("batchVerdicts", null);
-                if (tsv == null || tsv.trim().isEmpty()) {
-                    if (job.attempt == 1 && !isCancelRequested()) {
-                        taskLogger.warning(String.format("Shard %s of %s on %s left no verdict (%s); running it once more",
-                            label, shortSha(job.commit), worker, res.optString("message")));
-                        job.attempt = 2;
-                        queue.addLast(job);
+                try {
+                    BatchJob job = queue.poll();
+                    if (job == null) {
                         continue;
                     }
-                    String message = "CTP batch shard " + label + " ran twice without a verdict: " + res.optString("message");
-                    for (String c : job.shard.cases) {
-                        results.add(new JSONObject().put("commit", job.commit).put("test", c).put("testType", "sql")
-                            .put("status", "execution_error").put("message", message).put("batch", label));
+                    String label = job.shard.label();
+                    this.currentTest = "sql batch " + label + " (" + shortSha(job.commit) + ")";
+                    JSONObject res;
+                    try {
+                        res = runTest(job.commit, job.buildPackage, SqlFullSuite.BATCH_TEST_PREFIX + label, worker,
+                            this.baselineKey, buildType, null);
+                    } catch (Exception e) {
+                        res = new JSONObject().put("status", "execution_error").put("message", String.valueOf(e.getMessage()));
                     }
-                    testsCompleted.addAndGet(job.shard.cases.size());
+                    testersUsed.add(worker);
+                    shardsRun.incrementAndGet();
+                    String tsv = res.optString("batchVerdicts", null);
+                    if (tsv == null || tsv.trim().isEmpty()) {
+                        if (job.attempt == 1 && !isCancelRequested()) {
+                            taskLogger.warning(String.format("Shard %s of %s on %s left no verdict (%s); running it once more",
+                                label, shortSha(job.commit), worker, res.optString("message")));
+                            job.attempt = 2;
+                            queue.addLast(job);
+                            continue;
+                        }
+                        String message = "CTP batch shard " + label + " ran twice without a verdict: " + res.optString("message");
+                        for (String c : job.shard.cases) {
+                            results.add(new JSONObject().put("commit", job.commit).put("test", c).put("testType", "sql")
+                                .put("status", "execution_error").put("message", message).put("batch", label));
+                        }
+                        testsCompleted.addAndGet(job.shard.cases.size());
+                        outstanding.decrementAndGet();
+                        batchShardRunsDone.incrementAndGet();
+                        continue;
+                    }
+                    Map<String, SqlBatch.Verdict> verdicts = SqlBatch.fromTsv(tsv);
+                    String logPath = res.optString("logPath", "");
+                    int ok = 0;
+                    int nok = 0;
+                    int unrun = 0;
+                    for (String c : job.shard.cases) {
+                        SqlBatch.Verdict v = verdicts.get(c);
+                        if (v != null && v.ok) {
+                            JSONObject pass = new JSONObject().put("commit", job.commit).put("test", c).put("testType", "sql")
+                                .put("status", "pass").put("message", "").put("attempts", 1)
+                                .put("batch", label).put("durationMs", v.ms);
+                            if (!logPath.isEmpty()) {
+                                pass.put("logPath", logPath);
+                            }
+                            results.add(pass);
+                            ok++;
+                        } else {
+                            rerun.computeIfAbsent(job.commit, k -> Collections.synchronizedList(new ArrayList<>())).add(c);
+                            rerunWhy.put(job.commit + "|" + c, (v == null ? "not run" : "nok") + " in CTP batch shard " + label);
+                            if (v == null) {
+                                unrun++;
+                            } else {
+                                nok++;
+                            }
+                        }
+                    }
+                    testsCompleted.addAndGet(ok);
+                    taskLogger.info(String.format("Shard %s of %s on %s: %d ok, %d nok, %d not run", label,
+                        shortSha(job.commit), worker, ok, nok, unrun));
                     outstanding.decrementAndGet();
                     batchShardRunsDone.incrementAndGet();
-                    continue;
+                } finally {
+                    releaseSlot(lease);
                 }
-                Map<String, SqlBatch.Verdict> verdicts = SqlBatch.fromTsv(tsv);
-                String logPath = res.optString("logPath", "");
-                int ok = 0;
-                int nok = 0;
-                int unrun = 0;
-                for (String c : job.shard.cases) {
-                    SqlBatch.Verdict v = verdicts.get(c);
-                    if (v != null && v.ok) {
-                        JSONObject pass = new JSONObject().put("commit", job.commit).put("test", c).put("testType", "sql")
-                            .put("status", "pass").put("message", "").put("attempts", 1)
-                            .put("batch", label).put("durationMs", v.ms);
-                        if (!logPath.isEmpty()) {
-                            pass.put("logPath", logPath);
-                        }
-                        results.add(pass);
-                        ok++;
-                    } else {
-                        rerun.computeIfAbsent(job.commit, k -> Collections.synchronizedList(new ArrayList<>())).add(c);
-                        rerunWhy.put(job.commit + "|" + c, (v == null ? "not run" : "nok") + " in CTP batch shard " + label);
-                        if (v == null) {
-                            unrun++;
-                        } else {
-                            nok++;
-                        }
-                    }
-                }
-                testsCompleted.addAndGet(ok);
-                taskLogger.info(String.format("Shard %s of %s on %s: %d ok, %d nok, %d not run", label,
-                    shortSha(job.commit), worker, ok, nok, unrun));
-                outstanding.decrementAndGet();
-                batchShardRunsDone.incrementAndGet();
             }
         } finally {
             RequestContext.clear();
@@ -4118,41 +4418,54 @@ public class BuilderTask {
                         if (isCancelRequested()) {
                             break;
                         }
-                        TestJob job = pendingJobs.poll();
-                        if (job == null) break;
-
-                        int testNumber = globalTestIndex.incrementAndGet();
-                        dispatchCounts.get(finalWorker).incrementAndGet();
-                        taskLogger.info(String.format(
-                            "Dispatching test %d/%d: %s (commit %s) → worker %s (slot %d)",
-                            testNumber, totalTestExecutions, job.testPath,
-                            job.commit.substring(0, Math.min(7, job.commit.length())),
-                            finalWorker, slotIndex));
-
-                        try {
-                            if (testRequestId != null) {
-                                RequestContext.setRequestId(testRequestId);
-                            }
-                            // Track that this tester received a test for this requestId
-                            testersUsed.add(finalWorker);
-                            this.currentCommit = job.commit;
-                            this.currentTest = job.testPath;
-                            JSONObject testResult = runTest(job.commit, job.buildPackage, job.testPath,
-                                finalWorker, this.baselineKey, buildType);
-                            results.add(testResult);
-                        } catch (CancelledException e) {
-                            taskLogger.warning("Cancellation requested; stopping legacy test dispatch");
+                        if (pendingJobs.isEmpty()) {
                             break;
-                        } catch (Exception e) {
-                            taskLogger.log(Level.WARNING, "Test execution threw", e);
-                            results.add(new JSONObject()
-                                .put("commit", job.commit)
-                                .put("test", job.testPath)
-                                .put("status", "error")
-                                .put("message", e.getMessage()));
+                        }
+                        // A slot of this worker in the Builder's ledger, shared fairly with the
+                        // other requests running, before taking the next job
+                        SlotArbiter.Lease lease = acquireSlot(finalWorker, false, pendingJobs::isEmpty);
+                        if (lease == null) {
+                            break;  // cancelled, or the other slots took the last jobs
+                        }
+                        try {
+                            TestJob job = pendingJobs.poll();
+                            if (job == null) break;
+
+                            int testNumber = globalTestIndex.incrementAndGet();
+                            dispatchCounts.get(finalWorker).incrementAndGet();
+                            taskLogger.info(String.format(
+                                "Dispatching test %d/%d: %s (commit %s) → worker %s (slot %d)",
+                                testNumber, totalTestExecutions, job.testPath,
+                                job.commit.substring(0, Math.min(7, job.commit.length())),
+                                finalWorker, slotIndex));
+
+                            try {
+                                if (testRequestId != null) {
+                                    RequestContext.setRequestId(testRequestId);
+                                }
+                                // Track that this tester received a test for this requestId
+                                testersUsed.add(finalWorker);
+                                this.currentCommit = job.commit;
+                                this.currentTest = job.testPath;
+                                JSONObject testResult = runTest(job.commit, job.buildPackage, job.testPath,
+                                    finalWorker, this.baselineKey, buildType);
+                                results.add(testResult);
+                            } catch (CancelledException e) {
+                                taskLogger.warning("Cancellation requested; stopping legacy test dispatch");
+                                break;
+                            } catch (Exception e) {
+                                taskLogger.log(Level.WARNING, "Test execution threw", e);
+                                results.add(new JSONObject()
+                                    .put("commit", job.commit)
+                                    .put("test", job.testPath)
+                                    .put("status", "error")
+                                    .put("message", e.getMessage()));
+                            } finally {
+                                testsCompleted.incrementAndGet();
+                                RequestContext.clear();
+                            }
                         } finally {
-                            testsCompleted.incrementAndGet();
-                            RequestContext.clear();
+                            releaseSlot(lease);
                         }
                     }
                     return null;
@@ -4230,424 +4543,259 @@ public class BuilderTask {
         // resource predictions and causing hasResourceHeadroom() to reject test placements.
         // Heavy classification is used ONLY for queue ordering and soft scoring preference.
 
-        // Initialize scheduler components
+        // One tester directory, slot ledger and set of tester limits for every request of this
+        // Builder (ClusterScheduler): the request's own scheduler still picks which test goes where
+        // by the tests' profiles, but a tester's slots are shared with the other requests running.
+        ClusterScheduler cluster = clusterScheduler();
+        SlotArbiter arbiter = cluster.arbiter();
+        TesterLimits testerLimits = cluster.limits();
+        final String slotRequest = requestKey();
         List<String> schedulerNodes = normalizeTesterNodes(workerIps);
-        Map<String, AtomicInteger> nodeInflight = new ConcurrentHashMap<>();
-        Map<String, AtomicInteger> nodeInflightElephants = new ConcurrentHashMap<>();
         final long miceThreshold = config.getSchedulingMiceThresholdMs();
 
+        // Load penalty from every request's tests on the node, not only this request's
         ScoreFunction.NodeLoadProvider loadProvider = nodeId -> {
             String workerKey = extractWorkerKey(nodeId);
-            AtomicInteger currentTotal = nodeInflight.get(workerKey);
-            if (currentTotal == null) {
-                return 0.0;
-            }
-            int capacity = capacityFor(workerCapacities, workerKey);
-            if (capacity <= 0) {
-                capacity = 1;
-            }
-
-            // Base load penalty
-            double ratio = currentTotal.get() / (double) capacity;
-            double loadWeight = 0.2; // favor spreading assignments when nodes are busy
-            double basePenalty = loadWeight * ratio;
-
-            // Additional penalty for elephant-heavy nodes (prevents pile-up)
-            AtomicInteger currentElephants = nodeInflightElephants.get(workerKey);
-            int elephantCount = (currentElephants != null) ? currentElephants.get() : 0;
-            double elephantRatio = elephantCount / (double) capacity;
-            double elephantPenaltyWeight = config.getSchedulingElephantLoadPenalty();
-            double elephantPenalty = elephantPenaltyWeight * elephantRatio;
-
+            int capacity = Math.max(1, testerLimits.caps(workerKey).heavy);
+            double basePenalty = 0.2 * (arbiter.inflight(workerKey) / (double) capacity);
+            double elephantPenalty = config.getSchedulingElephantLoadPenalty()
+                * (arbiter.inflightHeavy(workerKey) / (double) capacity);
             return basePenalty + elephantPenalty;
         };
 
-        NodeDirectory nodeDirectory = new NodeDirectory(
-            schedulerNodes,
-            config.getSchedulingNodePollIntervalSeconds(),
-            config.getSchedulingNodeStaleThresholdSeconds(),
-            config
-        );
-        nodeDirectory.start();
-        // Seed snapshots before offering thousands of tests
-        nodeDirectory.pollNow();
-        if (nodeDirectory.getHealthyNodes().isEmpty()) {
-            try {
-                Thread.sleep(Math.max(1000, config.getSchedulingNodePollIntervalSeconds() * 1000));
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-            }
-        }
-
-        ScoreFunction scoreFunction = new ScoreFunction(
-            config.getSchedulingWeightPressure(),
-            config.getSchedulingWeightDuration(),
-            config.getSchedulingWeightImageCache(),
-            config.getSchedulingWeightPackageCache(),
-            config.getSchedulingWeightAgeBoost(),
-            config.getSchedulingWeightHeavy(),  // w6: heavy test penalty
-            config.getSchedulingWeightIo(),
-            config.getSchedulingWeightCpu(),
-            config.getSchedulingWeightMem(),
-            config.getSchedulingWeightNet(),
-            loadProvider
-        );
-
-        // Use computed elephant threshold for queue separation
-        ReadyQueue readyQueue = new ReadyQueue(elephantThresholdMs);
-        SchedulerService scheduler = new SchedulerService(nodeDirectory, scoreFunction, readyQueue, config.getSchedulingElephantWeight(), config);
-
-        // Normalize tests once for scoring and instance creation
-        List<String> normalizedTests = new ArrayList<>();
-        for (int i = 0; i < tests.length(); i++) {
-            normalizedTests.add(normalizeTestPathForDistribution(tests.getString(i)));
-        }
-
-        // Build test instances
-        List<TestInstance> testInstances = new ArrayList<>();
-        for (Map.Entry<String, String> entry : builtPackages.entrySet()) {
-            String commit = entry.getKey();
-            String buildPackage = entry.getValue();
-            if (isCancelRequested()) {
-                taskLogger.warning("Cancellation requested; stopping test instance build");
-                break;
-            }
-
-            if (buildPackage == null || buildPackage.isEmpty()) {
-                for (int i = 0; i < tests.length(); i++) {
-                    results.add(new JSONObject()
-                        .put("commit", commit)
-                        .put("test", tests.getString(i))
-                        .put("status", "build_failed")
-                        .put("message", "Build failed for commit " + commit));
-                }
-                continue;
-            }
-
-            // Each tester keeps its own run history, and any one of them may be down or new: ask
-            // every reachable tester and keep the most confident prediction per test.
-            Map<String, ScorePrediction> scorePredictions = new HashMap<>();
-            String baselineToken = (this.baselineKey != null && !this.baselineKey.trim().isEmpty())
-                ? this.baselineKey
-                : "unknown";
-            List<String> scorers = new ArrayList<>();
-            for (String node : schedulerNodes) {
-                if (nodeDirectory.getSnapshot(node) != null) {
-                    scorers.add(node);
-                }
-            }
-            if (scorers.isEmpty()) {
-                scorers.addAll(schedulerNodes);
-            }
-            for (String scorerNode : scorers) {
-                for (Map.Entry<String, ScorePrediction> e : fetchScorePredictions(scorerNode, commit, baselineToken, normalizedTests).entrySet()) {
-                    ScorePrediction known = scorePredictions.get(e.getKey());
-                    if (known == null || e.getValue().confidence > known.confidence) {
-                        scorePredictions.put(e.getKey(), e.getValue());
-                    }
-                }
-            }
-
-            for (String testPath : normalizedTests) {
-                if (isCancelRequested()) {
-                    break;
-                }
-                ScorePrediction pred = scorePredictions.get(testPath);
-
-                // Create test instance with default predictions (actual prediction would query /score endpoint)
-                TestInstance.Builder tib = TestInstance.builder()
-                    .testKey(testPath)
-                    .commit(commit)
-                    .baseline(this.baselineKey != null && !this.baselineKey.trim().isEmpty() ? this.baselineKey : "unknown")
-                    .buildPackage(buildPackage);
-
-                if (pred != null) {
-                    if (pred.tpredMs > 0) {
-                        tib.predictedDurationMs(pred.tpredMs);
-                    }
-                    if (pred.cpuPct >= 0) {
-                        tib.predictedCpuPct(pred.cpuPct);
-                    }
-                    if (pred.memMb >= 0) {
-                        tib.predictedMemMb(pred.memMb);
-                    }
-
-                    // Prefer separate I/O read/write values if available (from score endpoint)
-                    // Fall back to combined ioMbPerSec if separate values not available
-                    boolean hasSeparateIoValues = pred.ioReadMbPerSec >= 0 && pred.ioWriteMbPerSec >= 0;
-                    if (hasSeparateIoValues) {
-                        tib.predictedIoReadMbPerSec(pred.ioReadMbPerSec);
-                        tib.predictedIoWriteMbPerSec(pred.ioWriteMbPerSec);
-                    } else if (pred.ioMbPerSec >= 0) {
-                        // Fallback: use combined value (Builder will auto-split 50/50)
-                        tib.predictedIoMbPerSec(pred.ioMbPerSec);
-                    }
-
-                    // IOPS predictions can be disabled via config (use_iops_predictions=false)
-                    // Disabled by default until node capacity is increased or predictions are calibrated
-                    if (config.useIopsPredictions() && pred.iops > 0) {
-                        tib.predictedIops(pred.iops);
-                    }
-                    if (pred.netMbPerSec >= 0) {
-                        tib.predictedNetMbPerSec(pred.netMbPerSec);
-                    }
-                    if (pred.confidence >= 0) {
-                        tib.confidence(pred.confidence);
-                    }
-                }
-
-                // Apply heavy test classification from profile (for queue ordering and soft scoring only)
-                // NOTE: We do NOT inflate demands - that kills throughput by making hasResourceHeadroom()
-                // think nodes are more loaded than they are. Heavy classification is used only for:
-                // 1. Queue ordering: HEAVY/EXTREME tests go to elephant queue (start early)
-                // 2. Soft scoring: small nudge to spread heavy tests across nodes when possible
-                TestProfile profile = TestProfileLoader.getOrDefault(testProfiles, testPath);
-                tib.fromProfile(profile);
-                // Without a confident prediction the test would be sized at the 512MB default here and
-                // on the tester; a test whose profile shows it uses more must be sized by that instead.
-                if ((pred == null || pred.confidence <= 0.0) && profile != null
-                        && profile.getAvgMemMb() > (pred != null && pred.memMb > 0 ? pred.memMb : 512.0)) {
-                    tib.predictedMemMb(profile.getAvgMemMb());
-                }
-
-                TestInstance instance = tib.build();
-                testInstances.add(instance);
-            }
-        }
-
-        // Log how many tests are classified as heavy (HEAVY or EXTREME)
-        int heavyCandidates = 0;
-        int extremeCandidates = 0;
-        for (TestInstance ti : testInstances) {
-            if (ti.isHeavy()) {
-                heavyCandidates++;
-                if (ti.isExtreme()) {
-                    extremeCandidates++;
-                }
-            }
-        }
-        final AtomicInteger heavyAssigned = new AtomicInteger(0);
-        taskLogger.info(String.format(
-                "[Smart Scheduling] Heavy tests: %d HEAVY + %d EXTREME = %d/%d total (threshold=%dms)",
-                heavyCandidates - extremeCandidates,
-                extremeCandidates,
-                heavyCandidates,
-                testInstances.size(),
-                elephantThresholdMs));
-
-        taskLogger.info("[Smart Scheduling] Offering " + testInstances.size() + " tests to scheduler");
-        if (isCancelRequested()) {
-            taskLogger.warning("Cancellation requested; skipping scheduler offer");
-            nodeDirectory.stop();
-            return;
-        }
-        scheduler.offer(testInstances);
-
-        // Poll scheduler and submit tests
-        int totalHeavy = workerCapacities.values().stream().mapToInt(Integer::intValue).sum();
-        int totalPeak = workerPeakCaps.values().stream().mapToInt(Integer::intValue).sum();
-        if (totalPeak <= 0) {
-            totalPeak = Math.max(1, workerIps.size());
-        }
-        if (totalHeavy <= 0) {
-            totalHeavy = Math.max(1, workerIps.size());
-        }
-
-        ExecutorService testExecutor = Executors.newFixedThreadPool(totalPeak);
-        Semaphore capacitySemaphore = new Semaphore(totalHeavy);
-        final AtomicInteger currentTotalPermits = new AtomicInteger(totalHeavy);
-        Map<String, Boolean> workerSawHeavy = new ConcurrentHashMap<>();
-        List<Future<?>> inflightTests = Collections.synchronizedList(new ArrayList<>());
-
-        int assignedCount = 0;
-        int noEligibleCount = 0;
-        long idleSinceNanos = -1L;  // since when nothing could be placed while nothing was running
-        final long stallTimeoutNanos = TimeUnit.SECONDS.toNanos(config.getSchedulingStallTimeoutSeconds());
+        cluster.useNodes(schedulerNodes);
         try {
-            while (scheduler.hasPending()) {
-                if (isCancelRequested()) {
-                    taskLogger.warning("Cancellation requested; stopping scheduler loop");
-                    break;
-                }
-                boolean heavyBacklog = heavyAssigned.get() < heavyCandidates;
-                // Dynamically ramp permits only after heavies have been observed and drained
-                int desiredTotal = 0;
-                for (String worker : workerIps) {
-                    NodeSnapshot snap = nodeDirectory.getSnapshot(worker.contains(":") ? worker : worker + ":" + config.getTesterPort());
-                    int peakCap = workerPeakCaps.getOrDefault(worker, workerCapacities.getOrDefault(worker, 1));
-                    int currentCap = workerCapacities.getOrDefault(worker, 1);
-                    if (snap == null) {
-                        desiredTotal += currentCap;
-                        continue;
-                    }
-                    if (snap.getHeavyRunning() > 0) {
-                        workerSawHeavy.put(worker, true);
-                    }
-                    boolean heaviesRunning = snap.getHeavyRunning() > 0 || snap.getActiveLimit() <= snap.getMaxWhileHeavy();
-                    boolean canRamp = Boolean.TRUE.equals(workerSawHeavy.get(worker))
-                            && !heaviesRunning
-                            && snap.getRunningTests() >= snap.getMaxWhileHeavy()
-                            && !heavyBacklog;
-                    int advertised = snap.getActiveLimit();
-                    int desired = canRamp ? Math.max(currentCap, Math.min(peakCap, advertised)) : currentCap;
-                    workerCapacities.put(worker, desired);
-                    desiredTotal += desired;
-                }
-                if (desiredTotal > currentTotalPermits.get()) {
-                    int delta = desiredTotal - currentTotalPermits.get();
-                    capacitySemaphore.release(delta);
-                    currentTotalPermits.addAndGet(delta);
-                    taskLogger.fine(String.format("Increasing total permits to %d (delta=%d)", desiredTotal, delta));
-                }
-
+            NodeDirectory sharedDirectory = cluster.directory();
+            // Seed snapshots before offering thousands of tests
+            sharedDirectory.pollNow();
+            // This request's view: its testers, and only those with a free slot in the ledger that take
+            // the test now (no heavy test beside a compile on the same host; a VM kept for its request)
+            NodeDirectory nodeDirectory = sharedDirectory.view(schedulerNodes,
+                (node, test) -> arbiter.canPlace(node, slotRequest, test, false));
+            if (nodeDirectory.getHealthyNodes().isEmpty()) {
                 try {
-                    while (!isCancelRequested()) {
-                        if (capacitySemaphore.tryAcquire(1, 1, TimeUnit.SECONDS)) {
-                            break;
-                        }
-                    }
+                    Thread.sleep(Math.max(1000, config.getSchedulingNodePollIntervalSeconds() * 1000));
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
-                    break;
                 }
+            }
+
+            ScoreFunction scoreFunction = new ScoreFunction(
+                config.getSchedulingWeightPressure(),
+                config.getSchedulingWeightDuration(),
+                config.getSchedulingWeightImageCache(),
+                config.getSchedulingWeightPackageCache(),
+                config.getSchedulingWeightAgeBoost(),
+                config.getSchedulingWeightHeavy(),  // w6: heavy test penalty
+                config.getSchedulingWeightIo(),
+                config.getSchedulingWeightCpu(),
+                config.getSchedulingWeightMem(),
+                config.getSchedulingWeightNet(),
+                loadProvider
+            );
+
+            // Use computed elephant threshold for queue separation
+            ReadyQueue readyQueue = new ReadyQueue(elephantThresholdMs);
+            SchedulerService scheduler = new SchedulerService(nodeDirectory, scoreFunction, readyQueue, config.getSchedulingElephantWeight(), config);
+
+            // Normalize tests once for scoring and instance creation
+            List<String> normalizedTests = new ArrayList<>();
+            for (int i = 0; i < tests.length(); i++) {
+                normalizedTests.add(normalizeTestPathForDistribution(tests.getString(i)));
+            }
+
+            // Build test instances
+            List<TestInstance> testInstances = new ArrayList<>();
+            for (Map.Entry<String, String> entry : builtPackages.entrySet()) {
+                String commit = entry.getKey();
+                String buildPackage = entry.getValue();
                 if (isCancelRequested()) {
+                    taskLogger.warning("Cancellation requested; stopping test instance build");
                     break;
                 }
 
-                Optional<Assignment> assignment = scheduler.assignNext();
-                if (!assignment.isPresent()) {
-                    capacitySemaphore.release();
-                    noEligibleCount++;
-                    boolean anyRunning;
-                    synchronized (inflightTests) {
-                        anyRunning = inflightTests.stream().anyMatch(f -> !f.isDone());
-                    }
-                    if (anyRunning) {
-                        idleSinceNanos = -1L;  // running tests will free capacity
-                    } else if (idleSinceNanos < 0) {
-                        idleSinceNanos = System.nanoTime();
-                    } else if (System.nanoTime() - idleSinceNanos > stallTimeoutNanos) {
-                        // Nothing runs and nothing fits: every tester is down/unhealthy, or the
-                        // remaining tests need more than any tester has. Report them and finish
-                        // instead of holding the build slot forever.
-                        List<TestInstance> unplaced = scheduler.drainPending();
-                        String reason = String.format(
-                            "Not run: no tester could take this test for %d minutes (testers %s unavailable, or the test needs more resources than any of them has)",
-                            TimeUnit.NANOSECONDS.toMinutes(stallTimeoutNanos), workerIps);
-                        taskLogger.severe("[Smart Scheduling] " + unplaced.size() + " test(s) could not be placed; " + reason);
-                        for (TestInstance t : unplaced) {
-                            results.add(new JSONObject()
-                                .put("commit", t.getCommit())
-                                .put("test", t.getTestKey())
-                                .put("status", "error")
-                                .put("message", reason));
-                        }
-                        break;
-                    }
-                    if (noEligibleCount > 10) {
-                        taskLogger.warning("[Smart Scheduling] No eligible nodes after 10 attempts, waiting...");
-                        try {
-                            Thread.sleep(5000);  // Wait 5s for nodes to become available
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            break;
-                        }
-                        noEligibleCount = 0;
+                if (buildPackage == null || buildPackage.isEmpty()) {
+                    for (int i = 0; i < tests.length(); i++) {
+                        results.add(new JSONObject()
+                            .put("commit", commit)
+                            .put("test", tests.getString(i))
+                            .put("status", "build_failed")
+                            .put("message", "Build failed for commit " + commit));
                     }
                     continue;
                 }
 
-                noEligibleCount = 0;
-                idleSinceNanos = -1L;
-                Assignment a = assignment.get();
-                // Same definition as heavyCandidates (profile HEAVY/EXTREME): counting assignments with
-                // a different predicate left heavyBacklog true forever and capacity never ramped up.
-                if (a.getTest().isHeavy()) {
-                    heavyAssigned.incrementAndGet();
+                // Each tester keeps its own run history, and any one of them may be down or new: ask
+                // every reachable tester and keep the most confident prediction per test.
+                Map<String, ScorePrediction> scorePredictions = new HashMap<>();
+                String baselineToken = (this.baselineKey != null && !this.baselineKey.trim().isEmpty())
+                    ? this.baselineKey
+                    : "unknown";
+                List<String> scorers = new ArrayList<>();
+                for (String node : schedulerNodes) {
+                    if (nodeDirectory.getSnapshot(node) != null) {
+                        scorers.add(node);
+                    }
                 }
-                assignedCount++;
-                taskLogger.info(String.format("[Smart Scheduling] Assignment %d/%d: %s",
-                    assignedCount, testInstances.size(), a));
+                if (scorers.isEmpty()) {
+                    scorers.addAll(schedulerNodes);
+                }
+                for (String scorerNode : scorers) {
+                    for (Map.Entry<String, ScorePrediction> e : fetchScorePredictions(scorerNode, commit, baselineToken, normalizedTests).entrySet()) {
+                        ScorePrediction known = scorePredictions.get(e.getKey());
+                        if (known == null || e.getValue().confidence > known.confidence) {
+                            scorePredictions.put(e.getKey(), e.getValue());
+                        }
+                    }
+                }
 
-                String nodeId = a.getTargetNodeId();
+                for (String testPath : normalizedTests) {
+                    if (isCancelRequested()) {
+                        break;
+                    }
+                    ScorePrediction pred = scorePredictions.get(testPath);
+
+                    // Create test instance with default predictions (actual prediction would query /score endpoint)
+                    TestInstance.Builder tib = TestInstance.builder()
+                        .testKey(testPath)
+                        .commit(commit)
+                        .baseline(this.baselineKey != null && !this.baselineKey.trim().isEmpty() ? this.baselineKey : "unknown")
+                        .buildPackage(buildPackage);
+
+                    if (pred != null) {
+                        if (pred.tpredMs > 0) {
+                            tib.predictedDurationMs(pred.tpredMs);
+                        }
+                        if (pred.cpuPct >= 0) {
+                            tib.predictedCpuPct(pred.cpuPct);
+                        }
+                        if (pred.memMb >= 0) {
+                            tib.predictedMemMb(pred.memMb);
+                        }
+
+                        // Prefer separate I/O read/write values if available (from score endpoint)
+                        // Fall back to combined ioMbPerSec if separate values not available
+                        boolean hasSeparateIoValues = pred.ioReadMbPerSec >= 0 && pred.ioWriteMbPerSec >= 0;
+                        if (hasSeparateIoValues) {
+                            tib.predictedIoReadMbPerSec(pred.ioReadMbPerSec);
+                            tib.predictedIoWriteMbPerSec(pred.ioWriteMbPerSec);
+                        } else if (pred.ioMbPerSec >= 0) {
+                            // Fallback: use combined value (Builder will auto-split 50/50)
+                            tib.predictedIoMbPerSec(pred.ioMbPerSec);
+                        }
+
+                        // IOPS predictions can be disabled via config (use_iops_predictions=false)
+                        // Disabled by default until node capacity is increased or predictions are calibrated
+                        if (config.useIopsPredictions() && pred.iops > 0) {
+                            tib.predictedIops(pred.iops);
+                        }
+                        if (pred.netMbPerSec >= 0) {
+                            tib.predictedNetMbPerSec(pred.netMbPerSec);
+                        }
+                        if (pred.confidence >= 0) {
+                            tib.confidence(pred.confidence);
+                        }
+                    }
+
+                    // Apply heavy test classification from profile (for queue ordering and soft scoring only)
+                    // NOTE: We do NOT inflate demands - that kills throughput by making hasResourceHeadroom()
+                    // think nodes are more loaded than they are. Heavy classification is used only for:
+                    // 1. Queue ordering: HEAVY/EXTREME tests go to elephant queue (start early)
+                    // 2. Soft scoring: small nudge to spread heavy tests across nodes when possible
+                    TestProfile profile = TestProfileLoader.getOrDefault(testProfiles, testPath);
+                    tib.fromProfile(profile);
+                    // Without a confident prediction the test would be sized at the 512MB default here and
+                    // on the tester; a test whose profile shows it uses more must be sized by that instead.
+                    if ((pred == null || pred.confidence <= 0.0) && profile != null
+                            && profile.getAvgMemMb() > (pred != null && pred.memMb > 0 ? pred.memMb : 512.0)) {
+                        tib.predictedMemMb(profile.getAvgMemMb());
+                    }
+
+                    TestInstance instance = tib.build();
+                    testInstances.add(instance);
+                }
+            }
+
+            // Log how many tests are classified as heavy (HEAVY or EXTREME)
+            int heavyCandidates = 0;
+            int extremeCandidates = 0;
+            for (TestInstance ti : testInstances) {
+                if (ti.isHeavy()) {
+                    heavyCandidates++;
+                    if (ti.isExtreme()) {
+                        extremeCandidates++;
+                    }
+                }
+            }
+            taskLogger.info(String.format(
+                    "[Smart Scheduling] Heavy tests: %d HEAVY + %d EXTREME = %d/%d total (threshold=%dms)",
+                    heavyCandidates - extremeCandidates,
+                    extremeCandidates,
+                    heavyCandidates,
+                    testInstances.size(),
+                    elephantThresholdMs));
+
+            taskLogger.info("[Smart Scheduling] Offering " + testInstances.size() + " tests to scheduler");
+            if (isCancelRequested()) {
+                taskLogger.warning("Cancellation requested; skipping scheduler offer");
+                return;
+            }
+            scheduler.offer(testInstances);
+
+            // This request runs at most as many tests at once as its testers' peak limits add up to;
+            // how many it actually gets is its fair share of the slots (SlotArbiter)
+            int totalPeak = workerPeakCaps.values().stream().mapToInt(Integer::intValue).sum();
+            if (totalPeak <= 0) {
+                totalPeak = Math.max(1, workerIps.size());
+            }
+            SmartDispatch dispatch = new SmartDispatch(slotRequest, schedulerNodes, scheduler, arbiter, totalPeak,
+                TimeUnit.SECONDS.toMillis(config.getSchedulingStallTimeoutSeconds()), miceThreshold,
+                this::isCancelRequested, taskLogger, this::releaseSlot);
+            SmartDispatch.Result outcome = dispatch.run(heavyCandidates, testInstances.size(), a -> {
                 // Keep the port: two testers can share a host (e.g. Docker on 8090 and a VM-mode
                 // tester published on another port), and runTest/finalize parse "host:port".
-                String workerIp = extractWorkerKey(nodeId);
-                AtomicInteger inflightCounter = nodeInflight.computeIfAbsent(workerIp, k -> new AtomicInteger());
-                inflightCounter.incrementAndGet();
-
-                // Track elephant separately for load balancing
-                boolean isElephant = a.getTest().getPredictedDurationMs() > miceThreshold;
-                AtomicInteger elephantCounter = null;
-                if (isElephant) {
-                    elephantCounter = nodeInflightElephants.computeIfAbsent(workerIp, k -> new AtomicInteger());
-                    elephantCounter.incrementAndGet();
-                }
-
-                final AtomicInteger finalElephantCounter = elephantCounter;
-                Future<?> future = testExecutor.submit(() -> {
-                    try {
-                        if (testRequestId != null) {
-                            RequestContext.setRequestId(testRequestId);
-                        }
-                        if (isCancelRequested()) {
-                            return;
-                        }
-                        // Track that this tester received a test for this requestId
-                        testersUsed.add(workerIp);
-                        this.currentCommit = a.getCommit();
-                        this.currentTest = a.getTestKey();
-                        JSONObject testResult = runTest(a.getCommit(), a.getTest().getBuildPackage(),
-                            a.getTestKey(), workerIp, this.baselineKey, buildType, a.getTest());
-                        results.add(testResult);
-                    } catch (CancelledException e) {
-                        taskLogger.warning("Cancellation requested; stopping smart scheduling test");
-                    } catch (Exception e) {
-                        taskLogger.log(Level.WARNING, "[Smart Scheduling] Test execution error", e);
-                        results.add(new JSONObject()
-                            .put("commit", a.getCommit())
-                            .put("test", a.getTestKey())
-                            .put("status", "error")
-                            .put("message", e.getMessage()));
-                    } finally {
-                        testsCompleted.incrementAndGet();
-                        RequestContext.clear();
-                        inflightCounter.decrementAndGet();
-                        if (finalElephantCounter != null) {
-                            finalElephantCounter.decrementAndGet();
-                        }
-                        capacitySemaphore.release();
+                String workerIp = extractWorkerKey(a.getTargetNodeId());
+                try {
+                    if (testRequestId != null) {
+                        RequestContext.setRequestId(testRequestId);
                     }
-                });
-                inflightTests.add(future);
-            }
-        } finally {
-            if (isCancelRequested()) {
-                testExecutor.shutdownNow();
-            } else {
-                testExecutor.shutdown();
-            }
-            for (Future<?> future : inflightTests) {
-                while (true) {
                     if (isCancelRequested()) {
-                        future.cancel(true);
-                        break;
+                        return;
                     }
-                    try {
-                        future.get(1, TimeUnit.SECONDS);
-                        break;
-                    } catch (TimeoutException e) {
-                        // poll until done or cancelled
-                    } catch (Exception e) {
-                        taskLogger.log(Level.WARNING, "[Smart Scheduling] Test task interrupted", e);
-                        break;
-                    }
+                    // Track that this tester received a test for this requestId
+                    testersUsed.add(workerIp);
+                    this.currentCommit = a.getCommit();
+                    this.currentTest = a.getTestKey();
+                    JSONObject testResult = runTest(a.getCommit(), a.getTest().getBuildPackage(),
+                        a.getTestKey(), workerIp, this.baselineKey, buildType, a.getTest());
+                    results.add(testResult);
+                } catch (CancelledException e) {
+                    taskLogger.warning("Cancellation requested; stopping smart scheduling test");
+                } catch (Exception e) {
+                    taskLogger.log(Level.WARNING, "[Smart Scheduling] Test execution error", e);
+                    results.add(new JSONObject()
+                        .put("commit", a.getCommit())
+                        .put("test", a.getTestKey())
+                        .put("status", "error")
+                        .put("message", e.getMessage()));
+                } finally {
+                    testsCompleted.incrementAndGet();
+                    RequestContext.clear();
                 }
-            }
-            nodeDirectory.stop();
-        }
+            }, (unplaced, reason) -> {
+                for (TestInstance t : unplaced) {
+                    results.add(new JSONObject()
+                        .put("commit", t.getCommit())
+                        .put("test", t.getTestKey())
+                        .put("status", "error")
+                        .put("message", reason));
+                }
+            });
 
-        taskLogger.info("[Smart Scheduling] Completed: assigned " + assignedCount + " tests");
+            taskLogger.info("[Smart Scheduling] Completed: assigned " + outcome.assigned + " tests");
+        } finally {
+            cluster.releaseNodes(schedulerNodes);
+        }
     }
 
     private static final class TestJob {

@@ -39,8 +39,19 @@ public class LogRotationManager {
      * @param packagesInUse build packages of running requests; their build directories are kept
      */
     public void performCleanup(String workDir, java.util.Set<String> packagesInUse) {
+        performCleanup(workDir, packagesInUse, java.util.Collections.<String>emptySet());
+    }
+
+    /**
+     * @param packagesInUse build packages of running requests; their build directories are kept
+     * @param keepRequests  requests the Builder holds (running or queued); their log directories
+     *                      are kept whatever their age (requests run concurrently: newer ones no
+     *                      longer only arrive after a running one ended)
+     */
+    public synchronized void performCleanup(String workDir, java.util.Set<String> packagesInUse,
+                                            java.util.Set<String> keepRequests) {
         try {
-            cleanupRequestLogs();
+            cleanupRequestLogs(keepRequests);
             cleanupTarFiles(workDir);
             cleanupBuildDirectories(workDir, packagesInUse);
             updateMetadata();
@@ -52,7 +63,7 @@ public class LogRotationManager {
     /**
      * Clean up old request logs, keeping only the most recent N
      */
-    private void cleanupRequestLogs() throws IOException {
+    private void cleanupRequestLogs(java.util.Set<String> keepRequests) throws IOException {
         File requestsDir = new File(config.getRequestsDir());
         if (!requestsDir.exists()) {
             return;
@@ -76,6 +87,9 @@ public class LogRotationManager {
         if (requestDirs.size() > config.getMaxRequestLogs()) {
             List<File> toDelete = requestDirs.subList(config.getMaxRequestLogs(), requestDirs.size());
             for (File dir : toDelete) {
+                if (keepRequests != null && keepRequests.contains(dir.getName())) {
+                    continue;
+                }
                 deleteDirectory(dir);
                 logger.info("Deleted old request log directory: " + dir.getName());
             }
@@ -98,17 +112,29 @@ public class LogRotationManager {
         List<File> testerOnly = Arrays.stream(dirs)
             .filter(d -> !new File(d, "builder.log").exists() && !new File(d, "request.json").exists()
                 && !new File(d, "results.json").exists() && !new File(d, "report.html").exists())
-            .sorted((a, b) -> Long.compare(b.lastModified(), a.lastModified()))
+            .sorted((a, b) -> Long.compare(lastActivity(b), lastActivity(a)))
             .collect(Collectors.toList());
         long now = System.currentTimeMillis();
         for (int i = config.getMaxRequestLogs(); i < testerOnly.size(); i++) {
             File dir = testerOnly.get(i);
-            if (now - dir.lastModified() < 6L * 60 * 60 * 1000) {
+            // A test log written within 6 hours: the request may still run (with requests running
+            // concurrently, newer request directories appear while an older request runs)
+            if (now - lastActivity(dir) < 6L * 60 * 60 * 1000) {
                 continue;
             }
             deleteDirectory(dir);
             logger.info("Deleted old tester request log directory: " + dir.getName());
         }
+    }
+
+    /** When the request last wrote here: the directory or its tests/ subdirectory, whichever is newer. */
+    private static long lastActivity(File dir) {
+        long t = dir.lastModified();
+        File tests = new File(dir, "tests");
+        if (tests.isDirectory()) {
+            t = Math.max(t, tests.lastModified());
+        }
+        return t;
     }
 
     /**

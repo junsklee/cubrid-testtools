@@ -637,15 +637,24 @@ public class DockerImageBuilder {
             return;
         }
         
-        // Find oldest image
+        // Find the least recently used image. One used within image_evict_grace_minutes is kept,
+        // even past build_cache_size: requests running concurrently rotate through more images
+        // than one did, and a request whose image went between two of its cases re-downloaded its
+        // package (shell) or failed the case with no image and no package (SQL).
+        long graceMs = TimeUnit.MINUTES.toMillis(config.getImageEvictGraceMinutes());
+        long usedBefore = System.currentTimeMillis() - graceMs;
         String oldestImageKey = null;
         long oldestTime = Long.MAX_VALUE;
         
         for (Map.Entry<String, Long> entry : imageBuildTime.entrySet()) {
-            if (entry.getValue() < oldestTime) {
+            if (entry.getValue() < oldestTime && entry.getValue() < usedBefore) {
                 oldestTime = entry.getValue();
                 oldestImageKey = entry.getKey();
             }
+        }
+        if (oldestImageKey == null) {
+            logger.fine("All " + imageCache.size() + " cached images were used in the last "
+                + config.getImageEvictGraceMinutes() + " minutes; none evicted");
         }
         
         if (oldestImageKey != null) {

@@ -1,0 +1,408 @@
+package com.navercorp.cubridqa.builder.test;
+
+import com.navercorp.cubridqa.builder.concurrency.BuildGate;
+import com.navercorp.cubridqa.builder.scheduler.NodeDirectory;
+import com.navercorp.cubridqa.builder.scheduler.NodeSnapshot;
+import com.navercorp.cubridqa.builder.scheduler.SlotArbiter;
+import com.navercorp.cubridqa.builder.scheduler.TestInstance;
+import com.navercorp.cubridqa.builder.scheduler.TestProfile;
+import com.navercorp.cubridqa.builder.scheduler.TesterLimits;
+
+import java.lang.reflect.Method;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * The slot ledger shared by concurrent requests (SlotArbiter), the tester limits it applies
+ * (TesterLimits: capacity, compile on the same host, VM affinity) and the one-compile gate
+ * (BuildGate).
+ */
+public class SlotArbiterTest {
+
+    private static int passed;
+
+    public static void main(String[] args) throws Exception {
+        System.out.println("=== SlotArbiterTest ===\n");
+        limitHoldsAcrossRequests();
+        freedSlotGoesToTheRequestHoldingFewest();
+        passingRequestDoesNotBlockOthers();
+        turnMustEndOnce();
+        endedRequestLeavesNoSlot();
+        changeDuringTurnIsNotLost();
+        waitEndsWhenWorkRunsOut();
+        consumerVmsHaveNoAffinity();
+        compileThrottlesColocatedTester();
+        compileShareZeroStopsColocatedTester();
+        singleSlotTesterStaysWithItsRequest();
+        heavyBacklogKeepsHeavyLimit();
+        buildGateOneAtATime();
+        buildGateCancelWhileWaiting();
+        System.out.println("\n=== SlotArbiterTest: " + passed + " checks passed ===");
+    }
+
+    private static TesterLimits limits(BuildGate gate, String colocatedNode, double share) {
+        return new TesterLimits(gate, n -> n.equals(colocatedNode), share, false, 60_000L, 3_600_000L);
+    }
+
+    /** Two requests on one tester never hold more than its limit together. */
+    private static void limitHoldsAcrossRequests() throws Exception {
+        TesterLimits limits = limits(new BuildGate(), "none", 0.5);
+        limits.recordCaps("t1:8090", 2, 2);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        SlotArbiter.Lease a = arbiter.acquire("req_a", "t1:8090", false, null);
+        SlotArbiter.Lease b = arbiter.acquire("req_b", "t1:8090", false, null);
+        check(arbiter.inflight("t1:8090") == 2, "two slots taken by two requests");
+
+        AtomicReference<SlotArbiter.Lease> third = new AtomicReference<>();
+        Thread t = new Thread(() -> {
+            try {
+                third.set(arbiter.acquire("req_a", "t1:8090", false, null));
+            } catch (InterruptedException ignore) {
+            }
+        });
+        t.start();
+        Thread.sleep(300);
+        check(third.get() == null && arbiter.inflight("t1:8090") == 2, "a third waits: the tester's limit is for all requests");
+        b.release();
+        t.join(3000);
+        check(third.get() != null && arbiter.inflight("t1:8090") == 2, "it gets the slot the other request released");
+        b.release();
+        check(arbiter.inflight("t1:8090") == 2, "a release is counted once");
+        a.release();
+        third.get().release();
+        check(arbiter.inflight("t1:8090") == 0, "all released");
+    }
+
+    /** A slot that frees goes to the waiting request with the fewest slots, not the first in line. */
+    private static void freedSlotGoesToTheRequestHoldingFewest() throws Exception {
+        TesterLimits limits = limits(new BuildGate(), "none", 0.5);
+        limits.recordCaps("t1:8090", 3, 3);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        arbiter.register("req_big", 1.0);
+        arbiter.register("req_small", 1.0);
+        SlotArbiter.Lease b1 = arbiter.acquire("req_big", "t1:8090", false, null);
+        SlotArbiter.Lease b2 = arbiter.acquire("req_big", "t1:8090", false, null);
+        SlotArbiter.Lease b3 = arbiter.acquire("req_big", "t1:8090", false, null);
+
+        // The big request asks first, the small one after it
+        AtomicReference<String> firstGranted = new AtomicReference<>();
+        CountDownLatch bigWaiting = new CountDownLatch(1);
+        Thread big = new Thread(() -> {
+            try {
+                bigWaiting.countDown();
+                SlotArbiter.Lease l = arbiter.acquire("req_big", "t1:8090", false, null);
+                firstGranted.compareAndSet(null, "req_big");
+                l.release();
+            } catch (InterruptedException ignore) {
+            }
+        });
+        big.start();
+        bigWaiting.await();
+        Thread.sleep(200);
+        Thread small = new Thread(() -> {
+            try {
+                SlotArbiter.Lease l = arbiter.acquire("req_small", "t1:8090", false, null);
+                firstGranted.compareAndSet(null, "req_small");
+                Thread.sleep(100);
+                l.release();
+            } catch (InterruptedException ignore) {
+            }
+        });
+        small.start();
+        Thread.sleep(200);
+        b1.release();
+        small.join(3000);
+        big.join(3000);
+        check("req_small".equals(firstGranted.get()),
+            "the freed slot went to the request holding none (small), not the one that asked first: " + firstGranted.get());
+        b2.release();
+        b3.release();
+    }
+
+    /** A request that cannot place passes; the next request gets the turn, and the first waits for a change. */
+    private static void passingRequestDoesNotBlockOthers() throws Exception {
+        TesterLimits limits = limits(new BuildGate(), "none", 0.5);
+        limits.recordCaps("t1:8090", 4, 4);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        arbiter.register("req_x", 1.0);
+        arbiter.register("req_y", 1.0);
+        List<String> nodes = Collections.singletonList("t1:8090");
+        SlotArbiter.Turn x = arbiter.awaitTurn("req_x", nodes, null, 1000);
+        check(x != null, "x (older) gets the first turn");
+        x.pass();
+        SlotArbiter.Turn x2 = arbiter.awaitTurn("req_x", nodes, null, 300);
+        check(x2 == null, "x passed: no new turn for it until something changes");
+        SlotArbiter.Turn y = arbiter.awaitTurn("req_y", nodes, null, 1000);
+        check(y != null, "y gets a turn although x holds no more slots than y");
+        SlotArbiter.Lease ly = y.place("t1:8090", false);
+        ly.release();  // a change
+        SlotArbiter.Turn x3 = arbiter.awaitTurn("req_x", nodes, null, 1000);
+        check(x3 != null, "after a slot was released, x is asked again");
+        x3.pass();
+    }
+
+    private static void turnMustEndOnce() throws Exception {
+        TesterLimits limits = limits(new BuildGate(), "none", 0.5);
+        limits.recordCaps("t1:8090", 1, 1);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        SlotArbiter.Turn t = arbiter.awaitTurn("req", Collections.singletonList("t1:8090"), null, 1000);
+        SlotArbiter.Lease l = t.place("t1:8090", false);
+        boolean threw = false;
+        try {
+            t.place("t1:8090", false);
+        } catch (IllegalStateException e) {
+            threw = true;
+        }
+        check(threw, "a turn places at most once");
+        t.close();  // no-op after place
+        check(arbiter.inflight("t1:8090") == 1, "close after place changes nothing");
+        SlotArbiter.Turn none = arbiter.awaitTurn("other", Collections.singletonList("t1:8090"), null, 200);
+        check(none == null, "a full tester gives no turn");
+        l.release();
+    }
+
+    /** A request that ends with slots still taken (a test cancelled before it started) gives them back. */
+    private static void endedRequestLeavesNoSlot() throws Exception {
+        TesterLimits limits = limits(new BuildGate(), "none", 0.5);
+        limits.recordCaps("t1:8090", 4, 4);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        arbiter.register("req_c", 1.0);
+        SlotArbiter.Lease a = arbiter.acquire("req_c", "t1:8090", false, null);
+        SlotArbiter.Lease b = arbiter.acquire("req_c", "t1:8090", true, null);
+        a.release();
+        check(arbiter.releaseAll("req_c") == 1, "the one slot still held is released when the request ends");
+        check(arbiter.inflight("t1:8090") == 0 && arbiter.inflightHeavy("t1:8090") == 0, "nothing left on the tester");
+        b.release();
+        check(arbiter.inflight("t1:8090") == 0, "a late release of that lease does not count twice");
+        arbiter.unregister("req_c");
+        check(arbiter.held("req_c") == 0 && arbiter.toJSON().getJSONArray("requests").length() == 0, "the request is gone from the ledger");
+    }
+
+    /** A slot released while a request decides still wakes it after it passes. */
+    private static void changeDuringTurnIsNotLost() throws Exception {
+        TesterLimits limits = limits(new BuildGate(), "none", 0.5);
+        limits.recordCaps("t1:8090", 2, 2);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        List<String> nodes = Collections.singletonList("t1:8090");
+        SlotArbiter.Lease other = arbiter.acquire("req_o", "t1:8090", false, null);
+        SlotArbiter.Turn t = arbiter.awaitTurn("req_w", nodes, null, 1000);
+        check(t != null, "w has a turn (one slot free)");
+        other.release();  // a change while w decides
+        t.pass();
+        SlotArbiter.Turn again = arbiter.awaitTurn("req_w", nodes, null, 300);
+        check(again != null, "w is asked again at once: the release during its turn was not lost");
+        again.pass();
+    }
+
+    /** A legacy or batch slot thread stops waiting once the other threads took the last jobs. */
+    private static void waitEndsWhenWorkRunsOut() throws Exception {
+        TesterLimits limits = limits(new BuildGate(), "none", 0.5);
+        limits.recordCaps("busy:8090", 1, 1);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        SlotArbiter.Lease busy = arbiter.acquire("req_q", "busy:8090", false, null);
+        AtomicBoolean noWorkLeft = new AtomicBoolean();
+        AtomicReference<Object> got = new AtomicReference<>("unset");
+        Thread t = new Thread(() -> {
+            try {
+                got.set(arbiter.acquire("req_r", "busy:8090", false, noWorkLeft::get));
+            } catch (InterruptedException ignore) {
+            }
+        });
+        t.start();
+        Thread.sleep(300);
+        noWorkLeft.set(true);
+        t.join(3000);
+        check(!t.isAlive() && got.get() == null, "the wait ends without a slot when no job is left");
+        check(arbiter.inflight("busy:8090") == 1, "and takes nothing from the busy tester");
+        busy.release();
+    }
+
+    /** The QA consumer VMs are one queue of many VMs: no request is kept on them, even at one slot. */
+    private static void consumerVmsHaveNoAffinity() throws Exception {
+        TesterLimits limits = new TesterLimits(new BuildGate(), n -> false, 0.5, false, 60_000L, 3_600_000L);
+        limits.recordCaps("qa-consumers", 1, 1, false);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        attach(limits, new NodeDirectory(Collections.<String>emptyList(), 5, 120), arbiter);
+        arbiter.register("req_a", 1.0);
+        arbiter.register("req_b", 1.0);
+        SlotArbiter.Lease a = arbiter.acquire("req_a", "qa-consumers", false, null);
+        a.release();
+        check(arbiter.canPlace("qa-consumers", "req_b", null, false), "another request may use the consumer VMs at once");
+        check(!arbiter.anyHeldBack(Collections.singletonList("qa-consumers"), "req_b"), "nothing held back");
+    }
+
+    /** While a compile runs, the tester on the Builder's host takes fewer and no heavy tests. */
+    private static void compileThrottlesColocatedTester() throws Exception {
+        BuildGate gate = new BuildGate();
+        TesterLimits limits = limits(gate, "local:8090", 0.5);
+        limits.recordCaps("local:8090", 28, 28);
+        limits.recordCaps("remote:8090", 28, 28);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        AtomicInteger kicks = new AtomicInteger();
+        gate.addListener(kicks::incrementAndGet);
+        TestInstance heavy = test("shell/heavy.sh", TestProfile.HeavyClass.HEAVY);
+        TestInstance light = test("shell/light.sh", TestProfile.HeavyClass.NORMAL);
+
+        check(arbiter.limit("local:8090") == 28 && limits.admits("local:8090", "r", heavy, false),
+            "no compile: full limit, heavy tests welcome");
+        BuildGate.Permit p = gate.acquire("req compile", null, null);
+        check(gate.isBuilding() && kicks.get() == 1, "compile started (listeners told)");
+        check(arbiter.limit("local:8090") == 14, "co-located tester down to half its heavy limit: " + arbiter.limit("local:8090"));
+        check(arbiter.limit("remote:8090") == 28, "a tester on another host is not affected");
+        check(!arbiter.canPlace("local:8090", "r", heavy, false), "no heavy test on the co-located tester during the compile");
+        check(arbiter.canPlace("local:8090", "r", light, false), "a normal one is fine");
+        check(!arbiter.canPlace("local:8090", "r", null, true), "nor a batch shard (heavy)");
+        check(arbiter.canPlace("remote:8090", "r", heavy, false), "heavy tests still go to the remote tester");
+        p.close();
+        check(!gate.isBuilding() && kicks.get() == 2 && arbiter.limit("local:8090") == 28, "compile over: back to full");
+    }
+
+    private static void compileShareZeroStopsColocatedTester() throws Exception {
+        BuildGate gate = new BuildGate();
+        TesterLimits limits = limits(gate, "local:8090", 0.0);
+        limits.recordCaps("local:8090", 4, 4);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        SlotArbiter.Lease running = arbiter.acquire("r", "local:8090", false, null);
+        try (BuildGate.Permit p = gate.acquire("compile", null, null)) {
+            check(arbiter.limit("local:8090") == 0, "share 0: nothing new on the co-located tester");
+            SlotArbiter.Turn t = arbiter.awaitTurn("r2", Collections.singletonList("local:8090"), null, 300);
+            check(t == null, "no turn for it while the compile runs");
+            check(arbiter.inflight("local:8090") == 1, "the test already running is left alone");
+        }
+        SlotArbiter.Turn t = arbiter.awaitTurn("r2", Collections.singletonList("local:8090"), null, 1000);
+        check(t != null, "after the compile it takes tests again");
+        t.pass();
+        running.release();
+    }
+
+    /** A VM tester (one slot) stays with the request it serves while that request keeps it busy. */
+    private static void singleSlotTesterStaysWithItsRequest() throws Exception {
+        TesterLimits limits = new TesterLimits(new BuildGate(), n -> false, 0.5, false, 400L, 3_600_000L);
+        limits.recordCaps("vm:18090", 1, 1);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        attach(limits, new NodeDirectory(Collections.<String>emptyList(), 5, 120), arbiter);
+        arbiter.register("req_a", 1.0);
+        arbiter.register("req_b", 1.0);
+        SlotArbiter.Lease a = arbiter.acquire("req_a", "vm:18090", false, null);
+        a.release();
+        check(!arbiter.canPlace("vm:18090", "req_b", null, false), "right after A's case, the VM is kept for A");
+        check(arbiter.canPlace("vm:18090", "req_a", null, false), "A's next case may go there");
+        Thread.sleep(500);
+        check(arbiter.canPlace("vm:18090", "req_b", null, false), "idle past the affinity window: B may take it");
+        SlotArbiter.Lease a2 = arbiter.acquire("req_a", "vm:18090", false, null);
+        a2.release();
+        arbiter.unregister("req_a");
+        check(arbiter.canPlace("vm:18090", "req_b", null, false), "A ended: B may take it at once");
+        // A multi-slot tester has no affinity
+        limits.recordCaps("docker:8090", 4, 4);
+        SlotArbiter.Lease d = arbiter.acquire("req_b", "docker:8090", false, null);
+        d.release();
+        check(arbiter.canPlace("docker:8090", "req_c", null, false), "no affinity on a multi-slot tester");
+    }
+
+    /** A request with heavy tests still to place keeps the tester at its heavy limit. */
+    private static void heavyBacklogKeepsHeavyLimit() throws Exception {
+        TesterLimits limits = limits(new BuildGate(), "none", 0.5);
+        limits.recordCaps("t1:8090", 4, 6);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        NodeDirectory dir = new NodeDirectory(Collections.<String>emptyList(), 5, 120);
+        attach(limits, dir, arbiter);
+        dir.updateSnapshot("t1:8090", snapshot("t1:8090", 4, 4, 6, 1));  // a heavy runs
+        check(arbiter.limit("t1:8090") == 4, "heavy running: heavy limit");
+        dir.updateSnapshot("t1:8090", snapshot("t1:8090", 4, 6, 6, 0));  // heavies done, full at 4
+        check(arbiter.limit("t1:8090") == 6, "heavies seen and done, tester full: ramps to its peak");
+        arbiter.setHeavyBacklog("req_h", true);
+        SlotArbiter.Lease l = arbiter.acquire("req_h", "t1:8090", false, null);
+        check(arbiter.limit("t1:8090") == 4, "a request with heavy tests to place brings it back to the heavy limit");
+        arbiter.setHeavyBacklog("req_h", false);
+        check(arbiter.limit("t1:8090") == 6, "its heavies placed: peak again");
+        dir.updateSnapshot("t1:8090", snapshot("t1:8090", 4, 6, 3, 0));  // fewer running than the heavy limit
+        check(arbiter.limit("t1:8090") == 6, "once ramped it stays up while the tester is in use (as each request had it)");
+        l.release();
+        arbiter.unregister("req_h");
+        dir.updateSnapshot("t1:8090", snapshot("t1:8090", 4, 6, 4, 0));
+        check(arbiter.limit("t1:8090") == 4, "no request uses the tester any more: the next one starts from the heavy limit");
+    }
+
+    private static void buildGateOneAtATime() throws Exception {
+        BuildGate gate = new BuildGate();
+        AtomicInteger concurrent = new AtomicInteger();
+        AtomicInteger maxConcurrent = new AtomicInteger();
+        Thread[] threads = new Thread[4];
+        for (int i = 0; i < threads.length; i++) {
+            final int n = i;
+            threads[i] = new Thread(() -> {
+                try (BuildGate.Permit p = gate.acquire("req_" + n, null, null)) {
+                    int c = concurrent.incrementAndGet();
+                    maxConcurrent.accumulateAndGet(c, Math::max);
+                    Thread.sleep(100);
+                    concurrent.decrementAndGet();
+                } catch (InterruptedException ignore) {
+                }
+            });
+            threads[i].start();
+        }
+        for (Thread t : threads) {
+            t.join(5000);
+        }
+        check(maxConcurrent.get() == 1, "four requests' compiles ran one at a time");
+        check(!gate.isBuilding() && gate.getWaiting() == 0, "gate free afterwards");
+    }
+
+    private static void buildGateCancelWhileWaiting() throws Exception {
+        BuildGate gate = new BuildGate();
+        BuildGate.Permit held = gate.acquire("req_a", null, null);
+        AtomicBoolean cancelled = new AtomicBoolean();
+        AtomicReference<Object> got = new AtomicReference<>("unset");
+        Thread waiter = new Thread(() -> {
+            try {
+                got.set(gate.acquire("req_b", cancelled::get, null));
+            } catch (InterruptedException ignore) {
+            }
+        });
+        waiter.start();
+        Thread.sleep(300);
+        check(gate.getWaiting() == 1 && "req_a".equals(gate.getHolder()), "b waits while a compiles");
+        cancelled.set(true);
+        waiter.join(5000);
+        check(got.get() == null, "a request cancelled while waiting gets no build slot");
+        held.close();
+        check(!gate.isBuilding(), "free after a's compile");
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private static TestInstance test(String key, TestProfile.HeavyClass heavy) {
+        return TestInstance.builder().testKey(key).commit("c1").baseline("b").buildPackage("/p.tar.gz")
+            .submittedAt(Instant.now()).predictedDurationMs(10_000).predictedCpuPct(50).predictedMemMb(256)
+            .heavyClass(heavy).build();
+    }
+
+    private static NodeSnapshot snapshot(String node, int maxWhileHeavy, int activeLimit, int running, int heavyRunning) {
+        return NodeSnapshot.builder().nodeId(node).timestamp(Instant.now()).status("healthy")
+            .maxConcurrentTests(activeLimit).maxWhileHeavy(maxWhileHeavy).activeLimit(activeLimit)
+            .runningTests(running).heavyRunning(heavyRunning)
+            .cpuPct(1600).memMb(32_000).build();
+    }
+
+    private static void attach(TesterLimits limits, NodeDirectory dir, SlotArbiter arbiter) throws Exception {
+        Method m = TesterLimits.class.getDeclaredMethod("attach", NodeDirectory.class, SlotArbiter.class);
+        m.setAccessible(true);
+        m.invoke(limits, dir, arbiter);
+    }
+
+    private static void check(boolean ok, String what) {
+        if (!ok) {
+            throw new AssertionError("FAILED: " + what);
+        }
+        passed++;
+        System.out.println("  ✓ " + what);
+    }
+}

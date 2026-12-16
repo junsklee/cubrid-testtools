@@ -1066,7 +1066,9 @@ public class TestOrchestrator {
         String commit = request.optString("commit", "unknown");
         String commitShort = commit.length() > 7 ? commit.substring(0, 7) : commit;
         long timestamp = System.currentTimeMillis();
-        String random = Integer.toHexString((int)(Math.random() * 65536));
+        // Wide enough that two requests starting the same case of the same commit in the same
+        // millisecond do not share an id (the tracker would keep one's reservation forever)
+        String random = Long.toHexString(java.util.concurrent.ThreadLocalRandom.current().nextLong() & Long.MAX_VALUE);
 
         // Replace slashes in testKey to make it file-system friendly
         String sanitizedTestKey = testKey.replace("/", "_").replace("\\", "_");

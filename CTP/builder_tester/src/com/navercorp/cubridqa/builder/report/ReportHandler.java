@@ -23,7 +23,9 @@ import org.json.JSONArray;
  */
 public class ReportHandler implements HttpHandler {
     private static final Logger logger = Logger.getLogger(ReportHandler.class.getName());
-    private static final SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss");
+    // One per thread: SimpleDateFormat is not thread-safe, and requests now report concurrently
+    private static final ThreadLocal<SimpleDateFormat> dateFormat =
+        ThreadLocal.withInitial(() -> new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss"));
     
     private final String logBaseDir;
     private final String reportTemplate;
@@ -229,7 +231,7 @@ public class ReportHandler implements HttpHandler {
         
         // Replace placeholders in template
         template = template.replace("{{REQUEST_ID}}", requestId);
-        template = template.replace("{{TIMESTAMP}}", dateFormat.format(new Date()));
+        template = template.replace("{{TIMESTAMP}}", dateFormat.get().format(new Date()));
         // The JSON lands inside a <script> block: "</" must not close it.
         template = template.replace("{{RESULTS_JSON}}", data.toString().replace("</", "<\\/"));
         

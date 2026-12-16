@@ -7,6 +7,8 @@ import com.navercorp.cubridqa.builder.logging.RequestIds;
 import com.navercorp.cubridqa.builder.docker.DockerLabels;
 import com.navercorp.cubridqa.builder.consumer.ConsumerHandler;
 import com.navercorp.cubridqa.builder.consumer.ConsumerPool;
+import com.navercorp.cubridqa.builder.concurrency.BuildGate;
+import com.navercorp.cubridqa.builder.scheduler.ClusterScheduler;
 import java.io.*;
 import java.net.*;
 import java.util.*;
@@ -31,9 +33,21 @@ import com.navercorp.cubridqa.builder.tester.TestRequestValidator.ValidationResu
  */
 public class Builder {
     private static final Logger logger = Logger.getLogger(Builder.class.getName());
-    // The builder runs build requests sequentially: at most 1 BuilderTask at a time.
-    // (We still keep an explicit queue for additional requests.)
-    private static final int MAX_CONCURRENT_REQUESTS = 1;
+    // Requests run at once: max_concurrent_requests (default 1, one after the other as before).
+    // Their tests share the testers through the Builder-wide slot ledger (ClusterScheduler) and
+    // their compiles take turns (BuildGate); more requests wait in pendingRequests.
+    private final int maxConcurrentRequests;
+    private final int maxConcurrentBulkRequests;
+    // Running requests that count as bulk (isBulkRequest)
+    private final Set<String> bulkTasks = ConcurrentHashMap.newKeySet();
+    // Log rotation and stale-container cleanup, off the request path and one at a time (see
+    // scheduleHousekeeping)
+    private final ExecutorService housekeeping = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "builder-housekeeping");
+        t.setDaemon(true);
+        return t;
+    });
+    private final java.util.concurrent.atomic.AtomicBoolean housekeepingPending = new java.util.concurrent.atomic.AtomicBoolean();
     private static final String DEFAULT_CUBRID_BRANCH = "develop";
     // Supported shell testcase roots (request "tests" must start with one of these)
     private static final String[] ALLOWED_SHELL_TEST_ROOTS = new String[] { "shell/", "shell_heavy/", "shell_perf/" };
@@ -78,7 +92,9 @@ public class Builder {
             logger.warning("builder.conf sets " + ignoredRunKeys + ", which have no effect: run settings come from each "
                 + "request (runMode/minRuns/maxRuns/timeBudgetMs; defaults until-pass, 1, 1)");
         }
-        this.buildExecutor = Executors.newFixedThreadPool(MAX_CONCURRENT_REQUESTS);
+        this.maxConcurrentRequests = config.getMaxConcurrentRequests();
+        this.maxConcurrentBulkRequests = config.getMaxConcurrentBulkRequests();
+        this.buildExecutor = Executors.newFixedThreadPool(maxConcurrentRequests);
         this.activeTasks = new ConcurrentHashMap<>();
         this.pendingRequests = new LinkedBlockingQueue<>();
         this.dockerManager = new DockerBuildManager(config);
@@ -311,7 +327,8 @@ public class Builder {
         logger.info("Code: " + BuildStamp.describe());
         logger.info("CUBRID source: " + config.getCubridSrcDir());
         logger.info("Work directory: " + config.getWorkDir());
-        logger.info("Max concurrent build requests: " + MAX_CONCURRENT_REQUESTS);
+        logger.info("Max concurrent requests: " + maxConcurrentRequests + " (bulk: " + maxConcurrentBulkRequests
+            + ", from " + config.getBulkRequestMinCases() + " test executions); compiles: one at a time");
         logger.info("Docker enabled: " + config.useDocker());
         // Requests of the last run queued again by recoverRequestsOfLastRun
         processNextQueuedRequest();
@@ -319,6 +336,7 @@ public class Builder {
     
     public void stop() {
         server.stop(0);
+        housekeeping.shutdownNow();
         buildExecutor.shutdown();
         try {
             if (!buildExecutor.awaitTermination(60, TimeUnit.SECONDS)) {
@@ -342,19 +360,8 @@ public class Builder {
                 // Generate request ID for this build request
                 String requestId = RequestContext.generateRequestId();
                 
-                // Perform cleanup of old logs and tar files
-                Set<String> packagesInUse = new HashSet<>();
-                for (BuilderTask running : activeTasks.values()) {
-                    packagesInUse.addAll(running.getPackagesInUse());
-                }
-                logRotationManager.performCleanup(config.getWorkDir(), packagesInUse);
-                
-                // Clean up stale containers from previous runs before starting new task
-                try {
-                    cleanupStaleContainers();
-                } catch (Exception cleanupEx) {
-                    logger.warning("Container cleanup skipped due to error: " + cleanupEx.getMessage());
-                }
+                // Old logs, packages and containers are cleaned up in the background
+                scheduleHousekeeping();
                 
                 // Read request body
                 String requestBody = readRequestBody(exchange);
@@ -492,7 +499,7 @@ public class Builder {
                     // Queue the request if at capacity, or if others are already waiting: requests
                     // start in arrival order (a slot freed by a finishing task belongs to the
                     // head of the queue, which processNextQueuedRequest starts).
-                    if (activeTasks.size() >= MAX_CONCURRENT_REQUESTS || !pendingRequests.isEmpty()) {
+                    if (!canStartLocked(taskId, request) || anyQueuedCanStartLocked()) {
                         QueuedBuildRequest queuedRequest = new QueuedBuildRequest(taskId, request);
                         pendingRequests.offer(queuedRequest);
                         markRequestState(taskId, QUEUED_MARKER);
@@ -500,8 +507,9 @@ public class Builder {
                         // Calculate queue position (1-based)
                         int queuePosition = pendingRequests.size();
 
-                        logger.info(String.format("[%s] Build request queued at position %d (capacity: %d/%d)",
-                            requestId, queuePosition, activeTasks.size(), MAX_CONCURRENT_REQUESTS));
+                        logger.info(String.format("[%s] Build request queued at position %d (running: %d/%d, bulk %d/%d)",
+                            requestId, queuePosition, activeTasks.size(), maxConcurrentRequests,
+                            bulkTasks.size(), maxConcurrentBulkRequests));
 
                         JSONObject response = new JSONObject()
                             .put("status", "queued")
@@ -551,6 +559,9 @@ public class Builder {
     private void submitTaskLocked(String taskId, JSONObject request) {
         BuilderTask task = new BuilderTask(taskId, request, config, dockerManager);
         activeTasks.put(taskId, task);
+        if (isBulkRequest(request)) {
+            bulkTasks.add(taskId);
+        }
         markRequestState(taskId, RUNNING_MARKER);
 
         CompletableFuture.runAsync(() -> {
@@ -558,7 +569,10 @@ public class Builder {
                 task.run();
             } finally {
                 markRequestState(taskId, null);
-                activeTasks.remove(taskId);
+                synchronized (taskDispatchLock) {
+                    activeTasks.remove(taskId);
+                    bulkTasks.remove(taskId);
+                }
                 if (task.isCancelRequested() && task.shouldDeleteLogsOnCancel()) {
                     logRotationManager.deleteRequestLogDir(taskId);
                 }
@@ -632,6 +646,12 @@ public class Builder {
                     }
                     response.put("queuedRequests", pendingRequests.size());
                     response.put("queuedTaskIds", queuedTaskIds);
+                    response.put("maxConcurrentRequests", maxConcurrentRequests);
+                    response.put("buildGate", BuildGate.get().toJSON());
+                    ClusterScheduler cluster = ClusterScheduler.peek();
+                    if (cluster != null) {
+                        response.put("testerSlots", cluster.toJSON());
+                    }
                 }
                 
                 sendJsonResponse(exchange, 200, response);
@@ -674,7 +694,11 @@ public class Builder {
                     .put("timestamp", System.currentTimeMillis())
                     .put("activeTasks", activeTasks.size())
                     .put("queuedRequests", pendingRequests.size())
-                    .put("maxConcurrentBuilds", MAX_CONCURRENT_REQUESTS)
+                    // Compiles run one at a time; requests up to maxConcurrentRequests at once
+                    .put("maxConcurrentBuilds", 1)
+                    .put("maxConcurrentRequests", maxConcurrentRequests)
+                    .put("maxConcurrentBulkRequests", maxConcurrentBulkRequests)
+                    .put("buildGate", BuildGate.get().toJSON())
                     .put("workDir", config.getWorkDir())
                     .put("dockerEnabled", config.useDocker())
                     // The dashboard lists official builds from the store the Builder takes them from
@@ -946,9 +970,14 @@ public class Builder {
                 File workDir = new File(workDirPath);
                 workDir.mkdirs();
 
-                try {
-                    // Execute build
-                    String packagePath = dockerManager.buildCubrid(commit, workDir, buildType, baselineCommit, commitBuildMode);
+                try (BuildGate.Permit buildSlot = BuildGate.get().acquire("build-single " + commit.substring(0, 7), null, logger)) {
+                    // Execute build (one compile at a time, with the requests' compiles; without
+                    // Docker it works in cubrid_src_dir, which requests fetch into: its lock too)
+                    final String c = commit, bt = buildType, base = baselineCommit, mode = commitBuildMode;
+                    String packagePath = config.useDocker() && dockerManager.isReady()
+                        ? dockerManager.buildCubrid(c, workDir, bt, base, mode)
+                        : com.navercorp.cubridqa.builder.concurrency.RepoLocks.with(new File(config.getCubridSrcDir()),
+                            () -> dockerManager.buildCubrid(c, workDir, bt, base, mode));
 
                     if (packagePath != null && !packagePath.isEmpty()) {
                         // Build succeeded
@@ -1616,17 +1645,79 @@ public class Builder {
             logger.info("Docker not available; skipping container cleanup");
             return;
         }
+        // Requests run concurrently: containers of a request this Builder still holds, and
+        // containers that exited moments ago (a test whose results are being collected, an image
+        // being provisioned between docker run and docker commit), are left alone.
+        Set<String> held = heldRequestIds();
         // 1) Failed-test containers kept alive for debugging (keep_failed_containers)
-        removeContainers("kept debug containers", "--filter", "label=" + DockerLabels.KEEP + "=true");
+        removeStaleContainers("kept debug containers", held, "--filter", "label=" + DockerLabels.KEEP + "=true");
         // 2) Exited tester containers and exited containers of our known images
-        removeContainers("exited tester containers", "--filter", "status=exited", "--filter", "name=tester_");
+        removeStaleContainers("exited tester containers", held, "--filter", "status=exited", "--filter", "name=tester_");
         String buildImage = config.getDockerBuildImage();
         if (buildImage != null && !buildImage.trim().isEmpty()) {
-            removeContainers("exited build containers", "--filter", "status=exited", "--filter", "ancestor=" + buildImage);
+            removeStaleContainers("exited build containers", held, "--filter", "status=exited", "--filter", "ancestor=" + buildImage);
         }
         String testImage = config.getDockerTestImage();
         if (testImage != null && !testImage.trim().isEmpty()) {
-            removeContainers("exited test containers", "--filter", "status=exited", "--filter", "ancestor=" + testImage);
+            removeStaleContainers("exited test containers", held, "--filter", "status=exited", "--filter", "ancestor=" + testImage);
+        }
+    }
+
+    // An exited container younger than this may still be in use (results copied out, image commit)
+    private static final long STALE_CONTAINER_MIN_AGE_MS = 10L * 60 * 1000;
+
+    /** Removes the containers filters select, except those of held requests and those that just exited. */
+    private void removeStaleContainers(String what, Set<String> heldRequests, String... filters)
+            throws IOException, InterruptedException {
+        List<String> listCmd = new ArrayList<>(Arrays.asList("docker", "ps", "-a", "--format",
+            "{{.ID}}\t{{.Label \"" + DockerLabels.REQUEST + "\"}}\t{{.State}}"));
+        listCmd.addAll(Arrays.asList(filters));
+        List<String> candidates = new ArrayList<>();
+        List<String> exited = new ArrayList<>();
+        for (String line : readCommandOutput(listCmd.toArray(new String[0]))) {
+            String[] f = line.split("\t", -1);
+            if (f.length < 3 || f[0].trim().isEmpty()) {
+                continue;
+            }
+            String request = f[1].trim();
+            if (!request.isEmpty() && heldRequests.contains(request)) {
+                continue;
+            }
+            if ("exited".equalsIgnoreCase(f[2].trim()) || "dead".equalsIgnoreCase(f[2].trim())) {
+                exited.add(f[0].trim());
+            } else {
+                candidates.add(f[0].trim());
+            }
+        }
+        if (!exited.isEmpty()) {
+            List<String> inspect = new ArrayList<>(Arrays.asList("docker", "inspect", "--format", "{{.Id}} {{.State.FinishedAt}}"));
+            inspect.addAll(exited);
+            long now = System.currentTimeMillis();
+            for (String line : readCommandOutput(inspect.toArray(new String[0]))) {
+                String[] f = line.trim().split(" ");
+                if (f.length < 2) {
+                    continue;
+                }
+                try {
+                    if (now - java.time.Instant.parse(f[1]).toEpochMilli() < STALE_CONTAINER_MIN_AGE_MS) {
+                        continue;
+                    }
+                } catch (RuntimeException unparsable) {
+                    continue;
+                }
+                for (String id : exited) {
+                    if (f[0].startsWith(id)) {
+                        candidates.add(id);
+                        break;
+                    }
+                }
+            }
+        }
+        if (!candidates.isEmpty()) {
+            logger.info("Removing " + what + ": " + String.join(",", candidates));
+            List<String> cmd = new ArrayList<>(Arrays.asList("docker", "rm", "-f"));
+            cmd.addAll(candidates);
+            new ProcessBuilder(cmd).inheritIO().start().waitFor();
         }
     }
 
@@ -1872,6 +1963,100 @@ public class Builder {
     }
     
     /**
+     * Rotates old logs and build directories and removes stale containers, in the background and
+     * one round at a time (a round asked for while one is pending is not added). This ran inside
+     * POST /build: on a busy disk it took longer than clients wait (10 s), so a request the
+     * Builder accepted looked failed to its client, which could send it again. The running and
+     * queued requests' logs, packages and containers are kept.
+     */
+    private void scheduleHousekeeping() {
+        if (!housekeepingPending.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            housekeeping.submit(() -> {
+                housekeepingPending.set(false);
+                try {
+                    Set<String> packagesInUse = new HashSet<>();
+                    for (BuilderTask running : activeTasks.values()) {
+                        packagesInUse.addAll(running.getPackagesInUse());
+                    }
+                    logRotationManager.performCleanup(config.getWorkDir(), packagesInUse, heldRequestIds());
+                } catch (RuntimeException e) {
+                    logger.warning("Log rotation failed: " + e.getMessage());
+                }
+                try {
+                    cleanupStaleContainers();
+                } catch (Exception cleanupEx) {
+                    logger.warning("Container cleanup skipped due to error: " + cleanupEx.getMessage());
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException stopping) {
+            housekeepingPending.set(false);
+        }
+    }
+
+    /**
+     * Whether a request may start now: fewer than max_concurrent_requests run, and for a bulk
+     * request fewer than max_concurrent_bulk_requests bulk ones. Called holding taskDispatchLock.
+     */
+    private boolean canStartLocked(String taskId, JSONObject request) {
+        if (activeTasks.size() >= maxConcurrentRequests) {
+            return false;
+        }
+        return !isBulkRequest(request) || bulkTasks.size() < maxConcurrentBulkRequests;
+    }
+
+    /** Whether a queued request could start now (then it goes first; arrival order is kept). */
+    private boolean anyQueuedCanStartLocked() {
+        for (QueuedBuildRequest queued : pendingRequests) {
+            if (canStartLocked(queued.getRequestId(), queued.getRequest())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A bulk request: the full SQL suite, or at least bulk_request_min_cases test executions
+     * (cases x builds). Bulk requests take hours and fill every tester; at most
+     * max_concurrent_bulk_requests run at once, while small requests keep starting beside them.
+     */
+    boolean isBulkRequest(JSONObject request) {
+        if (request == null) {
+            return false;
+        }
+        if (request.optBoolean(SqlFullSuite.REQUEST_FIELD, false)) {
+            return true;
+        }
+        if (request.optBoolean("buildOnly", false)) {
+            return false;
+        }
+        JSONArray tests = request.optJSONArray("tests");
+        int cases = tests != null ? tests.length() : 0;
+        int builds = 1;
+        if (request.has(OfficialBuilds.REQUEST_FIELD)) {
+            try {
+                builds = Math.max(1, OfficialBuilds.parse(request.get(OfficialBuilds.REQUEST_FIELD)).size());
+            } catch (RuntimeException ignore) {
+                builds = 1;
+            }
+        } else if (request.optJSONArray("commits") != null) {
+            builds = Math.max(1, request.optJSONArray("commits").length());
+        }
+        return (long) cases * builds >= config.getBulkRequestMinCases();
+    }
+
+    /** Requests this Builder holds (running or queued): log rotation keeps their directories. */
+    private Set<String> heldRequestIds() {
+        Set<String> held = new HashSet<>(activeTasks.keySet());
+        for (QueuedBuildRequest queued : pendingRequests) {
+            held.add(queued.getRequestId());
+        }
+        return held;
+    }
+
+    /**
      * Process the next queued build request if capacity is available.
      * Called automatically when a build task completes.
      */
@@ -1880,11 +2065,16 @@ public class Builder {
         while (true) {
             QueuedBuildRequest queuedRequest;
             synchronized (taskDispatchLock) {
-                if (activeTasks.size() >= MAX_CONCURRENT_REQUESTS || pendingRequests.isEmpty()) {
-                    return;
+                // The first queued request that may start now: a bulk request waiting for the bulk
+                // slot does not hold up the small requests behind it
+                queuedRequest = null;
+                for (QueuedBuildRequest candidate : pendingRequests) {
+                    if (canStartLocked(candidate.getRequestId(), candidate.getRequest())) {
+                        queuedRequest = candidate;
+                        break;
+                    }
                 }
-                queuedRequest = pendingRequests.poll();
-                if (queuedRequest == null) {
+                if (queuedRequest == null || !pendingRequests.remove(queuedRequest)) {
                     return;
                 }
 

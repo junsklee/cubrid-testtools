@@ -187,9 +187,30 @@ public class TcRepoSync {
             if (com.navercorp.cubridqa.builder.tester.CancelledRequests.isCancelled(requestId)) {
                 throw new IOException("Request " + requestId + " was cancelled");
             }
-            synchronized (baseRepoLock) {
-                return prepareRequestWorkspaceLocked(log, safeRequestId, branch, commit);
+            Path repoRoot = getRequestWorkspaceRoot(safeRequestId).resolve("repo");
+            // Every case after the first: the request's own clone is already at its commit. Checked
+            // without the base repo's lock, so a request that is cloning (minutes, with submodules)
+            // or fetching does not hold up the cases of the other requests running.
+            if (!commit.isEmpty() && syncedRequests.containsKey(safeRequestId)
+                    && isReusableRequestWorkspace(repoRoot, commit, localBranchName(branch))) {
+                syncedRequests.put(safeRequestId, System.currentTimeMillis());
+                return repoRoot;
             }
+            String target;
+            synchronized (baseRepoLock) {
+                target = prepareBaseForRequestLocked(log, safeRequestId, branch, commit);
+                if (isReusableRequestWorkspace(repoRoot, target, localBranchName(branch))) {
+                    syncedRequests.put(safeRequestId, System.currentTimeMillis());
+                    log.fine("Reusing " + label() + " workspace for request " + safeRequestId + ": " + repoRoot);
+                    return repoRoot;
+                }
+                unregisterLegacyWorktreeLocked(log, safeRequestId);
+            }
+            // The clone only reads the base repo (it borrows its objects): no base lock
+            deleteRequestWorkspaceDir(log, safeRequestId);
+            createRequestWorkspace(log, safeRequestId, branch, target);
+            syncedRequests.put(safeRequestId, System.currentTimeMillis());
+            return repoRoot;
         }
     }
 
@@ -275,35 +296,25 @@ public class TcRepoSync {
         }
     }
 
-    private Path prepareRequestWorkspaceLocked(Logger log, String safeRequestId, String branch, String commit)
+    /**
+     * The base repo's part of preparing a request's workspace (holding baseRepoLock): the commit to
+     * check out (the branch head when none was given), present in the base repo, and the base repo
+     * fast-forwarded once per request.
+     */
+    private String prepareBaseForRequestLocked(Logger log, String safeRequestId, String branch, String commit)
             throws IOException, InterruptedException {
-        {
-            cleanupOldRequests();
-            Files.createDirectories(getRequestsRoot());
-            boolean shouldRefreshBaseRepo = !syncedRequests.containsKey(safeRequestId);
+        cleanupOldRequests();
+        Files.createDirectories(getRequestsRoot());
+        boolean shouldRefreshBaseRepo = !syncedRequests.containsKey(safeRequestId);
 
-            if (commit.isEmpty()) {
-                commit = resolveBranchHead(log, branch);
-            } else {
-                ensureBaseRepoHasCommit(log, branch, commit);
-                if (shouldRefreshBaseRepo) {
-                    maybeFastForwardBaseRepoBranch(log, branch, commit);
-                }
-            }
-
-            Path requestRoot = getRequestWorkspaceRoot(safeRequestId);
-            Path repoRoot = requestRoot.resolve("repo");
-            if (isReusableRequestWorkspace(repoRoot, commit, localBranchName(branch))) {
-                syncedRequests.put(safeRequestId, System.currentTimeMillis());
-                log.fine("Reusing " + label() + " workspace for request " + safeRequestId + ": " + repoRoot);
-                return repoRoot;
-            }
-
-            cleanupRequestWorkspaceInternal(log, safeRequestId);
-            createRequestWorkspace(log, safeRequestId, branch, commit);
-            syncedRequests.put(safeRequestId, System.currentTimeMillis());
-            return getRequestWorkspaceRoot(safeRequestId).resolve("repo");
+        if (commit.isEmpty()) {
+            return resolveBranchHead(log, branch);
         }
+        ensureBaseRepoHasCommit(log, branch, commit);
+        if (shouldRefreshBaseRepo) {
+            maybeFastForwardBaseRepoBranch(log, branch, commit);
+        }
+        return commit;
     }
 
     public void cleanupRequestWorkspace(Logger log, String requestId) {
@@ -313,9 +324,7 @@ public class TcRepoSync {
         String safeRequestId = sanitizeRequestId(requestId);
         Object lock = requestWorkspaceLocks.computeIfAbsent(safeRequestId, k -> new Object());
         synchronized (lock) {
-            synchronized (baseRepoLock) {
-                cleanupRequestWorkspaceInternal(log, safeRequestId);
-            }
+            cleanupRequestWorkspaceInternal(log, safeRequestId);
         }
         // The lock object stays mapped: removing it let a test still waiting on it and a new caller
         // (with a fresh lock) prepare the same workspace at the same time.
@@ -522,22 +531,42 @@ public class TcRepoSync {
         log.info("Prepared " + label() + " workspace for request " + safeRequestId + " at " + repoRoot);
     }
 
+    /**
+     * Removes a request's workspace. Only a workspace made before clones (a worktree of the base
+     * repo, .git is a file) touches the base repo, and only that part holds its lock: deleting a
+     * finished request's clone does not hold up the other requests' cases.
+     */
     private void cleanupRequestWorkspaceInternal(Logger log, String safeRequestId) {
-        Path requestRoot = getRequestWorkspaceRoot(safeRequestId);
-        Path repoRoot = requestRoot.resolve("repo");
-        Path baseRepoRoot = getBaseRepoRoot();
-
-        try {
-            if (Files.exists(repoRoot)) {
-                ProcessBuilder basePb = new ProcessBuilder();
-                basePb.directory(baseRepoRoot.toFile());
-                ProcessIO.runAndExitCode(basePb, new String[]{"git", "worktree", "remove", "--force", repoRoot.toString()});
-                ProcessIO.runAndExitCode(basePb, new String[]{"git", "worktree", "prune"});
+        if (isLegacyWorktree(safeRequestId)) {
+            synchronized (baseRepoLock) {
+                unregisterLegacyWorktreeLocked(log, safeRequestId);
             }
+        }
+        deleteRequestWorkspaceDir(log, safeRequestId);
+    }
+
+    private boolean isLegacyWorktree(String safeRequestId) {
+        return Files.isRegularFile(getRequestWorkspaceRoot(safeRequestId).resolve("repo").resolve(".git"));
+    }
+
+    /** Unregisters a worktree-type workspace from the base repo (holding baseRepoLock). */
+    private void unregisterLegacyWorktreeLocked(Logger log, String safeRequestId) {
+        Path repoRoot = getRequestWorkspaceRoot(safeRequestId).resolve("repo");
+        if (!isLegacyWorktree(safeRequestId)) {
+            return;
+        }
+        try {
+            ProcessBuilder basePb = new ProcessBuilder();
+            basePb.directory(getBaseRepoRoot().toFile());
+            ProcessIO.runAndExitCode(basePb, new String[]{"git", "worktree", "remove", "--force", repoRoot.toString()});
+            ProcessIO.runAndExitCode(basePb, new String[]{"git", "worktree", "prune"});
         } catch (Exception e) {
             log.warning("Failed to unregister " + label() + " worktree for request " + safeRequestId + ": " + e.getMessage());
         }
+    }
 
+    private void deleteRequestWorkspaceDir(Logger log, String safeRequestId) {
+        Path requestRoot = getRequestWorkspaceRoot(safeRequestId);
         try {
             if (Files.exists(requestRoot)) {
                 SafeIo.deleteDirectory(requestRoot.toFile());

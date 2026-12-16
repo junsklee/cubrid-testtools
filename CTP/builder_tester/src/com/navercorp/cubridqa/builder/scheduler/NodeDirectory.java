@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.BiPredicate;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
@@ -29,7 +30,12 @@ public class NodeDirectory {
     private static final long DEFAULT_POLL_INTERVAL_SECONDS = 5;
     private static final long DEFAULT_STALE_THRESHOLD_SECONDS = 30;
 
-    private final List<String> testerNodes;  // List of "host:port" strings
+    // "host:port" of the testers polled. One directory serves every request of the Builder: nodes
+    // join while a request uses them (useNodes) and stop being polled when none does.
+    private final List<String> testerNodes;
+    private final Map<String, Integer> nodeRefs = new HashMap<>();
+    private final List<Runnable> pollListeners = new CopyOnWriteArrayList<>();
+    private volatile boolean started;
     private final long pollIntervalSeconds;
     private final long staleThresholdSeconds;
     private final BuilderConfig config;  // Optional config for margins/weights (null for tests)
@@ -64,7 +70,7 @@ public class NodeDirectory {
     }
 
     public NodeDirectory(List<String> testerNodes, long pollIntervalSeconds, long staleThresholdSeconds, BuilderConfig config) {
-        this.testerNodes = new ArrayList<>(testerNodes);
+        this.testerNodes = new CopyOnWriteArrayList<>(testerNodes);
         this.pollIntervalSeconds = pollIntervalSeconds;
         this.staleThresholdSeconds = staleThresholdSeconds;
         this.config = config;
@@ -79,7 +85,11 @@ public class NodeDirectory {
     /**
      * Starts the background polling thread.
      */
-    public void start() {
+    public synchronized void start() {
+        if (started) {
+            return;
+        }
+        started = true;
         pollScheduler.scheduleAtFixedRate(
                 this::pollAllNodes,
                 0,  // initial delay
@@ -99,6 +109,53 @@ public class NodeDirectory {
     /**
      * Stops the background polling thread.
      */
+    /**
+     * Starts polling nodes for a request (they stay polled until every request that asked for them
+     * called {@link #releaseNodes}).
+     */
+    public synchronized void useNodes(Collection<String> nodes) {
+        for (String node : nodes) {
+            int refs = nodeRefs.getOrDefault(node, 0);
+            nodeRefs.put(node, refs + 1);
+            if (!testerNodes.contains(node)) {
+                testerNodes.add(node);
+            }
+        }
+    }
+
+    /** A request no longer uses nodes; a node no request uses is no longer polled. */
+    public synchronized void releaseNodes(Collection<String> nodes) {
+        for (String node : nodes) {
+            int refs = nodeRefs.getOrDefault(node, 0) - 1;
+            if (refs > 0) {
+                nodeRefs.put(node, refs);
+            } else {
+                nodeRefs.remove(node);
+                testerNodes.remove(node);
+            }
+        }
+    }
+
+    /** Nodes polled now. */
+    public List<String> getPolledNodes() {
+        return new ArrayList<>(testerNodes);
+    }
+
+    /** Runs after every poll round (the slot arbiter re-checks who can place). */
+    public void addPollListener(Runnable listener) {
+        pollListeners.add(listener);
+    }
+
+    /**
+     * This directory as one request sees it: only its nodes, and only nodes that may take a test
+     * now by admits (a free slot in the Builder's ledger, the compile and affinity rules), which then
+     * decides free slots instead of the snapshots. Snapshots, polling and the dispatch accounting of
+     * resources stay shared, so a dispatch of one request counts against the node for all of them.
+     */
+    public NodeDirectory view(Collection<String> nodes, BiPredicate<String, TestInstance> admits) {
+        return new View(this, nodes, admits);
+    }
+
     public void stop() {
         pollScheduler.shutdown();
         try {
@@ -181,10 +238,22 @@ public class NodeDirectory {
      * Returns nodes eligible to run a test (has concurrency AND resource headroom).
      */
     public List<NodeSnapshot> getEligibleNodes(TestInstance test) {
+        return getEligibleNodes(test, true);
+    }
+
+    /**
+     * @param checkConcurrency whether to take free slots from the snapshot (its free slots minus the
+     *        dispatches since). A request's {@link #view} leaves that to the Builder's slot ledger,
+     *        which counts every test in flight exactly: the snapshot's count already holds the tests
+     *        a tester admitted in the 10 s grace, so counting them as pending too left free slots
+     *        unused for up to a poll interval plus 10 s after each burst of dispatches.
+     */
+    List<NodeSnapshot> getEligibleNodes(TestInstance test, boolean checkConcurrency) {
         List<NodeSnapshot> eligible = new ArrayList<>();
         for (NodeSnapshot s : getHealthyNodes()) {
             double[] pending = pendingDispatches(s.getNodeId());
-            if (s.getAvailableConcurrency() - pending[0] > 0 && hasResourceHeadroom(s, test, pending[1], pending[2])) {
+            if ((!checkConcurrency || s.getAvailableConcurrency() - pending[0] > 0)
+                    && hasResourceHeadroom(s, test, pending[1], pending[2])) {
                 eligible.add(s);
             }
         }
@@ -310,6 +379,13 @@ public class NodeDirectory {
 
         // Remove stale entries
         nodeMap.values().removeIf(this::isStale);
+        for (Runnable listener : pollListeners) {
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                logger.warning("Poll listener failed: " + e.getMessage());
+            }
+        }
     }
 
     /**
@@ -368,5 +444,93 @@ public class NodeDirectory {
             return age.getSeconds() > staleThresholdSeconds;
         }
         return System.currentTimeMillis() - received > staleThresholdSeconds * 1000L;
+    }
+
+    /** A request's view of a shared directory (see {@link #view}). */
+    private static final class View extends NodeDirectory {
+        private final NodeDirectory parent;
+        private final Set<String> nodes;
+        private final BiPredicate<String, TestInstance> admits;
+
+        View(NodeDirectory parent, Collection<String> nodes, BiPredicate<String, TestInstance> admits) {
+            super(Collections.<String>emptyList(), 1, 1, parent.config);
+            this.parent = parent;
+            this.nodes = new LinkedHashSet<>(nodes);
+            this.admits = admits;
+        }
+
+        @Override
+        public void start() {
+            // polling belongs to the shared directory
+        }
+
+        @Override
+        public void stop() {
+            // polling belongs to the shared directory
+        }
+
+        @Override
+        public void pollNow() {
+            parent.pollNow();
+        }
+
+        @Override
+        public void updateSnapshot(String nodeId, NodeSnapshot snapshot) {
+            parent.updateSnapshot(nodeId, snapshot);
+        }
+
+        @Override
+        public void recordDispatch(String nodeId, TestInstance test) {
+            parent.recordDispatch(nodeId, test);
+        }
+
+        @Override
+        public NodeSnapshot getSnapshot(String nodeId) {
+            return nodes.contains(nodeId) ? parent.getSnapshot(nodeId) : null;
+        }
+
+        @Override
+        public List<NodeSnapshot> getHealthyNodes() {
+            List<NodeSnapshot> mine = new ArrayList<>();
+            for (NodeSnapshot s : parent.getHealthyNodes()) {
+                if (nodes.contains(s.getNodeId())) {
+                    mine.add(s);
+                }
+            }
+            return mine;
+        }
+
+        @Override
+        public List<NodeSnapshot> getEligibleNodes(TestInstance test) {
+            // Free slots come from admits (the slot ledger); resources from the shared snapshots
+            List<NodeSnapshot> mine = new ArrayList<>();
+            for (NodeSnapshot s : parent.getEligibleNodes(test, admits == null)) {
+                if (nodes.contains(s.getNodeId()) && (admits == null || admits.test(s.getNodeId(), test))) {
+                    mine.add(s);
+                }
+            }
+            return mine;
+        }
+
+        @Override
+        boolean hasResourceHeadroom(NodeSnapshot node, TestInstance test) {
+            return parent.hasResourceHeadroom(node, test);
+        }
+
+        @Override
+        public int getNodeCount() {
+            int n = 0;
+            for (String node : nodes) {
+                if (parent.getSnapshot(node) != null) {
+                    n++;
+                }
+            }
+            return n;
+        }
+
+        @Override
+        public List<String> getPolledNodes() {
+            return new ArrayList<>(nodes);
+        }
     }
 }
