@@ -46,6 +46,8 @@ public final class TesterLimits implements SlotArbiter.Limits {
         final String owner;
         final long sinceMs;
         volatile long lastActiveMs;
+        // Since when the owner steps aside (its time is up and another request waits), or 0
+        volatile long yieldSinceMs;
 
         Affinity(String owner, long now) {
             this.owner = owner;
@@ -171,7 +173,40 @@ public final class TesterLimits implements SlotArbiter.Limits {
             return true;
         }
         Affinity aff = affinity.get(node);
-        return aff != null && !aff.owner.equals(requestId) && isSingleSlot(node) && isKept(aff);
+        if (aff == null || !isSingleSlot(node)) {
+            return false;
+        }
+        if (aff.owner.equals(requestId)) {
+            SlotArbiter a = arbiter;
+            return aff.yieldSinceMs > 0 && a != null && a.othersWaitFor(node, requestId);
+        }
+        return isKept(aff);
+    }
+
+    /**
+     * Whether the owner of a single-slot tester must leave it to another request now: its time is
+     * up (vm_tester_affinity_max_minutes, or it left the tester idle) and another request waits for
+     * it. It steps aside until another request places there, at most
+     * vm_tester_affinity_idle_seconds (a request that waits but never places, e.g. its tests do not
+     * fit, must not keep the tester idle); then it starts a new period. Without this, the owner,
+     * asking again the moment its case ended, took the tester straight back every time.
+     */
+    private boolean mustYield(String node, Affinity aff) {
+        SlotArbiter a = arbiter;
+        if (isKept(aff) || a == null || !a.othersWaitFor(node, aff.owner)) {
+            aff.yieldSinceMs = 0L;
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        if (aff.yieldSinceMs == 0L) {
+            aff.yieldSinceMs = now;
+            return true;
+        }
+        if (now - aff.yieldSinceMs < Math.max(1L, affinityIdleMs)) {
+            return true;
+        }
+        affinity.put(node, new Affinity(aff.owner, now));
+        return false;
     }
 
     private boolean isKept(Affinity aff) {
@@ -188,7 +223,13 @@ public final class TesterLimits implements SlotArbiter.Limits {
             return false;
         }
         Affinity aff = affinity.get(node);
-        return aff == null || aff.owner.equals(requestId) || !isSingleSlot(node) || !isKept(aff);
+        if (aff == null || !isSingleSlot(node)) {
+            return true;
+        }
+        if (!aff.owner.equals(requestId)) {
+            return !isKept(aff);
+        }
+        return !mustYield(node, aff);
     }
 
     @Override

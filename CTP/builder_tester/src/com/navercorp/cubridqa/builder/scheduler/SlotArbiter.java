@@ -87,6 +87,8 @@ public final class SlotArbiter {
         boolean heavyBacklog;     // has heavy tests not placed yet
         boolean unregistered;
         int held;
+        long lastPlacedSeq;      // when it last placed (0: never): ties go to the one that waited longest
+        long lastWaitMs;         // when it last waited for a turn
         final Set<String> nodes = new LinkedHashSet<>();
         final Set<Lease> leases = new LinkedHashSet<>();
 
@@ -260,6 +262,7 @@ public final class SlotArbiter {
                 }
                 r.held++;
                 r.nodes.add(node);
+                r.lastPlacedSeq = ++seq;
                 limits.placed(node, r.id);
                 Lease lease = new Lease(r, node, heavy);
                 r.leases.add(lease);
@@ -379,6 +382,7 @@ public final class SlotArbiter {
         long deadline = System.currentTimeMillis() + Math.max(0L, maxWaitMs);
         try {
             while (true) {
+                w.req.lastWaitMs = System.currentTimeMillis();
                 if (stop != null && stop.getAsBoolean()) {
                     return null;
                 }
@@ -505,7 +509,12 @@ public final class SlotArbiter {
         return inflight.getOrDefault(node, 0) < limits.limit(node);
     }
 
-    /** The waiter whose turn it is: fewest slots for its weight first, then the older request. */
+    /**
+     * The waiter whose turn it is: fewest slots for its weight first; among equals the request
+     * that placed least recently (so equals take turns: on a single-slot tester both hold 0 whenever
+     * it frees, and ties going to the older request gave it the tester every time), then the older
+     * request, then the earlier waiter.
+     */
     private Waiter chooseLocked() {
         Waiter best = null;
         double bestShare = Double.MAX_VALUE;
@@ -515,13 +524,45 @@ public final class SlotArbiter {
                 continue;
             }
             double share = r.held / r.weight;
-            if (best == null || share < bestShare
-                    || (share == bestShare && (r.seq < best.req.seq || (r.seq == best.req.seq && w.seq < best.seq)))) {
+            if (best == null || share < bestShare || (share == bestShare && before(w, best))) {
                 best = w;
                 bestShare = share;
             }
         }
         return best;
+    }
+
+    private static boolean before(Waiter w, Waiter other) {
+        if (w.req.lastPlacedSeq != other.req.lastPlacedSeq) {
+            return w.req.lastPlacedSeq < other.req.lastPlacedSeq;
+        }
+        if (w.req.seq != other.req.seq) {
+            return w.req.seq < other.req.seq;
+        }
+        return w.seq < other.seq;
+    }
+
+    /** How recently a request must have waited to count as waiting between two of its waits. */
+    private static final long WAITING_RECENTLY_MS = 2_000L;
+
+    /**
+     * Whether a request other than requestId waits for node now, or waited for it in the last two
+     * seconds (a dispatch loop asks again within a second of each wait).
+     */
+    public synchronized boolean othersWaitFor(String node, String requestId) {
+        String self = key(requestId);
+        for (Waiter w : waiters) {
+            if (!w.req.id.equals(self) && w.nodes.contains(node)) {
+                return true;
+            }
+        }
+        long now = System.currentTimeMillis();
+        for (Req r : requests.values()) {
+            if (!r.id.equals(self) && !r.unregistered && r.nodes.contains(node) && now - r.lastWaitMs < WAITING_RECENTLY_MS) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean hasUsableNodeLocked(Waiter w) {

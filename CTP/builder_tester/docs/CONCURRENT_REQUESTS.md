@@ -45,7 +45,8 @@ mostly does is run tests, and the testers can run tests from several requests at
    limit. The extra calls then waited in the tester's queue holding its HTTP threads, and a busy
    tester stopped answering `/health` and `/cancel-request`.
 5. **Fair share.** Placing a test is a turn. A free turn goes to the waiting request that holds the
-   fewest slots (max-min fair share); ties go to the older request. A one-case request arriving
+   fewest slots (max-min fair share); ties go to the request that placed least recently, so
+   equals take turns (then the older request). A one-case request arriving
    during a full suite gets the next slot that frees instead of waiting for the suite to end, and
    two big requests split the testers evenly. A request that cannot place anything now is skipped
    until something changes: a slot frees, a tester reports, or a compile starts or ends.
@@ -62,7 +63,11 @@ mostly does is run tests, and the testers can run tests from several requests at
 8. **VM testers.** A single-slot tester (VM mode, one case at a time) stays with the request it
    serves while that request keeps it busy, because switching requests reinstalls CUBRID, CTP and
    the databases on the VM. Another request gets it after `vm_tester_affinity_idle_seconds` idle,
-   or after `vm_tester_affinity_max_minutes` with the same request.
+   or after `vm_tester_affinity_max_minutes` with the same request: then, while another request
+   waits for the VM, its owner steps aside until that request has placed a case there. The owner
+   asks again the moment its case ends and used to take the VM straight back every time. If the
+   waiting request never places there (its tests do not fit the VM), the owner gets the VM back
+   after `vm_tester_affinity_idle_seconds`.
 9. **Consumer VMs.** The QA consumer VMs (`executionMode: consumer`) are one entry in the ledger
    with limit `consumer_max_parallel`, so two consumer requests share the VMs instead of each
    taking that many. They have no affinity (rule 8), even at one slot.
@@ -115,7 +120,8 @@ Already safe, per the audits:
 `builder.conf`:
 
 ```properties
-max_concurrent_requests=4          # 1 (the code default) = one at a time, as before
+max_concurrent_requests=1          # shipped and code default: one at a time, as before
+# max_concurrent_requests=4        # after rollout step 1 ran well
 max_concurrent_bulk_requests=1
 bulk_request_min_cases=1000
 build_colocated_tester_share=0.5   # 0 = nothing new on a co-located tester during a compile
@@ -178,8 +184,11 @@ Not changed here:
 
 ## Tests
 
-- `SlotArbiterTest` (52 checks):
+- `SlotArbiterTest` (58 checks):
   - limits across requests and fair turns;
+  - equals taking turns on a single-slot tester, and a VM changing hands after its max time;
+  - the shipped `builder.conf` at `max_concurrent_requests=1` (needs
+    `-Dbuilder.tester.home=<CTP/builder_tester>` when not run from inside the project);
   - passing, and a change during a turn not being lost;
   - compile throttle and share 0;
   - VM affinity, consumer VMs without affinity, heavy backlog and the ramp rule;
@@ -215,8 +224,8 @@ No timing on production yet: see the rollout below.
 
 ## Rollout
 
-1. Deploy the code with `max_concurrent_requests=1`. Behaviour is then as before, apart from the
-   shared fixes. Free slots come from the ledger (see Code), and housekeeping runs off the request
+1. Deploy the code with `max_concurrent_requests=1`, as `conf/builder.conf` ships it. Behaviour
+   is then as before, apart from the shared fixes. Free slots come from the ledger (see Code), and housekeeping runs off the request
    path.
 2. Set `max_concurrent_requests=2`, then up to 4, and watch `/status` `testerSlots` and the
    tester's `/health`.

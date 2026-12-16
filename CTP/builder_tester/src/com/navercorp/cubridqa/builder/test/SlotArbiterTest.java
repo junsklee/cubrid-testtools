@@ -38,6 +38,9 @@ public class SlotArbiterTest {
         changeDuringTurnIsNotLost();
         waitEndsWhenWorkRunsOut();
         consumerVmsHaveNoAffinity();
+        singleSlotTieAlternates();
+        vmHandsOverAfterMaxTime();
+        shippedConfRunsOneAtATime();
         compileThrottlesColocatedTester();
         compileShareZeroStopsColocatedTester();
         singleSlotTesterStaysWithItsRequest();
@@ -236,6 +239,135 @@ public class SlotArbiterTest {
         a.release();
         check(arbiter.canPlace("qa-consumers", "req_b", null, false), "another request may use the consumer VMs at once");
         check(!arbiter.anyHeldBack(Collections.singletonList("qa-consumers"), "req_b"), "nothing held back");
+    }
+
+    /**
+     * Two requests that both wait whenever a single-slot node frees (no affinity, as the consumer
+     * VMs): the slot alternates. Ties used to go to the older request, which then got it every time.
+     */
+    private static void singleSlotTieAlternates() throws Exception {
+        TesterLimits limits = new TesterLimits(new BuildGate(), n -> false, 0.5, false, 60_000L, 3_600_000L);
+        limits.recordCaps("qa-consumers", 1, 1, false);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        attach(limits, new NodeDirectory(Collections.<String>emptyList(), 5, 120), arbiter);
+        String order = rounds(arbiter, "qa-consumers", 8, 100L, "req_a", "req_b");
+        check(order.length() == 8, "8 placements made: " + order);
+        boolean alternates = true;
+        for (int i = 1; i < order.length(); i++) {
+            alternates &= order.charAt(i) != order.charAt(i - 1);
+        }
+        check(alternates, "both requests waiting at every release: the slot alternates (" + order + ")");
+    }
+
+    /**
+     * A VM (one slot, affinity) kept for request A goes to B, which keeps waiting, once A had it for
+     * vm_tester_affinity_max_minutes (here 400 ms), and A does not take it straight back.
+     */
+    private static void vmHandsOverAfterMaxTime() throws Exception {
+        TesterLimits limits = new TesterLimits(new BuildGate(), n -> false, 0.5, false, 60_000L, 400L);
+        limits.recordCaps("vm:18090", 1, 1);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        attach(limits, new NodeDirectory(Collections.<String>emptyList(), 5, 120), arbiter);
+        String order = rounds(arbiter, "vm:18090", 14, 100L, "req_a", "req_b");
+        int firstB = order.indexOf('b');
+        int bCount = order.replace("a", "").length();
+        check(order.startsWith("aa"), "A keeps the VM it serves at first (" + order + ")");
+        check(firstB > 0 && firstB <= 8, "B gets the VM once A had it for the max time (" + order + ")");
+        check(bCount >= 2, "and keeps it for its own turn, not one case (" + order + ")");
+    }
+
+    /**
+     * Places on node round after round: each request's thread waits for the slot, the test thread
+     * releases the slot only once both wait again, so ties decide who goes next.
+     * Returns the order of placements, one letter per request (its last character).
+     */
+    private static String rounds(SlotArbiter arbiter, String node, int rounds, long gapMs, String... reqs)
+            throws Exception {
+        java.util.concurrent.BlockingQueue<Object[]> placed = new java.util.concurrent.LinkedBlockingQueue<>();
+        AtomicBoolean stop = new AtomicBoolean();
+        List<Thread> threads = new java.util.ArrayList<>();
+        for (String req : reqs) {
+            arbiter.register(req, 1.0);
+        }
+        for (String req : reqs) {
+            Thread t = new Thread(() -> {
+                try {
+                    while (!stop.get()) {
+                        SlotArbiter.Lease l = arbiter.acquire(req, node, false, stop::get);
+                        if (l == null) {
+                            break;
+                        }
+                        placed.put(new Object[]{req, l});
+                    }
+                } catch (InterruptedException ignore) {
+                }
+            });
+            threads.add(t);
+            t.start();
+            Thread.sleep(gapMs);  // the first request asks first
+        }
+        StringBuilder order = new StringBuilder();
+        try {
+            for (int i = 0; i < rounds; i++) {
+                Object[] got = placed.poll(5, TimeUnit.SECONDS);
+                if (got == null) {
+                    break;
+                }
+                String req = (String) got[0];
+                order.append(req.charAt(req.length() - 1));
+                Thread.sleep(gapMs);  // both wait again before the slot frees
+                ((SlotArbiter.Lease) got[1]).release();
+            }
+        } finally {
+            stop.set(true);
+            for (Thread t : threads) {
+                t.join(3000);
+            }
+            Object[] left;
+            while ((left = placed.poll()) != null) {
+                ((SlotArbiter.Lease) left[1]).release();
+            }
+            for (String req : reqs) {
+                arbiter.unregister(req);
+            }
+        }
+        return order.toString();
+    }
+
+    /**
+     * The tracked conf/builder.conf (production runs from it) runs requests one at a time until
+     * someone raises max_concurrent_requests (docs/CONCURRENT_REQUESTS.md, rollout step 1).
+     * Found through -Dbuilder.tester.home or upwards from the working directory.
+     */
+    private static void shippedConfRunsOneAtATime() throws Exception {
+        java.io.File conf = null;
+        String home = System.getProperty("builder.tester.home");
+        if (home != null) {
+            conf = new java.io.File(home, "conf/builder.conf");
+        } else {
+            for (java.io.File d = new java.io.File(System.getProperty("user.dir")).getAbsoluteFile(); d != null; d = d.getParentFile()) {
+                java.io.File c = new java.io.File(d, "CTP/builder_tester/conf/builder.conf");
+                java.io.File c2 = new java.io.File(d, "conf/builder.conf");
+                if (c.isFile()) {
+                    conf = c;
+                    break;
+                }
+                if (c2.isFile() && new java.io.File(d, "src/com/navercorp/cubridqa/builder").isDirectory()) {
+                    conf = c2;
+                    break;
+                }
+            }
+        }
+        if (conf == null || !conf.isFile()) {
+            System.out.println("  - SKIPPED shipped conf check: conf/builder.conf not found (run with -Dbuilder.tester.home=<CTP/builder_tester>)");
+            return;
+        }
+        java.util.Properties p = new java.util.Properties();
+        try (java.io.InputStream in = new java.io.FileInputStream(conf)) {
+            p.load(in);
+        }
+        check("1".equals(p.getProperty("max_concurrent_requests", "1").trim()),
+            "shipped builder.conf runs one request at a time (max_concurrent_requests=" + p.getProperty("max_concurrent_requests") + ")");
     }
 
     /** While a compile runs, the tester on the Builder's host takes fewer and no heavy tests. */
