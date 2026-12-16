@@ -31,6 +31,11 @@ Both services read Properties files with environment expansion (supports `~/` an
   `http://192.168.1.91:8080/REPO_ROOT/store_01/`); testers download packages from it. The dashboard lists
   the store the Builder reports in `/health` (the report server's `OFFICIAL_BUILD_STORE_URL` is only its
   fallback while the Builder does not answer).
+- `ci_builds` (`auto`, `only` or `off`, default `auto`): Whether requests that do not say (`ciBuilds`) use
+  CUBRID GHA CI packages instead of building commits (see the usage guide).
+- `ci_build_store_url` (URL, default `http://192.168.1.48:30080/builds/`): The CI build store; only the
+  Builder reaches it. `ci_build_namespaces` (default `develop,pr`): the namespaces tried, in order.
+  `ci_build_max_mb` (int, default 2048): the largest package downloaded.
 ### Test execution configuration
 - `run_mode` (string): How tests are executed (default `until-pass`)
   - `until-pass`: May stop early on first success after `min_runs`

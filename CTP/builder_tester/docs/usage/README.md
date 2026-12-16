@@ -82,6 +82,39 @@ curl -X POST http://localhost:8089/build \
 - `buildOnly`, `commitBuildMode` and `reuseArtifacts` do not apply. Pick the testcases branch of the
   build's release line (`release/11.4`; `develop` for the current line): the dashboard fills it in.
 
+### CI packages instead of builds (`ciBuilds`)
+
+Before building a commit, the Builder looks for the package CUBRID's GHA CI built of it
+(`ci_build_store_url`, default `http://192.168.1.48:30080/builds/`): `develop/<sha>/<mode>/` holds
+develop pushes (the squash-merge commits, kept about 30 days), `pr/<sha>/<mode>/` the heads of PRs
+CI ran on, forks included (about 9 days). It uses the package when one passes its checks and builds
+the commit otherwise, so a request needs nothing new. The optional request field `ciBuilds` says:
+- `auto` (default, `ci_builds` in builder.conf): a CI package when there is one, otherwise build.
+- `only`: CI packages only; a commit without one fails as a failed build does (its reason in the
+  build log and the callback). Refused with `commitBuildMode` `baseline_cherrypick`, `buildOnly` and
+  `officialBuilds`.
+- `off`: always build.
+
+What to know:
+- A release package is a RelWithDebInfo build, as the Builder's. **A debug package is CI's optdebug
+  build** (`-O2`, asserts and every `!NDEBUG` path on; `cubrid_rel` says "optdebug build"), not the
+  Builder's `-O0` debug build. Use `"ciBuilds": "off"` to test the Builder's own debug build.
+- It applies to commits in `checkout` mode and to PR heads (`prNumber`), which are builds of the
+  commit's own tree; `baseline_cherrypick` builds and build-only uploads always build. A fork's PR
+  head that the Builder cannot check out can still run from `pr/` (give its full 40-character sha).
+- The Builder downloads the package (about 410 MB, 5-15 s), checks it (about 4 s) and serves it to
+  testers as it serves its own builds, so testers need no access to the store and no change. The
+  check: `build.meta` and `CUBRID/.gha-ci-build.meta` inside the archive name the commit and mode,
+  every path and link stays under `CUBRID/`, `bin/cubrid_rel` is there, and the gzip stream is whole.
+  Nothing from the package runs on the Builder.
+- Packages are kept as `build_<sha7>_ci_*` in `work_dir` and reused by later requests; rotation
+  (`max_tar_files`) removes them with the Builder's own builds. A Builder build is never served as
+  a CI package, or the other way round.
+- The callback adds `buildSources`, commit -> where its package came from:
+  `{"source": "ci", "namespace": "develop", "binary": "release", "runId": "...", "builtAt": "...",
+  "cached": false, ...}` or `{"source": "built", "ciUnavailable": "develop: no package; pr: no package"}`.
+  The commit's build log (`/api/log/<id>/builds/build_<sha7>.log`) names the CI run it came from.
+
 Check status and health:
 ```bash
 curl http://localhost:8089/status

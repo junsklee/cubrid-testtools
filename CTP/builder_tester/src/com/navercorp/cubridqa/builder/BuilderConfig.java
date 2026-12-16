@@ -90,6 +90,10 @@ public class BuilderConfig {
     private static final String SQL_TC_SYNC_INTERVAL_SECONDS = "sql_tc_sync_interval_seconds";
     private static final String CTP_SQL_REPO = "ctp_sql_repo";
     private static final String OFFICIAL_BUILD_STORE_URL = "official_build_store_url";
+    private static final String CI_BUILDS = "ci_builds";
+    private static final String CI_BUILD_STORE_URL = "ci_build_store_url";
+    private static final String CI_BUILD_NAMESPACES = "ci_build_namespaces";
+    private static final String CI_BUILD_MAX_MB = "ci_build_max_mb";
     private static final String CTP_SQL_REF = "ctp_sql_ref";
     private static final String CTP_SQL_PIN = "ctp_sql_pin";
     private static final String CTP_SQL_PAYLOAD_KEEP = "ctp_sql_payload_keep";
@@ -774,6 +778,49 @@ public class BuilderConfig {
             raw = OfficialBuilds.DEFAULT_STORE_URL;
         }
         return raw.endsWith("/") ? raw : raw + "/";
+    }
+
+    /** Whether requests use CI packages when they do not say (ciBuilds): auto, only or off. */
+    public String getCiBuildsDefault() {
+        try {
+            return CiBuilds.parseMode(properties.getProperty(CI_BUILDS), CiBuilds.AUTO);
+        } catch (IllegalArgumentException e) {
+            System.err.println("Invalid " + CI_BUILDS + " '" + properties.getProperty(CI_BUILDS) + "', defaulting to auto");
+            return CiBuilds.AUTO;
+        }
+    }
+
+    public String getCiBuildStoreUrl() {
+        String raw = properties.getProperty(CI_BUILD_STORE_URL, CiBuilds.DEFAULT_STORE_URL).trim();
+        if (raw.isEmpty()) {
+            raw = CiBuilds.DEFAULT_STORE_URL;
+        }
+        return raw.endsWith("/") ? raw : raw + "/";
+    }
+
+    /** The store namespaces tried in order; invalid names are dropped. */
+    public List<String> getCiBuildNamespaces() {
+        String raw = properties.getProperty(CI_BUILD_NAMESPACES, "").trim();
+        if (raw.isEmpty()) {
+            return CiBuilds.DEFAULT_NAMESPACES;
+        }
+        List<String> namespaces = new ArrayList<>();
+        for (String ns : raw.split(",")) {
+            ns = ns.trim();
+            if (CiBuilds.isValidNamespace(ns)) {
+                if (!namespaces.contains(ns)) {
+                    namespaces.add(ns);
+                }
+            } else if (!ns.isEmpty()) {
+                System.err.println("Ignoring invalid " + CI_BUILD_NAMESPACES + " entry '" + ns + "'");
+            }
+        }
+        return namespaces;
+    }
+
+    /** Largest CI package downloaded, in bytes. */
+    public long getCiBuildMaxBytes() {
+        return (long) intProperty(CI_BUILD_MAX_MB, (int) (CiBuilds.DEFAULT_MAX_BYTES >> 20), 64, 16384) << 20;
     }
 
     public String getCtpSqlRef() {

@@ -679,6 +679,10 @@ public class Builder {
                     .put("dockerEnabled", config.useDocker())
                     // The dashboard lists official builds from the store the Builder takes them from
                     .put("officialBuildStoreUrl", config.getOfficialBuildStoreUrl())
+                    .put("ciBuilds", new JSONObject()
+                        .put("default", config.getCiBuildsDefault())
+                        .put("storeUrl", config.getCiBuildStoreUrl())
+                        .put("namespaces", new JSONArray(config.getCiBuildNamespaces())))
                     .put("commitBuildMode", config.getCommitBuildMode())
                     .put("vmTesterNodes", new JSONArray(config.getVmTesterNodes()));
                 ConsumerPool consumerPool = ConsumerPool.get();
@@ -1033,6 +1037,7 @@ public class Builder {
             (request.get("prNumber") instanceof Number && ((Number) request.get("prNumber")).intValue() > 0) ||
             (request.get("prNumber") instanceof String && ((String) request.get("prNumber")).trim().matches("\\d+"))
         );
+        validateCiBuilds(request, buildOnly, hasPrNumber);
         if (request.has(OfficialBuilds.REQUEST_FIELD)) {
             validateOfficialBuilds(request, buildOnly, hasCommits, hasPrNumber);
         } else if (!hasCommits && !hasPrNumber) {
@@ -1218,6 +1223,34 @@ public class Builder {
 
         // Network checks last, once everything else holds
         checkOfficialBuildsAvailable(request);
+    }
+
+    /**
+     * ciBuilds: auto, only or off. "only" is refused where CI packages cannot stand in for the
+     * builds: official builds, build-only uploads, and commits built on a baseline.
+     */
+    private void validateCiBuilds(JSONObject request, boolean buildOnly, boolean hasPrNumber) {
+        if (!request.has(CiBuilds.REQUEST_FIELD)) {
+            return;
+        }
+        String mode = CiBuilds.parseMode(request.get(CiBuilds.REQUEST_FIELD), CiBuilds.AUTO);
+        request.put(CiBuilds.REQUEST_FIELD, mode);
+        if (!CiBuilds.ONLY.equals(mode)) {
+            return;
+        }
+        if (request.has(OfficialBuilds.REQUEST_FIELD)) {
+            throw new IllegalArgumentException(CiBuilds.REQUEST_FIELD + "=only does not apply to official builds");
+        }
+        if (buildOnly) {
+            throw new IllegalArgumentException(CiBuilds.REQUEST_FIELD + "=only does not apply to build-only requests");
+        }
+        String commitBuildMode = request.has("commitBuildMode")
+            ? String.valueOf(request.get("commitBuildMode")).trim().toLowerCase(java.util.Locale.ROOT)
+            : request.optBoolean("use_baseline_cherrypick", false) ? "baseline_cherrypick" : config.getCommitBuildMode();
+        if (!hasPrNumber && "baseline_cherrypick".equals(commitBuildMode)) {
+            throw new IllegalArgumentException(CiBuilds.REQUEST_FIELD
+                + "=only needs commitBuildMode checkout: CI packages are builds of each commit's own tree");
+        }
     }
 
     /** officialBuilds: versions of the build store, tested as published instead of built. */

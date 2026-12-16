@@ -52,6 +52,10 @@ public class BuilderTask {
     private List<String> officialVersions;
     /** commit -> official build version, for results and reports (empty unless officialBuilds). */
     private final JSONObject buildVersions = new JSONObject();
+    /** ciBuilds as it applies to this request: auto, only or off (CiBuilds). */
+    private String ciBuildsMode = CiBuilds.OFF;
+    /** commit -> where its package came from: a CI package or a Builder build (callback buildSources). */
+    private final JSONObject buildSources = new JSONObject();
     /** The full SQL suite's shards by label, while it runs in CTP batches (runFullSuiteInBatches). */
     private final Map<String, SqlFullSuite.Shard> batchShards = new ConcurrentHashMap<>();
     /** What the batch phase did, for the callback: shards, cases re-run one by one. */
@@ -106,6 +110,10 @@ public class BuilderTask {
 
     // Thread-safe build cache shared across all tasks
     private static final ConcurrentHashMap<String, String> buildCache = new ConcurrentHashMap<>();
+    // One CI package download per commit and mode at a time, across requests
+    private static final ConcurrentHashMap<String, Object> CI_PACKAGE_LOCKS = new ConcurrentHashMap<>();
+    /** Disk a CI package download must leave free in work_dir. */
+    private static final long CI_PACKAGE_DISK_RESERVE = 4L * 1024 * 1024 * 1024;
 
     // Shell case file names that repeat across directories in this request (see buildShellTestName)
     private volatile Set<String> duplicateShellBasenames = Collections.emptySet();
@@ -346,6 +354,8 @@ public class BuilderTask {
                 this.commitOrder = orderInfo.commitOrder;
                 this.commitTimestamps = orderInfo.commitTimestamps;
             }
+
+            this.ciBuildsMode = resolveCiBuildsMode(buildOnly, prNumber != null);
 
             this.currentPhase = "building";
             Map<String, String> builtPackages;
@@ -831,6 +841,21 @@ public class BuilderTask {
         String normalizedCommit = pr.headSha;
         String normalizedShort = normalizedCommit.substring(0, Math.min(7, normalizedCommit.length()));
 
+        // A package CI built of the PR head (its pr namespace), when there is one, instead of building it
+        CiOutcome ci = useCiPackage(normalizedCommit, normalizedCommit, buildType);
+        if (ci.pkg != null) {
+            builtPackages.put(normalizedCommit, ci.pkg);
+            progress.put(normalizedCommit, 100);
+            buildsCompleted.incrementAndGet();
+            return builtPackages;
+        }
+        if (CiBuilds.ONLY.equals(ciBuildsMode)) {
+            builtPackages.put(normalizedCommit, "");
+            progress.put(normalizedCommit, -1);
+            return builtPackages;
+        }
+        JSONObject source = recordBuilt(normalizedCommit, ci.reason);
+
         // Check in-memory cache (include baseline in key to avoid incorrect reuse)
         String baselineShort = pr.baselineSha.substring(0, Math.min(7, pr.baselineSha.length()));
         String cacheKey = normalizedCommit + "_" + buildType + "_" + baselineShort;
@@ -839,6 +864,7 @@ public class BuilderTask {
             // Validate baseline matches before reusing
             if (validateCachedBaseline(cachedPackage, normalizedCommit, pr.baselineSha)) {
                 taskLogger.info("Using cached build for PR head " + normalizedCommit + " (baseline: " + baselineShort + ")");
+                source.put("cached", true);
                 builtPackages.put(normalizedCommit, cachedPackage);
                 progress.put(normalizedCommit, 100);
                 buildsCompleted.incrementAndGet();
@@ -855,6 +881,7 @@ public class BuilderTask {
         String diskPackage = findExistingBuildPackageOnDisk(normalizedShort, buildType, pr.baselineSha, normalizedCommit);
         if (diskPackage != null) {
             taskLogger.info("Using cached build from disk for PR head " + normalizedCommit);
+            source.put("cached", true);
             builtPackages.put(normalizedCommit, diskPackage);
             buildCache.put(cacheKey, diskPackage);
             progress.put(normalizedCommit, 100);
@@ -1048,6 +1075,21 @@ public class BuilderTask {
                 progress.put(commit, 0); // Starting
                 String normalizedShort = normalizedCommit.substring(0, Math.min(7, normalizedCommit.length()));
 
+                // A package CI built of this commit, when there is one, instead of building it
+                CiOutcome ci = useCiPackage(commit, normalizedCommit, buildType);
+                if (ci.pkg != null) {
+                    builtPackages.put(commit, ci.pkg);
+                    progress.put(commit, 100);
+                    buildsCompleted.incrementAndGet();
+                    continue;
+                }
+                if (CiBuilds.ONLY.equals(ciBuildsMode)) {
+                    builtPackages.put(commit, "");
+                    progress.put(commit, -1);
+                    continue;
+                }
+                JSONObject source = recordBuilt(commit, ci.reason);
+
                 // Check build cache first
                 String baselineShort = baselineToken.substring(0, Math.min(7, baselineToken.length()));
                 String cacheKey = normalizedCommit + "_" + buildType + "_" + baselineShort;
@@ -1057,6 +1099,7 @@ public class BuilderTask {
                     // Validate baseline matches before reusing
                     if (validateCachedBaseline(cachedPackage, normalizedCommit, baselineToken)) {
                         taskLogger.info("Using cached build for commit " + normalizedCommit + " (baseline: " + baselineShort + ")");
+                        source.put("cached", true);
                         builtPackages.put(commit, cachedPackage);
                         progress.put(commit, 100);
                         buildsCompleted.incrementAndGet();
@@ -1077,6 +1120,7 @@ public class BuilderTask {
                 String diskPackage = findExistingBuildPackageOnDisk(normalizedShort, buildType, baselineToken, normalizedCommit);
                 if (diskPackage != null) {
                     taskLogger.info("Using cached build from disk for commit " + normalizedCommit);
+                    source.put("cached", true);
                     builtPackages.put(commit, diskPackage);
                     buildCache.put(cacheKey, diskPackage);
                     progress.put(commit, 100);
@@ -1642,6 +1686,11 @@ public class BuilderTask {
                         String line; while ((line = br.readLine()) != null) sb.append(line);
                     }
                     JSONObject j = new JSONObject(sb.toString());
+
+                    // A CI package is not a Builder build: only useCiPackage reuses it
+                    if (CI_SOURCE.equals(j.optString("source"))) {
+                        continue;
+                    }
                     
                     // Validate commit matches
                     String metaCommit = j.optString("commitShort", j.optString("commit", ""));
@@ -3017,6 +3066,9 @@ public class BuilderTask {
             if (this.ctpProvenance != null) {
                 response.put("ctpProvenance", this.ctpProvenance);
             }
+            if (buildSources.length() > 0) {
+                response.put("buildSources", buildSources);
+            }
             if (officialVersions != null) {
                 // Reports read 'commits' from request.json, which an official-build request has none of
                 response.put("buildSource", "official");
@@ -3340,6 +3392,214 @@ public class BuilderTask {
             logContent.append("Package size: ").append(new File(packagePath).length()).append(" bytes\n");
         }
         writeBuildLog(commit, logContent.toString());
+    }
+
+    private static final String CI_SOURCE = "ci";
+
+    /** A CI package for a commit (pkg), or why none is used (reason). */
+    private static final class CiOutcome {
+        final String pkg;
+        final String reason;
+
+        CiOutcome(String pkg, String reason) {
+            this.pkg = pkg;
+            this.reason = reason;
+        }
+    }
+
+    /**
+     * ciBuilds as it applies to this request. CI packages are builds of a commit's own tree, so
+     * they stand in for checkout-mode commits and PR heads; a baseline cherry-pick builds another
+     * tree, a build-only request uploads Builder packages, and official builds are not built.
+     */
+    private String resolveCiBuildsMode(boolean buildOnly, boolean pullRequest) {
+        String mode = CiBuilds.parseMode(request.opt(CiBuilds.REQUEST_FIELD), config.getCiBuildsDefault());
+        if (CiBuilds.OFF.equals(mode) || officialVersions != null) {
+            return CiBuilds.OFF;
+        }
+        String notApplicable = null;
+        if (buildOnly) {
+            notApplicable = "build-only requests upload Builder packages";
+        } else if (!pullRequest && !COMMIT_BUILD_MODE_CHECKOUT.equals(commitBuildMode)) {
+            notApplicable = "commitBuildMode " + commitBuildMode + " builds each commit on a baseline, not its own tree";
+        }
+        if (notApplicable != null) {
+            if (CiBuilds.ONLY.equals(mode)) {
+                throw new IllegalArgumentException(CiBuilds.REQUEST_FIELD + "=only does not apply: " + notApplicable);
+            }
+            taskLogger.info("CI packages not used: " + notApplicable);
+            return CiBuilds.OFF;
+        }
+        taskLogger.info(String.format("CI packages: %s (%s, namespaces %s)", mode, config.getCiBuildStoreUrl(),
+            String.join(",", config.getCiBuildNamespaces())));
+        return mode;
+    }
+
+    /** Records that commit is (or was) built by the Builder; ciReason says why no CI package was used. */
+    private JSONObject recordBuilt(String commit, String ciReason) {
+        JSONObject source = new JSONObject().put("source", "built");
+        if (ciReason != null) {
+            source.put("ciUnavailable", ciReason);
+        }
+        buildSources.put(commit, source);
+        return source;
+    }
+
+    /**
+     * The package of a CI build of fullCommit for buildType, reused from work_dir or downloaded and
+     * checked now; otherwise why there is none, logged. Records the source of the commit either way
+     * when ciBuilds is only (a commit without a package fails then) or a package is used.
+     */
+    private CiOutcome useCiPackage(String commit, String fullCommit, String buildType) {
+        if (CiBuilds.OFF.equals(ciBuildsMode)) {
+            return new CiOutcome(null, null);
+        }
+        String shortCommit = shortSha(fullCommit);
+        String mode = CiBuilds.modeOf(buildType);
+        String reason;
+        if (mode == null) {
+            reason = "CI publishes release and debug packages only, not " + buildType;
+        } else if (!CiBuilds.isFullSha(fullCommit)) {
+            reason = "commit " + commit + " is not in the Builder's repository, so its full sha is unknown";
+        } else {
+            Object lock = CI_PACKAGE_LOCKS.computeIfAbsent(fullCommit + "_" + mode, k -> new Object());
+            synchronized (lock) {
+                String cacheKey = fullCommit + "_" + buildType + "_" + CI_SOURCE;
+                String cached = findCiPackageOnDisk(buildCache.get(cacheKey), fullCommit, buildType);
+                if (cached != null) {
+                    buildCache.put(cacheKey, cached);
+                    JSONObject source = readCiRecord(cached).put("cached", true);
+                    buildSources.put(commit, source);
+                    writeCiBuildLog(commit, cached, source, "reused from " + new File(cached).getParentFile().getName());
+                    taskLogger.info("CI package of " + shortCommit + " (" + buildType + ") reused: " + cached);
+                    return new CiOutcome(cached, null);
+                }
+                reason = fetchCiPackage(commit, fullCommit, buildType, mode, cacheKey);
+                if (reason == null) {
+                    return new CiOutcome(buildCache.get(cacheKey), null);
+                }
+            }
+        }
+        if (CiBuilds.ONLY.equals(ciBuildsMode)) {
+            taskLogger.severe("No usable CI package of " + shortCommit + " (" + CiBuilds.REQUEST_FIELD + "=only): " + reason);
+            buildSources.put(commit, new JSONObject().put("source", CI_SOURCE).put("error", reason));
+            writeBuildLog(commit, "No usable CI package (" + CiBuilds.REQUEST_FIELD + "=only), so commit " + commit
+                + " was neither fetched nor built.\nReason: " + reason + "\nTimestamp: " + new java.util.Date() + "\n");
+        } else {
+            taskLogger.info("No usable CI package of " + shortCommit + " (" + buildType + "), building it: " + reason);
+        }
+        return new CiOutcome(null, reason);
+    }
+
+    /** Looks the package up, downloads and checks it into a build directory; null on success, else why not. */
+    private String fetchCiPackage(String commit, String fullCommit, String buildType, String mode, String cacheKey) {
+        CiBuilds.Lookup lookup = CiBuilds.find(config.getCiBuildStoreUrl(), config.getCiBuildNamespaces(), fullCommit, mode, 5000);
+        if (lookup.pkg == null) {
+            return lookup.reason();
+        }
+        String shortCommit = shortSha(fullCommit);
+        File dir = null;
+        try {
+            dir = Files.createTempDirectory(Paths.get(config.getWorkDir()), "build_" + shortCommit + "_ci_").toFile();
+            File pkg = new File(dir, "cubrid_" + shortCommit + ".tar.gz");
+            taskLogger.info("Downloading CI package of " + shortCommit + " (" + buildType + "): " + lookup.pkg.url);
+            long start = System.currentTimeMillis();
+            long bytes = CiBuilds.download(lookup.pkg, pkg, config.getCiBuildMaxBytes(), CI_PACKAGE_DISK_RESERVE, 10_000,
+                this::isCancelRequested);
+            long downloaded = System.currentTimeMillis();
+            String problem = CiBuilds.verifyArchive(pkg, fullCommit, mode);
+            if (problem != null) {
+                deleteRecursively(dir);
+                return "the " + lookup.pkg.namespace + " package failed its check: " + problem;
+            }
+            JSONObject source = lookup.pkg.describe()
+                .put("bytes", bytes)
+                .put("downloadSeconds", (downloaded - start) / 1000.0)
+                .put("checkSeconds", (System.currentTimeMillis() - downloaded) / 1000.0);
+            JSONObject meta = new JSONObject()
+                .put("commit", fullCommit)
+                .put("commitShort", shortCommit)
+                .put("buildType", buildType)
+                .put("source", CI_SOURCE)
+                .put("bytes", bytes)
+                .put("ci", lookup.pkg.describe())
+                .put("createdAt", System.currentTimeMillis());
+            Files.write(new File(dir, pkg.getName() + ".meta.json").toPath(), meta.toString().getBytes("UTF-8"));
+            buildCache.put(cacheKey, pkg.getAbsolutePath());
+            cleanBuildCache(config.getBuildCacheSize());
+            buildSources.put(commit, source.put("cached", false));
+            writeCiBuildLog(commit, pkg.getAbsolutePath(), source, String.format("downloaded %d bytes in %.1f s, checked in %.1f s",
+                bytes, source.getDouble("downloadSeconds"), source.getDouble("checkSeconds")));
+            taskLogger.info(String.format("CI package of %s (%s) from %s run %s: %s", shortCommit, buildType,
+                lookup.pkg.namespace, lookup.pkg.runId(), pkg.getAbsolutePath()));
+            return null;
+        } catch (Exception e) {
+            if (dir != null) {
+                try { deleteRecursively(dir); } catch (Exception ignore) { }
+            }
+            return "downloading the " + lookup.pkg.namespace + " package failed: " + e.getMessage();
+        }
+    }
+
+    /**
+     * A CI package of fullCommit and buildType in work_dir: the remembered one when it still holds,
+     * else the newest found. Its meta.json, written only after the package passed its check, must
+     * name the commit and build type and the package's size.
+     */
+    private String findCiPackageOnDisk(String remembered, String fullCommit, String buildType) {
+        if (remembered != null && isCiPackageOf(new File(remembered), fullCommit, buildType)) {
+            return remembered;
+        }
+        String shortCommit = shortSha(fullCommit);
+        File[] dirs = new File(config.getWorkDir()).listFiles(f -> f.isDirectory() && f.getName().startsWith("build_" + shortCommit + "_ci_"));
+        File best = null;
+        for (File dir : dirs == null ? new File[0] : dirs) {
+            File pkg = new File(dir, "cubrid_" + shortCommit + ".tar.gz");
+            if (isCiPackageOf(pkg, fullCommit, buildType) && (best == null || pkg.lastModified() > best.lastModified())) {
+                best = pkg;
+            }
+        }
+        return best == null ? null : best.getAbsolutePath();
+    }
+
+    private static boolean isCiPackageOf(File pkg, String fullCommit, String buildType) {
+        try {
+            File meta = new File(pkg.getParentFile(), pkg.getName() + ".meta.json");
+            if (!pkg.isFile() || !meta.isFile()) {
+                return false;
+            }
+            JSONObject j = new JSONObject(new String(Files.readAllBytes(meta.toPath()), "UTF-8"));
+            return CI_SOURCE.equals(j.optString("source")) && fullCommit.equals(j.optString("commit"))
+                && buildType.equals(j.optString("buildType")) && j.optLong("bytes", -1) == pkg.length();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static JSONObject readCiRecord(String pkg) {
+        try {
+            File meta = new File(pkg + ".meta.json");
+            JSONObject ci = new JSONObject(new String(Files.readAllBytes(meta.toPath()), "UTF-8")).optJSONObject("ci");
+            return ci != null ? ci : new JSONObject().put("source", CI_SOURCE);
+        } catch (Exception e) {
+            return new JSONObject().put("source", CI_SOURCE);
+        }
+    }
+
+    /** The build log of a commit tested on a CI package, in place of a compiler's. */
+    private void writeCiBuildLog(String commit, String pkg, JSONObject source, String how) {
+        String runId = source.optString("runId");
+        writeBuildLog(commit, "CI package (built by CUBRID GHA CI, not by the Builder)\n"
+            + "Commit: " + commit + "\n"
+            + "Namespace: " + source.optString("namespace") + "\n"
+            + "Mode: " + source.optString("mode") + " (" + source.optString("binary") + " binary)\n"
+            + "CI run: " + runId + (runId.isEmpty() ? "" : " (https://github.com/CUBRID/cubrid/actions/runs/" + runId + ")") + "\n"
+            + "Built at: " + source.optString("builtAt") + "\n"
+            + "Recipe: " + source.optString("recipe") + "\n"
+            + "Package URL: " + source.optString("package") + "\n"
+            + "Package: " + pkg + " (" + how + ")\n"
+            + "Checked: build.meta and " + CiBuilds.EMBEDDED_META + " name this commit and mode; every path stays under CUBRID/\n"
+            + "Timestamp: " + new java.util.Date() + "\n");
     }
 
     /**
