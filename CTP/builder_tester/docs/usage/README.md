@@ -93,7 +93,7 @@ the commit otherwise, so a request needs nothing new. The optional request field
 - `only`: CI packages only; a commit without one fails as a failed build does (its reason in the
   build log and the callback). Refused with `commitBuildMode` `baseline_cherrypick`, `buildOnly` and
   `officialBuilds`.
-- `off`: always build.
+- `off`: always build (the dashboard's **Advanced Configuration → Skip CI Builds**).
 
 What to know:
 - A release package is a RelWithDebInfo build, as the Builder's. **A debug package is CI's optdebug

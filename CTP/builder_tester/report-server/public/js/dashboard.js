@@ -1303,7 +1303,7 @@
             if (sourcePanel) sourcePanel.style.display = official ? 'none' : 'block';
             if (officialPanel) officialPanel.style.display = official ? 'block' : 'none';
             // Building options do not apply to a published build
-            ['buildModeSection', 'reuseArtifactsSection'].forEach(id => {
+            ['buildModeSection', 'reuseArtifactsSection', 'skipCiBuildsSection'].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) el.style.display = official ? 'none' : '';
             });
@@ -2124,6 +2124,11 @@
                     // user asked for it, so leaving it alone keeps the builder's default.
                     if ((document.getElementById('reuseArtifactsToggle') || {}).checked) {
                         payload.reuseArtifacts = true;
+                    }
+                    // Advanced: build every commit instead of testing GHA CI packages. Sent only
+                    // when asked for, so leaving it alone keeps the builder's default (ciBuilds=auto).
+                    if ((document.getElementById('skipCiBuildsToggle') || {}).checked) {
+                        payload.ciBuilds = 'off';
                     }
 
                     // Prefer commitBuildMode everywhere; builder also supports use_baseline_cherrypick for backward compatibility.
