@@ -30,6 +30,7 @@ public class SqlBatchTest {
     public static void main(String[] args) throws Exception {
         System.out.println("=== SqlBatchTest Suite ===\n");
         testPlan();
+        testPlanByTime();
         testLimit();
         testSummary();
         testRequestFields();
@@ -37,6 +38,8 @@ public class SqlBatchTest {
         Path tmp = Files.createTempDirectory("sql_batch_test");
         try {
             testStageTree(tmp);
+            testStageParts(tmp);
+            testCaseTimes(tmp);
             testCollect(tmp);
         } finally {
             try (Stream<Path> paths = Files.walk(tmp)) {
@@ -152,7 +155,12 @@ public class SqlBatchTest {
                 .put("timeoutMinutes", 90));
         TestRequest r = new TestRequest(json);
         assert r.isSqlBatch();
-        assert r.getSqlBatchDirs().equals(Arrays.asList("sql/_01_object", "sql/_13_issues")) : r.getSqlBatchDirs();
+        // a directory one level below a top-level one is a shard part (sql_batch_plan=time); ".." never
+        assert r.getSqlBatchDirs().equals(Arrays.asList("sql/_01_object", "sql/_13_issues/sub", "sql/_13_issues")) : r.getSqlBatchDirs();
+        JSONObject deep = new JSONObject().put("testPath", "sqlbatch:1of1").put("buildPackage", "p").put("testType", "sql")
+            .put("sqlBatch", new JSONObject().put("shard", "1of1").put("dirs", new JSONArray()
+                .put("sql/_13_issues/a/b").put("sql/_13_issues/..").put("sql/_13_issues/.git").put("sql/x")));
+        assert new TestRequest(deep).getSqlBatchDirs().isEmpty() : new TestRequest(deep).getSqlBatchDirs();
         assert "1of2".equals(r.getSqlBatchShard()) && r.getSqlBatchTimeoutMinutes() == 90;
         assert r.getSqlBatchMemoryLimitMb() == 4096 : "a shard is always memory-capped, 4 GB by default";
         json.getJSONObject("sqlBatch").put("memoryLimitMb", 6144);
@@ -201,7 +209,8 @@ public class SqlBatchTest {
         // Staging again starts from scratch
         assert SqlBatch.stageShardTree(repo, Arrays.asList("sql/_13_issues"), target) == 1;
         assert !Files.exists(target.resolve("sql/_01_object"));
-        for (String bad : new String[] {"sql/_99_missing", "sql/_01_object/a", "sql/.hidden"}) {
+        for (String bad : new String[] {"sql/_99_missing", "sql/_01_object/missing", "sql/_01_object/a/cases",
+                "sql/.hidden", "sql/_01_object/..", "sql/_01_object/.x"}) {
             try {
                 SqlBatch.stageShardTree(repo, Arrays.asList(bad), target);
                 throw new AssertionError("staged " + bad);
@@ -209,6 +218,152 @@ public class SqlBatchTest {
                 // refused
             }
         }
+        System.out.println("  PASS");
+    }
+
+    /** The longest a list of shards takes on k slots, each slot taking the next shard in order. */
+    private static long makespan(List<SqlFullSuite.Shard> order, Map<String, Long> ms, int k) {
+        long[] free = new long[k];
+        long end = 0;
+        for (SqlFullSuite.Shard s : order) {
+            int i = 0;
+            for (int j = 1; j < k; j++) if (free[j] < free[i]) i = j;
+            long t = SqlFullSuite.SHARD_FIXED_MS;
+            for (String c : s.cases) t += ms.getOrDefault(c, SqlFullSuite.DEFAULT_CASE_MS);
+            free[i] += t;
+            end = Math.max(end, free[i]);
+        }
+        return end;
+    }
+
+    private static void testPlanByTime() {
+        System.out.println("Test: shards planned by measured time (sql_batch_plan=time)");
+        assert "sql/_36_guava/cbrd_27299".equals(SqlFullSuite.unitOf("sql/_36_guava/cbrd_27299/cases/x.sql"));
+        assert "sql/_01_x/cases".equals(SqlFullSuite.unitOf("sql/_01_x/cases/a.sql"));
+        assert "sql/_13_issues/_26_2h".equals(SqlFullSuite.unitOf("sql/_13_issues/_26_2h/bug1/cases/a.sql"));
+
+        // func45's shape: a big top-level directory by count whose cases are fast, and a small one by
+        // count (sql/_36_guava) holding the slowest units
+        List<String> all = new ArrayList<>();
+        Map<String, Long> ms = new java.util.HashMap<>();
+        for (int u = 0; u < 20; u++) {
+            for (int i = 0; i < 150; i++) {
+                String c = String.format("sql/_01_object/u%02d/cases/c%03d.sql", u, i);
+                all.add(c);
+                ms.put(c, 50L);
+            }
+        }
+        for (int u = 0; u < 8; u++) {
+            for (int i = 0; i < 10; i++) {
+                String c = String.format("sql/_36_guava/g%02d/cases/c%03d.sql", u, i);
+                all.add(c);
+                ms.put(c, 12_000L);
+            }
+        }
+        for (int i = 0; i < 40; i++) {
+            String c = String.format("sql/_02_small/cases/c%03d.sql", i);
+            all.add(c);
+            ms.put(c, 100L);
+        }
+        List<SqlFullSuite.Shard> plan = SqlFullSuite.planShardsByTime(all, 6, ms);
+        assert plan.size() == 6 : plan.size();
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < plan.size(); i++) {
+            SqlFullSuite.Shard s = plan.get(i);
+            assert s.index == i + 1 && s.of == 6 && s.label().equals((i + 1) + "of6") : s.label();
+            if (i > 0) assert plan.get(i - 1).predictedMs >= s.predictedMs : "longest first";
+            long t = SqlFullSuite.SHARD_FIXED_MS;
+            for (String c : s.cases) {
+                assert seen.add(c) : "a case in two shards: " + c;
+                t += ms.get(c);
+            }
+            assert t == s.predictedMs : t + " vs " + s.predictedMs;
+            for (String c : s.cases) {
+                boolean named = false;
+                for (String d : s.dirs) named |= c.startsWith(d + "/");
+                assert named : c + " is not under " + s.dirs;
+            }
+        }
+        assert seen.size() == all.size() : "every case in one shard";
+        boolean wholeSmall = false;
+        for (SqlFullSuite.Shard s : plan) wholeSmall |= s.dirs.contains("sql/_02_small");
+        assert wholeSmall : "a top-level directory whose units are all in one shard is named whole";
+        boolean splitGuava = false;
+        for (SqlFullSuite.Shard s : plan) for (String d : s.dirs) splitGuava |= d.startsWith("sql/_36_guava/");
+        assert splitGuava : "the slow top-level directory is split";
+        long byTime = makespan(plan, ms, 6);
+        List<SqlFullSuite.Shard> dirs = SqlFullSuite.planShards(all, 10);
+        long byDirs = makespan(dirs, ms, 6);
+        assert byTime * 2 < byDirs : "time-balanced " + byTime + " ms vs dirs " + byDirs + " ms on 6 slots";
+        long ideal = SqlFullSuite.SHARD_FIXED_MS;
+        for (long v : ms.values()) ideal += v / 6;
+        assert byTime < ideal * 1.25 : byTime + " vs " + ideal;
+
+        // Unknown cases weigh the known mean; no history at all weighs every case the same
+        Map<String, Long> partial = new java.util.HashMap<>();
+        partial.put(all.get(0), 1_000L);
+        partial.put(all.get(1), 3_000L);
+        List<SqlFullSuite.Shard> one = SqlFullSuite.planShardsByTime(all.subList(0, 4), 1, partial);
+        assert one.get(0).predictedMs == SqlFullSuite.SHARD_FIXED_MS + 1_000 + 3_000 + 2 * 2_000 : one.get(0).predictedMs;
+        List<SqlFullSuite.Shard> blind = SqlFullSuite.planShardsByTime(all, 4, null);
+        int min = Integer.MAX_VALUE, max = 0;
+        for (SqlFullSuite.Shard s : blind) {
+            min = Math.min(min, s.cases.size());
+            max = Math.max(max, s.cases.size());
+        }
+        assert max - min <= 150 : "without history the shards hold about as many cases: " + min + ".." + max;
+        assert SqlFullSuite.planShardsByTime(all.subList(0, 3), 8, ms).size() == 1 : "never more shards than units";
+        System.out.println("  PASS");
+    }
+
+    private static void testStageParts(Path tmp) throws Exception {
+        System.out.println("Test: a shard owning part of a top-level directory");
+        Path repo = tmp.resolve("repo_parts");
+        for (String f : new String[] {"sql/_36_guava/u1/cases/a.sql", "sql/_36_guava/u1/cases/b.sql",
+                "sql/_36_guava/u1/answers/a.answer", "sql/_36_guava/u2/cases/c.sql", "sql/_36_guava/u2/answers/c.answer",
+                "sql/_36_guava/common/data.txt", "sql/_36_guava/cases/top.sql", "sql/_01_object/x/cases/d.sql",
+                "sql/config/exclude.conf"}) {
+            Path p = repo.resolve(f);
+            Files.createDirectories(p.getParent());
+            Files.write(p, "x".getBytes(StandardCharsets.UTF_8));
+        }
+        Path target = tmp.resolve("tree_parts");
+        assert SqlBatch.stageShardTree(repo, Arrays.asList("sql/_36_guava/u1"), target) == 2;
+        assert Files.isRegularFile(target.resolve("sql/_36_guava/u1/cases/b.sql"));
+        assert !Files.exists(target.resolve("sql/_36_guava/u2/cases/c.sql")) : "another shard's case";
+        assert !Files.exists(target.resolve("sql/_36_guava/cases/top.sql")) : "another part's case";
+        assert Files.isRegularFile(target.resolve("sql/_36_guava/u2/answers/c.answer"))
+            && Files.isRegularFile(target.resolve("sql/_36_guava/common/data.txt")) : "support files stay";
+        assert !Files.exists(target.resolve("sql/_01_object")) && Files.isRegularFile(target.resolve("sql/config/exclude.conf"));
+        assert SqlBatch.stageShardTree(repo, Arrays.asList("sql/_36_guava/u2", "sql/_36_guava/cases", "sql/_01_object"), target) == 3;
+        assert !Files.exists(target.resolve("sql/_36_guava/u1/cases/a.sql"));
+        assert SqlBatch.stageShardTree(repo, Arrays.asList("sql/_36_guava", "sql/_36_guava/u1"), target) == 4
+            : "the whole directory wins over a part of it";
+        System.out.println("  PASS");
+    }
+
+    private static void testCaseTimes(Path tmp) throws Exception {
+        System.out.println("Test: the cases' measured times (SqlCaseTimes)");
+        Path base = tmp.resolve("state/sql_case_times.tsv");
+        assert com.navercorp.cubridqa.builder.SqlCaseTimes.fileFor(base, "release").equals(base);
+        assert com.navercorp.cubridqa.builder.SqlCaseTimes.fileFor(base, "debug").getFileName().toString()
+            .equals("sql_case_times_debug.tsv");
+        assert com.navercorp.cubridqa.builder.SqlCaseTimes.load(base).isEmpty() : "no file: no history";
+        Map<String, Long> run1 = new java.util.HashMap<>();
+        run1.put("sql/_01_object/a/cases/x.sql", 100L);
+        run1.put("sql/_01_object/a/cases/y.sql", 3_000L);
+        run1.put("shell/_01/cases/s.sh", 5L);
+        assert com.navercorp.cubridqa.builder.SqlCaseTimes.update(base, run1) == 2 : "only SQL case paths";
+        Map<String, Long> run2 = new java.util.HashMap<>();
+        run2.put("sql/_01_object/a/cases/x.sql", 300L);
+        run2.put("sql/_01_object/a/cases/z.sql", 50L);
+        assert com.navercorp.cubridqa.builder.SqlCaseTimes.update(base, run2) == 3;
+        Files.write(base, "garbage\nsql/_01_object/a/cases/w.sql\tnot-a-number\n".getBytes(StandardCharsets.UTF_8),
+            java.nio.file.StandardOpenOption.APPEND);
+        Map<String, Long> t = com.navercorp.cubridqa.builder.SqlCaseTimes.load(base);
+        assert t.size() == 3 && t.get("sql/_01_object/a/cases/x.sql") == 200L && t.get("sql/_01_object/a/cases/y.sql") == 3_000L
+            && t.get("sql/_01_object/a/cases/z.sql") == 50L : t;
+        assert !Files.exists(base.resolveSibling("sql_case_times.tsv.tmp")) : "written by a move";
         System.out.println("  PASS");
     }
 

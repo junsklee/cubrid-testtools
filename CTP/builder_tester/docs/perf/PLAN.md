@@ -882,6 +882,82 @@ only a ready database helps: the existing pool mode for ad-hoc requests, at abou
 (ConsoleAgent and the case), with the isolation question (one database across cases) that
 session 2 left open. No proposal goes to func45 before the local measurement.
 
+### 4.5 The full SQL suite: how its time is spent and a time-balanced distribution (16 December, evening)
+
+**Data:** production's two full-suite runs of 14 December (`req_20261214_110602_63ac`, build
+1a9d714, and `req_20261214_190532_1423`, build d0cfb4d; 18,182 and 18,189 cases, Docker, release,
+`until-pass` x 2), their per-case times from the report (`durationMs` of every case a shard passed),
+and three one-by-one requests of 16 December (400 and 2 x 1,000 cases, debug, pool mode).
+
+**Where the time goes (run of 19:05, 73.6 min in all):**
+
+| Phase | Wall | What it is |
+|---|---|---|
+| Listing and setup | about 0.5 min | |
+| Shards, 10 at 2 at a time | 32.0 min | 38.7 min of case time (mean 128 ms, p99 1.6 s) plus 65–96 s fixed a shard (DB creation, CTP start and stop) |
+| Re-run of the 301 shard failures | 41.5 min | each case: warm agent (2 s), then a fresh container because it failed (`sql_fresh_verify_on_fail`, ~86 s), then attempt 2 in another fresh container (~86 s); 88 agent launches; **0 of 301 passed** |
+
+The morning run had 6 failures: 31.8 min of shards and 2.5 min of re-runs (37.6 min in all).
+
+**Why the shard phase takes 32 min for 38.7 min of case time on 2 slots:** the shards are cut by
+case count, so the one holding `sql/_36_guava` (488 cases, 9.9 min of case time) is the smallest
+by count, starts last, and runs 13.4 min alone at the end. Ordering alone (longest first) brings
+it to 26.0 min. And with today's whole top-level directories no slot count gets under 13.2 min,
+because that one shard sets the floor.
+
+**Per-directory times are stable:** the 475 directories one level below the top-level ones
+(`sql/_36_guava/cbrd_27299`, the largest at 2.4 min) differed by at most about 7% between the two
+runs, across two builds. So a plan trained on one run predicts the next.
+
+**Simulated on the real times** (planned on the 11:06 run, scored on the 19:05 run; the model
+reproduces today's shard phase at 31.4 min against 31.8 and 32.0 measured):
+
+| Slots (shards at once) | Today (10 top-level shards, index order) | Today, longest first | Time-balanced, one shard a slot |
+|---|---|---|---|
+| 2 | 31.4 min | 26.0 | 20.7 |
+| 4 | 13.2 | 13.2 | 11.0 |
+| 6 | 13.2 | 13.2 | 7.9 |
+| 8 | 13.2 | 13.2 | 6.2 |
+| 10 | 13.2 | 13.2 | 5.3 |
+
+More shards than slots is worse: each one adds its ~70 s fixed cost, and the history is accurate
+enough that finer shards buy no balance.
+
+**What was built (`sql_batch_plan=time`, the new default for Docker; `dirs` keeps the old cut):**
+1. **Units and history:** a shard is made of second-level directories, weighted by each case's
+   measured time. The builder keeps the times (`SqlCaseTimes`, `<work_dir>/sql_case_times.tsv`,
+   a `_debug` file for debug builds). After every full suite it folds in what the shards
+   measured, half old and half new. Without history every case weighs 130 ms (or the known
+   mean), so the shards are balanced by case count at the same level.
+2. **Plan:** LPT. The largest unit goes into the shard with the least time, one shard per slot
+   (`sql_batch_shards=0`, auto). A top-level directory that lands whole in one shard is named
+   whole.
+3. **Dispatch:** the shards are labelled and queued longest first. Each request carries its
+   predicted duration, so the tester's queue also takes the longest first.
+4. **Staging a part of a top-level directory:** the tester copies the whole directory, so every
+   support file a case reads is there. It then deletes the case files outside the shard's parts,
+   and CTP runs what is left.
+5. **Re-runs:** a case its shard failed runs once alone, in a fresh container, never on a warm
+   agent (`sql_batch_rerun_runs=1`; 2 restores a second chance). The shard's run counts as the
+   first. For the 301 failures of 19:05 that is one fresh container each instead of a warm run
+   plus two fresh containers: about 301 x 75 s / 21 at a time = **about 18 min instead of 41.5**.
+   With the SQL seed (if func45's work directory supports reflink) it would be about 4 min.
+
+**Expected on func45, not yet measured:**
+- Shard phase 20.7 min at today's 2 slots, 7.9 at 6, 6.2 at 8. More than 2 at once needs
+  `sql_batch_per_tester` raised, after measuring a shard's memory and CPU. The 4 GiB container
+  limit is the only figure today; no shard's actual use was recorded.
+- Re-runs about 18 min (301 failures) or about 1 min (6 failures).
+- So the 19:05 suite would take about 39 min at 2 slots and about 25 min at 8, against 73.6.
+- The run with 6 failures would take about 22 and 8 min, against 37.6.
+
+**Open:**
+- A shard's peak memory and CPU, measured, to pick `sql_batch_per_tester` for func45.
+- The verdict check: cutting top-level directories changes which cases run before a case in the
+  same database, so a case that depends on an earlier case's leftovers could change verdict. The
+  first time-planned full suite is compared, case by case, with a `dirs` run of the same build.
+  Any difference is run alone on both.
+
 ## 5. Design
 
 Principles are unchanged from revision 2: keep the existing distribution; every change is a

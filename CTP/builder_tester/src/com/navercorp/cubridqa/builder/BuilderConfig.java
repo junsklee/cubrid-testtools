@@ -837,9 +837,49 @@ public class BuilderConfig {
         return Boolean.parseBoolean(properties.getProperty("sql_full_suite_batch", "true").trim());
     }
 
-    /** How many shards a build's full SQL suite is split into (gha-ci's sql default: 10). */
+    /**
+     * How many shards a build's full SQL suite is split into. 0 (the default): with
+     * sql_batch_plan=time one shard a batch slot (testers x sql_batch_per_tester), with dirs 10
+     * (gha-ci's sql default).
+     */
     public int getSqlBatchShards() {
-        return intProperty("sql_batch_shards", 10, 1, 64);
+        return intProperty("sql_batch_shards", 0, 0, 256);
+    }
+
+    /**
+     * How a Docker full SQL suite is cut into shards. time (the default): the directories one level
+     * below the top-level ones, balanced by each case's measured time (SqlCaseTimes), longest shard
+     * first; dirs: whole top-level directories balanced by case count, as gha-ci splits them. A VM
+     * suite always uses dirs.
+     */
+    public String getSqlBatchPlan() {
+        String v = properties.getProperty("sql_batch_plan", "time").trim().toLowerCase(java.util.Locale.ROOT);
+        if (!"time".equals(v) && !"dirs".equals(v)) {
+            throw new IllegalArgumentException("sql_batch_plan must be time or dirs, not " + v);
+        }
+        return v;
+    }
+
+    /**
+     * Where the builder keeps the SQL cases' measured times (SqlCaseTimes; one file a build type, a
+     * debug build's next to it with _debug in its name). Default: sql_case_times.tsv in work_dir.
+     * Empty: no history (shards balanced by case count at the same directory level).
+     */
+    public Path getSqlCaseTimesFile() {
+        String v = properties.getProperty("sql_case_times_file", null);
+        if (v == null) {
+            return Paths.get(getWorkDir()).resolve("sql_case_times.tsv");
+        }
+        return v.trim().isEmpty() ? null : resolveConfigPath(v.trim());
+    }
+
+    /**
+     * Runs alone of a case its full-suite shard failed (default 1: the shard's run was the first, a
+     * fresh container the second). Each runs in a fresh container, never on a warm agent. 2 gives a
+     * case that fails alone once more chance (until-pass).
+     */
+    public int getSqlBatchRerunRuns() {
+        return intProperty("sql_batch_rerun_runs", 1, 1, 5);
     }
 
     /**

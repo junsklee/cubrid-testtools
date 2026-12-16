@@ -47,6 +47,8 @@ public class TestRequest {
     private final String sqlBatchShard;
     private final int sqlBatchTimeoutMinutes;
     private final int sqlBatchMemoryLimitMb;
+    // A case a full-suite shard failed, run again alone: straight into a fresh container, no warm agent
+    private final boolean sqlFreshContainer;
 
     public TestRequest(JSONObject json) {
         this.testPath = json.getString("testPath");
@@ -67,14 +69,16 @@ public class TestRequest {
         this.containerName = json.optString("containerName", null);
         this.attemptNumber = json.optInt("attemptNumber", 1);
         this.ramDisk = json.optBoolean("useRamDisk", false);
+        this.sqlFreshContainer = json.optBoolean("sqlFreshContainer", false);
         org.json.JSONObject batch = json.optJSONObject("sqlBatch");
         if (batch != null && batch.optJSONArray("dirs") != null) {
             List<String> dirs = new java.util.ArrayList<>();
             org.json.JSONArray raw = batch.getJSONArray("dirs");
             for (int i = 0; i < raw.length(); i++) {
                 String d = raw.optString(i, "").trim();
-                // Top-level directories of sql/ only: they name copies and paths on the tester
-                if (d.matches("sql/_[A-Za-z0-9_.-]+") && !d.contains("..")) {
+                // Top-level directories of sql/, or one directory below one (sql_batch_plan=time):
+                // they name copies and paths on the tester
+                if (com.navercorp.cubridqa.builder.exec.SqlBatch.isShardDir(d)) {
                     dirs.add(d);
                 }
             }
@@ -183,6 +187,8 @@ public class TestRequest {
     public double getObservedPeakMemMb() { return observedPeakMemMb; }
     /** Per-case shell timeout in minutes (shell_case_timeout_factor), or -1: the configured one. */
     public int getCaseTimeoutMinutes() { return caseTimeoutMinutes; }
+    /** True for a case a full-suite shard failed: it runs alone in a fresh container, never on a warm agent. */
+    public boolean isSqlFreshContainer() { return sqlFreshContainer; }
     public String getCustomShellScript() { return customShellScript; }
     public boolean hasCustomShellScript() {
         return (customShellScript != null && !customShellScript.isEmpty()) || customShellScriptBase64 != null;

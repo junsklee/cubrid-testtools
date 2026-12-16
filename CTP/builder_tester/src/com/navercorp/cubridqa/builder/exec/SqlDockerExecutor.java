@@ -194,9 +194,12 @@ public class SqlDockerExecutor implements ExecutorStrategy {
             }
         }
         int attemptNumber = Math.max(1, request.getAttemptNumber());
-        // Custom ad-hoc cases always run in a fresh per-case container (no shared warm agents).
+        // Custom ad-hoc cases always run in a fresh per-case container (no shared warm agents), and so
+        // does a case its full-suite shard failed: a warm agent would only repeat the shared-DB run
+        // before the fresh container its failure leads to (func45, 14 December: 301 such cases cost
+        // 88 agent launches and two fresh containers each, and none passed).
         boolean usePool = !customMode && "pool".equals(config.getSqlExecMode())
-            && attemptNumber == 1 && agentPool != null;
+            && attemptNumber == 1 && agentPool != null && !request.isSqlFreshContainer();
 
         SqlCaseRun warmRun = null;
         SqlCaseRun finalRun;

@@ -53,6 +53,8 @@ public class BuilderTask {
     private List<String> officialVersions;
     /** commit -> official build version, for results and reports (empty unless officialBuilds). */
     private final JSONObject buildVersions = new JSONObject();
+    /** commit|case of the cases a full-suite shard failed, while they run again alone (runFullSuiteInBatches). */
+    private final Set<String> batchRerunCases = ConcurrentHashMap.newKeySet();
     /** The full SQL suite's shards by label, while it runs in CTP batches (runFullSuiteInBatches). */
     private final Map<String, SqlFullSuite.Shard> batchShards = new ConcurrentHashMap<>();
     /** What the batch phase did, for the callback: shards, cases re-run one by one. */
@@ -2284,6 +2286,14 @@ public class BuilderTask {
                 }
             }
 
+            if (sqlTest && batchShard == null && batchRerunCases.contains(commit + "|" + testPath)) {
+                // Its shard's run was the first: sql_batch_rerun_runs more, alone, in fresh containers
+                int runs = config.getSqlBatchRerunRuns();
+                testRequest.put("runMode", runs == 1 ? "fixed-runs" : "until-pass").put("minRuns", 1).put("maxRuns", runs)
+                    .put("sqlFreshContainer", true);
+                testRequest.remove("timeBudgetMs");
+            }
+
             // Persist test request for diagnostics
             try {
                 if (requestId != null && config.isRequestGroupingEnabled()) {
@@ -2320,10 +2330,15 @@ public class BuilderTask {
                 testRequest.put("runMode", "fixed-runs").put("minRuns", 1).put("maxRuns", 1);
                 testRequest.remove("timeBudgetMs");
                 if (!consumerWorker) {
-                    testRequest.put("predicted", new JSONObject()
+                    JSONObject predicted = new JSONObject()
                         .put("memMb", config.getSqlBatchShardMemMb())
                         .put("cpuPct", 200.0)
-                        .put("confidence", 0.0));
+                        .put("confidence", 0.0);
+                    if (batchShard.predictedMs > 0) {
+                        // the tester's queue takes the longest waiting test first
+                        predicted.put("durationMs", batchShard.predictedMs);
+                    }
+                    testRequest.put("predicted", predicted);
                 }
                 readTimeoutMsLong = (config.getSqlBatchTimeoutMinutes() + 60L) * 60_000L;
             }
@@ -3705,24 +3720,59 @@ public class BuilderTask {
         for (int i = 0; i < tests.length(); i++) {
             cases.add(tests.getString(i));
         }
-        List<SqlFullSuite.Shard> plan = SqlFullSuite.planShards(cases, config.getSqlBatchShards());
-        Path history = config.getSqlBatchTimingsDir();
-        if (history != null && "docker".equals(request.optString("executionMode", "docker"))) {
+        boolean dockerSuite = "docker".equals(request.optString("executionMode", "docker"));
+        int totalSlots = 0;
+        for (String worker : workerIps) {
+            int capacity = Math.max(1, workerCapacities.getOrDefault(worker, 1));
+            totalSlots += consumerMode ? capacity : Math.min(capacity, config.getSqlBatchPerTester());
+        }
+        totalSlots = Math.max(1, totalSlots);
+        boolean byTime = dockerSuite && "time".equals(config.getSqlBatchPlan());
+        Path timesFile = SqlCaseTimes.fileFor(config.getSqlCaseTimesFile(), buildType);
+        List<SqlFullSuite.Shard> plan;
+        if (byTime) {
+            Map<String, Long> history = new HashMap<>();
             try {
-                int known = SqlFullSuite.orderByHistory(plan, history);
-                taskLogger.info("SQL duration history matched " + known + " of " + cases.size() + " cases");
-            } catch (IOException | IllegalArgumentException e) {
-                taskLogger.warning("Keeping default SQL shard order: " + e.getMessage());
+                history.putAll(SqlCaseTimes.load(timesFile));
+                if (history.isEmpty() && !"release".equalsIgnoreCase(buildType)) {
+                    // relative times still balance the shards: a debug build's from the release history
+                    history.putAll(SqlCaseTimes.load(config.getSqlCaseTimesFile()));
+                }
+            } catch (IOException e) {
+                taskLogger.warning("SQL case times not readable (" + e.getMessage() + "); balancing by case count");
+            }
+            int wanted = config.getSqlBatchShards() > 0 ? config.getSqlBatchShards() : totalSlots;
+            plan = SqlFullSuite.planShardsByTime(cases, wanted, history);
+            int known = 0;
+            for (String c : cases) {
+                if (history.containsKey(c)) known++;
+            }
+            taskLogger.info(String.format("SQL shards planned by time: %d case time(s) known of %d (%s); %d shard(s) for %d slot(s),"
+                + " predicted %.1f to %.1f min each", known, cases.size(), timesFile, plan.size(), totalSlots,
+                plan.get(plan.size() - 1).predictedMs / 60000.0, plan.get(0).predictedMs / 60000.0));
+        } else {
+            plan = SqlFullSuite.planShards(cases, config.getSqlBatchShards() > 0 ? config.getSqlBatchShards() : 10);
+            Path history = config.getSqlBatchTimingsDir();
+            if (history != null && dockerSuite) {
+                try {
+                    int known = SqlFullSuite.orderByHistory(plan, history);
+                    taskLogger.info("SQL duration history matched " + known + " of " + cases.size() + " cases");
+                } catch (IOException | IllegalArgumentException e) {
+                    taskLogger.warning("Keeping default SQL shard order: " + e.getMessage());
+                }
             }
         }
         batchShards.clear();
         for (SqlFullSuite.Shard shard : plan) {
             batchShards.put(shard.label(), shard);
         }
-        taskLogger.info(String.format("Full SQL suite: %d cases in %d CTP batch(es) of whole sql/ directories per build,"
-            + " then the failed cases one by one", cases.size(), plan.size()));
+        taskLogger.info(String.format("Full SQL suite: %d cases in %d CTP batch(es) of %s per build,"
+            + " then the failed cases one by one", cases.size(), plan.size(),
+            byTime ? "sql/ directories balanced by time" : "whole sql/ directories"));
         for (SqlFullSuite.Shard shard : plan) {
-            taskLogger.info(String.format("  shard %s: %d cases in %s", shard.label(), shard.cases.size(), String.join(", ", shard.dirs)));
+            taskLogger.info(String.format("  shard %s: %d cases%s in %s", shard.label(), shard.cases.size(),
+                shard.predictedMs >= 0 ? String.format(", predicted %.1f min", shard.predictedMs / 60000.0) : "",
+                String.join(", ", shard.dirs)));
         }
 
         // Phase 1
@@ -3742,6 +3792,7 @@ public class BuilderTask {
         }
         Map<String, List<String>> rerun = new ConcurrentHashMap<>();
         Map<String, String> rerunWhy = new ConcurrentHashMap<>();
+        Map<String, Long> observedMs = new ConcurrentHashMap<>();
         AtomicInteger outstanding = new AtomicInteger(queue.size());
         this.batchShardRunsTotal = queue.size();
         AtomicInteger shardsRun = new AtomicInteger();
@@ -3750,7 +3801,7 @@ public class BuilderTask {
             int capacity = Math.max(1, workerCapacities.getOrDefault(worker, 1));
             int slotsHere = consumerMode ? capacity : Math.min(capacity, config.getSqlBatchPerTester());
             for (int s = 0; s < slotsHere; s++) {
-                slots.add(() -> runBatchSlot(worker, queue, outstanding, shardsRun, rerun, rerunWhy, buildType,
+                slots.add(() -> runBatchSlot(worker, queue, outstanding, shardsRun, rerun, rerunWhy, observedMs, buildType,
                     testRequestId, testersUsed));
             }
         }
@@ -3771,6 +3822,15 @@ public class BuilderTask {
             }
         } finally {
             pool.shutdownNow();
+        }
+        if (dockerSuite && timesFile != null && !observedMs.isEmpty() && !isCancelRequested()) {
+            try {
+                int kept = SqlCaseTimes.update(timesFile, observedMs);
+                taskLogger.info(String.format("SQL case times: %d measured in this run folded into %s (%d cases)",
+                    observedMs.size(), timesFile, kept));
+            } catch (IOException e) {
+                taskLogger.warning("Could not save SQL case times to " + timesFile + ": " + e.getMessage());
+            }
         }
 
         // Phase 2: each build's failed cases, one by one
@@ -3812,6 +3872,9 @@ public class BuilderTask {
                 sorted.size(), shortSha(build.getKey())));
             Map<String, String> one = new LinkedHashMap<>();
             one.put(build.getKey(), build.getValue());
+            for (String c : sorted) {
+                batchRerunCases.add(build.getKey() + "|" + c);
+            }
             JSONArray failedTests = new JSONArray(sorted);
             if (consumerMode || !config.isSmartSchedulingEnabled()) {
                 distributeTestsLegacy(one, failedTests, workerCapacities, dispatchCounts, buildType, testRequestId,
@@ -3833,7 +3896,7 @@ public class BuilderTask {
     /** One slot on worker: takes shards until none are left, and records their verdicts. */
     private void runBatchSlot(String worker, LinkedBlockingDeque<BatchJob> queue, AtomicInteger outstanding,
                               AtomicInteger shardsRun, Map<String, List<String>> rerun, Map<String, String> rerunWhy,
-                              String buildType, String testRequestId, Set<String> testersUsed) {
+                              Map<String, Long> observedMs, String buildType, String testRequestId, Set<String> testersUsed) {
         if (testRequestId != null) {
             RequestContext.setRequestId(testRequestId);
         }
@@ -3886,6 +3949,9 @@ public class BuilderTask {
                 int unrun = 0;
                 for (String c : job.shard.cases) {
                     SqlBatch.Verdict v = verdicts.get(c);
+                    if (v != null && v.ms >= 0) {
+                        observedMs.put(c, v.ms);   // ok or nok, the case ran this long: the next plan's history
+                    }
                     if (v != null && v.ok) {
                         JSONObject pass = new JSONObject().put("commit", job.commit).put("test", c).put("testType", "sql")
                             .put("status", "pass").put("message", "").put("attempts", 1)
