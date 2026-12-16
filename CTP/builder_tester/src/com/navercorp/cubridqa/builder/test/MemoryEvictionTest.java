@@ -84,8 +84,12 @@ public class MemoryEvictionTest {
         check(ev.mayRestart(800, b.evictedAtMs()) == null,
             "not enough room (needs 3072 + 800 + 307 MiB) while E still runs: waits");
         avail.set(4300);
+        check(ev.mayRestart(800, b.evictedAtMs()) == null,
+            "room now, but the lowest reading of the last 60 s (3,000 MiB) counts: waits");
+        clock.addAndGet(MemoryEviction.ROOM_WINDOW_MS + 1_000);
         String r1 = ev.mayRestart(800, b.evictedAtMs());
-        check(r1 != null && r1.startsWith("MemAvailable"), "room for it: runs again (" + r1 + ")");
+        check(r1 != null && r1.startsWith("MemAvailable") && r1.contains("lowest 4300"),
+            "room held for 60 s: runs again (" + r1 + ")");
         avail.set(9000);
         check(ev.mayRestart(800, a.evictedAtMs()) == null, "a second restart waits 15 s after the first");
         clock.addAndGet(MemoryEviction.RESTART_SPACING_MS);
@@ -126,6 +130,46 @@ public class MemoryEvictionTest {
             "log only: the choice is logged and counted, nothing is stopped");
         lo.end(g);
         lo.end(h);
+
+        // the gap is lifted when MemAvailable keeps falling after a stop (func45, 16 December 21:20)
+        AtomicLong avail3 = new AtomicLong(5000);
+        List<String> killed3 = new ArrayList<>();
+        MemoryEviction fe = new MemoryEviction(6144, 10240, 2, 10_000, 30 * 60_000L, 1, false,
+            avail3::get, killed3::add, clock::get);
+        MemoryEviction.Run x = fe.begin("x", 0);
+        MemoryEviction.attach("cX", () -> 1500.0);
+        MemoryEviction.Run y = fe.begin("y", 0);
+        MemoryEviction.attach("cY", () -> 1200.0);
+        MemoryEviction.Run z = fe.begin("z", 0);
+        MemoryEviction.attach("cZ", () -> 900.0);
+        MemoryEviction.Run w = fe.begin("w", 0);
+        MemoryEviction.attach("cW", () -> 800.0);
+        check(fe.check() == x && killed3.size() == 1, "under the floor at 5,000 MiB: the largest new case is stopped");
+        clock.addAndGet(1_000);
+        avail3.set(4800);
+        check(fe.check() == null, "1 s later, lower (4,800): the container may not have gone yet, the gap holds");
+        clock.addAndGet(2_000);
+        check(fe.check() == y && killed3.size() == 2, "3 s later, still under the last stop's 5,000 MiB: stopped despite the gap");
+        clock.addAndGet(3_000);
+        avail3.set(5500);
+        check(fe.check() == null && killed3.size() == 2, "3 s later at 5,500 (above the last stop's 4,800): the gap holds again");
+        fe.end(x);
+        fe.end(y);
+
+        // the monitor's readings count for the window, also those above the floor
+        avail3.set(9000);
+        clock.addAndGet(20_000);
+        fe.check();
+        avail3.set(16000);
+        clock.addAndGet(30_000);
+        fe.check();
+        check(fe.mayRestart(1500, clock.get()) == null,
+            "16,000 MiB now, but lower readings (9,000 30 s ago) are in the window (needs 10,240 + 1,500 + 1,024): waits");
+        clock.addAndGet(31_000);
+        String r4 = fe.mayRestart(1500, clock.get());
+        check(r4 != null && r4.contains("lowest 16000"), "the low reading has left the window: runs again (" + r4 + ")");
+        fe.end(z);
+        fe.end(w);
 
         check(MemoryEviction.systemMemAvailMb() > 0, "MemAvailable is readable on this host");
 

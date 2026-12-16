@@ -3,7 +3,9 @@ package com.navercorp.cubridqa.builder.exec;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -27,11 +29,16 @@ import java.util.logging.Logger;
  * that has run for half an hour goes last. Never the only running case, never a case already
  * stopped {@code shell_evict_max_per_case} times, at most one every
  * {@code shell_evict_gap_seconds} (memory needs a few seconds to come back), except when
- * MemAvailable is under half the floor.
+ * MemAvailable is under half the floor, or when, {@link #FALLING_AFTER_MS} or more after the last
+ * stop, it is still lower than when that stop was made (the stop did not free enough: func45,
+ * 16 December 21:20, fell from 4,200 to 3,951 MiB within the gap).
  *
  * <p>Running it again: the stopped case keeps its slot, so one case fewer runs, and waits until
  * MemAvailable is at least the resume level plus the case's memory (the larger of what it used
- * when stopped and its observed peak) plus a margin (10% of the resume level, at least 256 MiB).
+ * when stopped and its observed peak) plus a margin (10% of the resume level, at least 256 MiB),
+ * and has been for {@link #ROOM_WINDOW_MS}: the lowest reading of that window counts, not one
+ * sample (on func45 MemAvailable swings by 5 GiB within seconds; two large cases restarted on
+ * single high readings and were back at 3.4 and 2.8 GiB two minutes later).
  * The resume level is the larger of this floor and {@code admission_mem_avail_floor_mb}. It also
  * starts when no other case runs in a container, or after {@code shell_evict_wait_max_minutes}.
  * Stopped cases restart one at a time, {@link #RESTART_SPACING_MS} apart. While the host stays
@@ -53,6 +60,10 @@ public final class MemoryEviction {
     public static final double MIN_VICTIM_MB = 256;
     /** Two stopped cases do not restart closer together than this. */
     public static final long RESTART_SPACING_MS = 15_000;
+    /** Room for a restart must have held this long (lowest MemAvailable reading of the window). */
+    public static final long ROOM_WINDOW_MS = 60_000;
+    /** After this long, a MemAvailable still under the last stop's reading lifts the gap. */
+    public static final long FALLING_AFTER_MS = 3_000;
 
     private static volatile MemoryEviction active;
     private static final ThreadLocal<Run> CURRENT = new ThreadLocal<>();
@@ -112,6 +123,9 @@ public final class MemoryEviction {
     private long lastRestartMs = Long.MIN_VALUE / 2;
     private long lastNoVictimLogMs = Long.MIN_VALUE / 2;
     private long evictions, logOnlyChoices, restarts, lastAvailMb = -1;
+    private long lastEvictAvailMb = -1;
+    /** Recent MemAvailable readings: {time ms, MiB}, oldest first, at most ROOM_WINDOW_MS old. */
+    private final Deque<long[]> recentAvail = new ArrayDeque<>();
     private int waiting;
 
     /**
@@ -192,10 +206,11 @@ public final class MemoryEviction {
         String line;
         synchronized (this) {
             long avail = memAvailMb.getAsLong();
-            lastAvailMb = avail;
-            if (avail < 0 || avail >= floorMb) return null;
             long now = clock.getAsLong();
-            boolean emergency = avail < floorMb / 2;
+            noteAvail(now, avail);
+            if (avail < 0 || avail >= floorMb) return null;
+            boolean emergency = avail < floorMb / 2
+                || (lastEvictAvailMb >= 0 && now - lastEvictMs >= FALLING_AFTER_MS && avail < lastEvictAvailMb);
             if (now - lastEvictMs < gapMs && !emergency) return null;
             List<Run> live = new ArrayList<>();
             for (Run r : runs) {
@@ -225,6 +240,7 @@ public final class MemoryEviction {
                 return null;
             }
             lastEvictMs = now;
+            lastEvictAvailMb = avail;
             long running = now - victim.attachedMs;
             line = String.format("MemAvailable %d MiB < floor %d MiB, %d cases running: %s %s (container %s, %.0f MiB, running %.0f s; stop %d of at most %d for this case)",
                 avail, floorMb, live.size(), logOnly ? "would stop (log only)" : "stopping", victim.testKey, victim.container,
@@ -255,11 +271,12 @@ public final class MemoryEviction {
         long now = clock.getAsLong();
         if (now - lastRestartMs < RESTART_SPACING_MS) return null;
         long avail = memAvailMb.getAsLong();
-        lastAvailMb = avail;
+        noteAvail(now, avail);
+        long low = lowestRecentAvail();
         long want = resumeBaseMb + (long) Math.ceil(Math.max(0, needMb)) + Math.max(256, resumeBaseMb / 10);
         String reason = null;
-        if (avail >= 0 && avail >= want) {
-            reason = "MemAvailable " + avail + " MiB >= " + want + " MiB";
+        if (avail >= 0 && low >= want) {
+            reason = "MemAvailable " + avail + " MiB, lowest " + low + " MiB in " + ROOM_WINDOW_MS / 1000 + " s >= " + want + " MiB";
         } else if (noOtherContainerRuns()) {
             reason = "no other case runs in a container";
         } else if (now - evictedAtMs >= waitMaxMs) {
@@ -270,6 +287,21 @@ public final class MemoryEviction {
             restarts++;
         }
         return reason;
+    }
+
+    /** Records a reading (the monitor reads every second) and drops readings older than the window. */
+    private void noteAvail(long now, long avail) {
+        lastAvailMb = avail;
+        if (avail < 0) return;
+        recentAvail.addLast(new long[] {now, avail});
+        while (!recentAvail.isEmpty() && now - recentAvail.peekFirst()[0] > ROOM_WINDOW_MS) recentAvail.removeFirst();
+    }
+
+    /** Lowest reading of the window; the window starts with the first reading, so a fresh start counts. */
+    private long lowestRecentAvail() {
+        long low = Long.MAX_VALUE;
+        for (long[] r : recentAvail) low = Math.min(low, r[1]);
+        return low == Long.MAX_VALUE ? -1 : low;
     }
 
     private boolean noOtherContainerRuns() {
