@@ -1,0 +1,10 @@
+4.18.0-553.58.1.el8_10.x86_64
+1
+round 1 n: fsync 3.490s fdatasync 4.341s osync 3.113s none 0.019s
+round 1 v: fsync 0.020s fdatasync 0.032s osync 3.929s none 0.030s
+round 2 v: fsync 0.031s fdatasync 0.035s osync 3.624s none 0.028s
+round 2 n: fsync 3.131s fdatasync 3.001s osync 13.560s none 0.018s
+round 3 n: fsync 4.703s fdatasync 4.274s osync 4.106s none 0.035s
+round 3 v: fsync 0.038s fdatasync 0.031s osync 4.604s none 0.023s
+round 4 v: fsync 0.023s fdatasync 0.033s osync 19.011s none 0.034s
+round 4 n: fsync 5.960s fdatasync 5.767s osync 3.844s none 0.021s

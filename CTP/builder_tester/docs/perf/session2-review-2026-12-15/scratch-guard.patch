@@ -1,0 +1,154 @@
+diff --git a/CTP/builder_tester/conf/tester.conf b/CTP/builder_tester/conf/tester.conf
+index 3db2962..82ac0cf 100644
+--- a/CTP/builder_tester/conf/tester.conf
++++ b/CTP/builder_tester/conf/tester.conf
+@@ -181,6 +181,11 @@ docker_enforce_memory_limits=false
+ # Not used for RAM-disk runs or keep-alive containers.
+ #shell_scratch_dir=/mnt/bt_scratch
+ 
++# A run starts on shell_scratch_dir only while the compressed RAM device under it uses less than
++# this share of its memory limit; above it the run stays on the work directory, because a device
++# at its limit fails writes for every run on it. 0 turns the check off. Default 70.
++#shell_scratch_max_used_percent=70
++
+ # Resource limit override values (optional)
+ # If set, these override predicted demand values
+ # Leave commented/unset to use predicted demand when enforcement is enabled
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderConfig.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderConfig.java
+index 66f18c2..daeba93 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderConfig.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderConfig.java
+@@ -1240,6 +1240,16 @@ public class BuilderConfig {
+         return properties.getProperty("shell_scratch_dir", "").trim();
+     }
+ 
++    /**
++     * shell_scratch_max_used_percent: a run starts on shell_scratch_dir only while the compressed
++     * RAM device under it uses less than this share of its memory limit; otherwise the run stays
++     * on the work directory. 0 turns the check off. No effect when the directory is not on such
++     * a device or the device has no limit.
++     */
++    public int getShellScratchMaxUsedPercent() {
++        return intProperty("shell_scratch_max_used_percent", 70, 0, 100);
++    }
++
+     /**
+      * admission_memory_source: what the tester reserves for a test's memory when it admits it.
+      * "predicted" (default, unchanged) is the builder's prediction, which at high confidence is the
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/OptimizedDockerExecutor.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/OptimizedDockerExecutor.java
+index 05d3a62..0238045 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/OptimizedDockerExecutor.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/OptimizedDockerExecutor.java
+@@ -413,7 +413,8 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
+         }
+         // shell_scratch_dir (off by default): the run's scratch layer on another host filesystem
+         final Path scratchDir = request.isRamDisk() || keepAlive ? null
+-            : ShellScratch.create(config.getShellScratchDir(), dockerWorkDir.getFileName().toString(), testLogger);
++            : ShellScratch.create(config.getShellScratchDir(), dockerWorkDir.getFileName().toString(),
++                config.getShellScratchMaxUsedPercent(), testLogger);
+         if (scratchDir != null) {
+             dockerCommand.add("-v");
+             dockerCommand.add(scratchDir.toString() + ":/workspace/runtime");
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/ShellScratch.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/ShellScratch.java
+index 9bc8e64..e86cef2 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/ShellScratch.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/ShellScratch.java
+@@ -12,13 +12,23 @@ import java.util.stream.Stream;
+  * shell_scratch_dir: a host directory, usually on another filesystem (for example a compressed
+  * RAM block device), that holds each Docker shell run's scratch layer instead of the tester's
+  * work directory. One subdirectory per run, mounted at /workspace/runtime and removed after the
+- * run. When the directory is missing or not writable the run stays on the work directory.
++ * run. When the directory is missing or not writable the run stays on the work directory, and so
++ * does a run that starts while a compressed RAM device under the directory is close to its
++ * memory limit (a full device fails writes for every run on it).
+  */
+ public final class ShellScratch {
+     private ShellScratch() {}
+ 
+     /** The run's scratch directory under {@code root}, or null to stay on the work directory. */
+     public static Path create(String root, String runName, Logger logger) {
++        return create(root, runName, 0, logger);
++    }
++
++    /**
++     * As {@link #create(String, String, Logger)}; with {@code maxUsedPercent} above 0, also null
++     * when the compressed RAM device under {@code root} uses that share of its memory limit or more.
++     */
++    public static Path create(String root, String runName, int maxUsedPercent, Logger logger) {
+         if (root == null || root.trim().isEmpty() || runName == null || runName.isEmpty()
+                 || runName.contains("/") || runName.contains("..")) {
+             return null;
+@@ -28,6 +38,14 @@ public final class ShellScratch {
+             logger.warning("shell_scratch_dir " + base + " is missing or not writable; the run's scratch layer stays on the work directory");
+             return null;
+         }
++        if (maxUsedPercent > 0) {
++            int used = percentUsed(deviceMemoryStat(base));
++            if (used >= maxUsedPercent) {
++                logger.warning("shell_scratch_dir " + base + ": its RAM device uses " + used + "% of its memory limit (threshold "
++                        + maxUsedPercent + "%); the run's scratch layer stays on the work directory");
++                return null;
++            }
++        }
+         try {
+             return Files.createDirectories(base.resolve(runName));
+         } catch (IOException | RuntimeException e) {
+@@ -62,6 +80,38 @@ public final class ShellScratch {
+         }
+     }
+ 
++    /**
++     * Share of its memory limit a compressed RAM device uses, from its mm_stat line (fields:
++     * stored bytes, compressed bytes, memory used, memory limit, ...). -1 when the line is
++     * missing or malformed, or the device has no limit.
++     */
++    public static int percentUsed(String mmStat) {
++        if (mmStat == null) return -1;
++        String[] f = mmStat.trim().split("\\s+");
++        if (f.length < 4) return -1;
++        try {
++            long used = Long.parseLong(f[2]);
++            long limit = Long.parseLong(f[3]);
++            if (limit <= 0 || used < 0) return -1;
++            return (int) Math.min(1000L, used * 100L / limit);
++        } catch (NumberFormatException e) {
++            return -1;
++        }
++    }
++
++    /** The mm_stat line of the block device {@code dir} is on, or null when it has none (not zram). */
++    static String deviceMemoryStat(Path dir) {
++        try {
++            String device = Files.getFileStore(dir).name();   // for example /dev/zram0
++            if (device == null || !device.startsWith("/dev/")) return null;
++            Path stat = Paths.get("/sys/block", device.substring("/dev/".length()), "mm_stat");
++            if (!Files.isReadable(stat)) return null;
++            return new String(Files.readAllBytes(stat), java.nio.charset.StandardCharsets.US_ASCII);
++        } catch (IOException | RuntimeException e) {
++            return null;
++        }
++    }
++
+     private static void deleteTree(Path dir) {
+         try (Stream<Path> walk = Files.walk(dir)) {
+             walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/ShellScratchTest.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/ShellScratchTest.java
+index 5b9caeb..7fb0a85 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/ShellScratchTest.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/ShellScratchTest.java
+@@ -26,6 +26,15 @@ public class ShellScratchTest {
+             ShellScratch.remove(run, null, log);
+             ShellScratch.remove(null, null, log);
+             check(true, "removing a directory that is gone, or none, does nothing");
++
++            check(ShellScratch.percentUsed("18341888  6531935 12062720 2458910720 521809920 36 0 0\n") == 0, "a nearly empty device reads 0%");
++            check(ShellScratch.percentUsed("9000000000 2000000000 1721237504 2458910720 1800000000 36 0 0") == 70, "memory used over limit, rounded down");
++            check(ShellScratch.percentUsed("100 50 4096 0 4096 0 0 0") == -1, "a device without a limit is not judged");
++            check(ShellScratch.percentUsed(null) == -1 && ShellScratch.percentUsed("") == -1 && ShellScratch.percentUsed("a b c d") == -1,
++                "a missing or malformed line is not judged");
++            Path guarded = ShellScratch.create(root.toString(), "docker_456", 70, log);
++            check(guarded != null && Files.isDirectory(guarded), "a directory that is not on a RAM device is used whatever the threshold");
++            ShellScratch.remove(guarded, null, log);
+         } finally {
+             Files.deleteIfExists(root);
+         }
