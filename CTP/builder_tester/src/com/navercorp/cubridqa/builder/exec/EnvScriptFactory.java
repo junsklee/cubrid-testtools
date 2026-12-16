@@ -32,8 +32,16 @@ public class EnvScriptFactory {
      * own paths so that git works in the container: cases read their checkout's branch.
      */
     public static void addTestcaseVolumes(List<String> dockerCommand, Path shellRepoRoot) {
+        addTestcaseVolumes(dockerCommand, shellRepoRoot, false);
+    }
+
+    /**
+     * readOnly: the checkout is shared by every request (TcRepoSync#prepareSharedCheckout); the run's
+     * script puts its own overlay over the whole of it, so a case still sees a writable tree.
+     */
+    public static void addTestcaseVolumes(List<String> dockerCommand, Path shellRepoRoot, boolean readOnly) {
         dockerCommand.add("-v");
-        dockerCommand.add(shellRepoRoot.toString() + ":" + TESTCASE_MOUNT + ":rw");
+        dockerCommand.add(shellRepoRoot.toString() + ":" + TESTCASE_MOUNT + (readOnly ? ":ro" : ":rw"));
         for (Path objects : TcRepoSync.borrowedObjectDirs(shellRepoRoot)) {
             dockerCommand.add("-v");
             dockerCommand.add(objects + ":" + objects + ":ro");
@@ -440,6 +448,21 @@ public class EnvScriptFactory {
     public static String createDockerOptimizedScript(String testScript, String testName, String expectedBuildVersion, String relativeTestDir,
                                                      String ctpHome, String testcaseMountPoint, String customShellScript,
                                                      List<CustomAttachment> customAttachments, boolean customOnlyMode, String requestId) {
+        return createDockerOptimizedScript(testScript, testName, expectedBuildVersion, relativeTestDir, ctpHome, testcaseMountPoint,
+            customShellScript, customAttachments, customOnlyMode, requestId, false);
+    }
+
+    /**
+     * sharedCheckout: the testcase tree is a read-only mount shared by every request. The run's
+     * overlay then covers the whole tree instead of the case directory, and the workspace is
+     * chowned after the runtime directory is gone, without entering the testcase mount: a
+     * chown -R through the overlay copied every file of the case directory up, with an fsync each
+     * (1.4 GB and 30 s a run for ad-hoc scripts, whose case directory is all of shell/).
+     */
+    public static String createDockerOptimizedScript(String testScript, String testName, String expectedBuildVersion, String relativeTestDir,
+                                                     String ctpHome, String testcaseMountPoint, String customShellScript,
+                                                     List<CustomAttachment> customAttachments, boolean customOnlyMode, String requestId,
+                                                     boolean sharedCheckout) {
         String normalizedRelativeDir = normalizeRelativeDir(relativeTestDir);
         String initPath = ctpHome + "/shell/init_path";
         String testcaseRoot = (testcaseMountPoint == null || testcaseMountPoint.trim().isEmpty())
@@ -495,6 +518,9 @@ public class EnvScriptFactory {
         script.append(": > \"$TEST_RUNTIME_DIR/databases/databases.txt\"\n");
         script.append("export CUBRID_DATABASES=\"$TEST_RUNTIME_DIR/databases\"\n");
         script.append("ORIGINAL_TESTCASE_DIR=\"$TESTCASE_DIR\"\n");
+        // What the run's overlay covers: the whole (read-only, shared) tree, or the case directory
+        script.append("WRITABLE_DIR=\"").append(sharedCheckout && !customOnlyMode ? "$TESTCASE_ROOT" : "$TESTCASE_DIR").append("\"\n");
+        script.append("CHOWN_AFTER_CLEANUP=").append(sharedCheckout ? "1" : "0").append("\n");
         script.append("ORIGINAL_DB_DIR=\"$CUBRID/databases\"\n");
         script.append("MOUNT_MODE=\"\"\n");
         script.append("DB_BIND_ACTIVE=0\n");
@@ -506,11 +532,11 @@ public class EnvScriptFactory {
         script.append("  set +e\n");
         script.append("  if [ \"$MOUNT_MODE\" = \"overlay\" ]; then\n");
         script.append("    cd / >/dev/null 2>&1 || true\n");
-        script.append("    umount \"$ORIGINAL_TESTCASE_DIR\" >/dev/null 2>&1 || true\n");
+        script.append("    umount \"$WRITABLE_DIR\" >/dev/null 2>&1 || true\n");
         script.append("    umount \"$TEST_RUNTIME_DIR/merged\" >/dev/null 2>&1 || true\n");
         script.append("  elif [ \"$MOUNT_MODE\" = \"bind\" ]; then\n");
         script.append("    cd / >/dev/null 2>&1 || true\n");
-        script.append("    umount \"$ORIGINAL_TESTCASE_DIR\" >/dev/null 2>&1 || true\n");
+        script.append("    umount \"$WRITABLE_DIR\" >/dev/null 2>&1 || true\n");
         script.append("  fi\n");
         script.append("  if [ \"$DB_BIND_ACTIVE\" = \"1\" ]; then\n");
         script.append("    cd / >/dev/null 2>&1 || true\n");
@@ -519,13 +545,20 @@ public class EnvScriptFactory {
         script.append("  if [ \"$KEEP_RUNTIME_DIR\" != \"1\" ] && [ -n \"$TEST_RUNTIME_DIR\" ] && [ -d \"$TEST_RUNTIME_DIR\" ]; then\n");
         script.append("    rm -rf \"$TEST_RUNTIME_DIR\"\n");
         script.append("  fi\n");
+        script.append("  # What is left in the workspace is the host user's to clean up; the testcase mount is not ours to touch\n");
+        script.append("  if [ \"$CHOWN_AFTER_CLEANUP\" = \"1\" ] && [ -n \"$HOST_UID\" ] && [ -n \"$HOST_GID\" ]; then\n");
+        script.append("    find /workspace -path ").append(TESTCASE_MOUNT).append(" -prune -o \\( ! -user \"$HOST_UID\" -o ! -group \"$HOST_GID\" \\) -exec chown -h \"$HOST_UID:$HOST_GID\" {} + 2>/dev/null || true\n");
+        script.append("  fi\n");
         script.append("}\n");
         script.append("trap cleanup_runtime EXIT\n\n");
 
         script.append("make_writable_testcase_dir() {\n");
         script.append("  mkdir -p \"$TEST_RUNTIME_DIR/upper\" \"$TEST_RUNTIME_DIR/work\" \"$TEST_RUNTIME_DIR/merged\"\n");
-        script.append("  if mount -t overlay overlay -o lowerdir=\"$TESTCASE_DIR\",upperdir=\"$TEST_RUNTIME_DIR/upper\",workdir=\"$TEST_RUNTIME_DIR/work\" \"$TEST_RUNTIME_DIR/merged\" 2>>\"$OVERLAY_ERROR_LOG\"; then\n");
-        script.append("    if mount --bind \"$TEST_RUNTIME_DIR/merged\" \"$ORIGINAL_TESTCASE_DIR\" 2>>\"$OVERLAY_ERROR_LOG\"; then\n");
+        // shell_overlay_volatile (tester.conf, off by default): the run's scratch layer is mounted
+        // with overlayfs "volatile", so fsync on files a case writes there returns at once while the
+        // files stay on the real disk with its real free space. Falls back to a normal mount.
+        script.append("  if { [ \"$BT_OVERLAY_VOLATILE\" = \"1\" ] && mount -t overlay overlay -o volatile,lowerdir=\"$WRITABLE_DIR\",upperdir=\"$TEST_RUNTIME_DIR/upper\",workdir=\"$TEST_RUNTIME_DIR/work\" \"$TEST_RUNTIME_DIR/merged\" 2>/dev/null && echo \"overlay: volatile (fsync skipped on the run's scratch layer)\"; } || mount -t overlay overlay -o lowerdir=\"$WRITABLE_DIR\",upperdir=\"$TEST_RUNTIME_DIR/upper\",workdir=\"$TEST_RUNTIME_DIR/work\" \"$TEST_RUNTIME_DIR/merged\" 2>>\"$OVERLAY_ERROR_LOG\"; then\n");
+        script.append("    if mount --bind \"$TEST_RUNTIME_DIR/merged\" \"$WRITABLE_DIR\" 2>>\"$OVERLAY_ERROR_LOG\"; then\n");
         script.append("      MOUNT_MODE=\"overlay\"\n");
         script.append("      return 0\n");
         script.append("    else\n");
@@ -542,11 +575,11 @@ public class EnvScriptFactory {
         script.append("  rm -rf \"$FALLBACK_DIR\"\n");
         script.append("  mkdir -p \"$FALLBACK_DIR\"\n");
         script.append("  if command -v rsync >/dev/null 2>&1; then\n");
-        script.append("    rsync -a \"$TESTCASE_DIR\"/ \"$FALLBACK_DIR\"/\n");
+        script.append("    rsync -a \"$WRITABLE_DIR\"/ \"$FALLBACK_DIR\"/\n");
         script.append("  else\n");
-        script.append("    cp -a \"$TESTCASE_DIR\"/. \"$FALLBACK_DIR\"/\n");
+        script.append("    cp -a \"$WRITABLE_DIR\"/. \"$FALLBACK_DIR\"/\n");
         script.append("  fi\n");
-        script.append("  if mount --bind \"$FALLBACK_DIR\" \"$ORIGINAL_TESTCASE_DIR\" 2>>\"$OVERLAY_ERROR_LOG\"; then\n");
+        script.append("  if mount --bind \"$FALLBACK_DIR\" \"$WRITABLE_DIR\" 2>>\"$OVERLAY_ERROR_LOG\"; then\n");
         script.append("    MOUNT_MODE=\"bind\"\n");
         script.append("    return 0\n");
         script.append("  fi\n");
@@ -557,7 +590,12 @@ public class EnvScriptFactory {
         script.append("    echo \"WARNING: bind mount unavailable; running directly from copied directory $FALLBACK_DIR\" >&2\n");
         script.append("  fi\n");
         script.append("  echo \"WARNING: running directly from copied directory $FALLBACK_DIR\" >&2\n");
-        script.append("  export TESTCASE_DIR=\"$FALLBACK_DIR\"\n");
+        if (sharedCheckout && !customOnlyMode) {
+            // A copy of the entire tree must still expose the original in-container paths.
+            script.append("  echo 'ERROR: cannot mount private testcase tree' >&2\n  exit 2\n");
+        } else {
+            script.append("  export TESTCASE_DIR=\"$FALLBACK_DIR\"\n");
+        }
         script.append("}\n");
         script.append("make_writable_testcase_dir\n\n");
 
@@ -668,7 +706,7 @@ public class EnvScriptFactory {
         
         // Fix ownership of workspace files to allow host cleanup without sudo
         script.append("# Fix ownership of workspace files for host cleanup\n");
-        script.append("if [ -n \"$HOST_UID\" ] && [ -n \"$HOST_GID\" ]; then\n");
+        script.append("if [ \"$CHOWN_AFTER_CLEANUP\" != \"1\" ] && [ -n \"$HOST_UID\" ] && [ -n \"$HOST_GID\" ]; then\n");
         script.append("  chown -R \"$HOST_UID:$HOST_GID\" /workspace 2>/dev/null || true\n");
         script.append("fi\n\n");
         

@@ -384,6 +384,10 @@ public class Builder {
                     throw new IllegalArgumentException("Invalid executionMode '" + executionMode + "': expected docker, vm or consumer");
                 }
                 request.put("executionMode", executionMode);
+                com.navercorp.cubridqa.builder.tester.ShellStorage.validate(
+                    request.optString("shellStorage", "disk"), "docker".equals(executionMode)
+                        && "shell".equals(request.optString("testType", "shell"))
+                        && !request.optBoolean("buildOnly", false));
                 if ("consumer".equals(executionMode) && !request.optBoolean("buildOnly", false)) {
                     if (ConsumerPool.get() == null) {
                         throw new IllegalArgumentException("VM (regression) execution requested, but this Builder has no consumer queue "

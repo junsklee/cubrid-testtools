@@ -101,6 +101,8 @@
             const dockerRadio = document.getElementById('executionModeDocker');
             const vmRadio = document.getElementById('executionModeVm');
             const consumerRadio = document.getElementById('executionModeConsumer');
+            const storage = document.getElementById('shellStorageSection');
+            if (storage) storage.hidden = getSelectedExecutionMode() !== 'docker' || getSelectedTestType() !== 'shell';
             const note = document.getElementById('executionModeNote');
             if (!dockerRadio || !vmRadio) return;
             const sql = getSelectedTestType() === 'sql';
@@ -2122,6 +2124,9 @@
                     payload.executionMode = 'consumer';
                 } else if (!buildOnly) {
                     payload.workerIps = workers;
+                    if (getSelectedTestType() === 'shell') {
+                        payload.shellStorage = document.getElementById('shellStorage').value;
+                    }
                 }
                 if (fullSuite) {
                     payload.sqlFullSuite = true;

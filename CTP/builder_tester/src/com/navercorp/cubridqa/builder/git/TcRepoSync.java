@@ -276,6 +276,139 @@ public class TcRepoSync {
     // fetching different branches could each read the other's FETCH_HEAD and pin the wrong commit.
     private final Object baseRepoLock = new Object();
 
+    // ---- Shared read-only checkouts -------------------------------------------------------------
+    // One checkout per (commit, local branch), used by every request and run that mounts it
+    // read-only (Docker executors put a per-run overlay on top). A per-request checkout cost
+    // 14-17 s and over a GB of writes for each request (docs/perf/PLAN.md, cause 4).
+    private static final String SHARED_PREFIX = "shared_";
+    private static final String SHARED_READY_MARKER = ".ready";
+    /** Unleased shared checkouts kept for the next request (newest first). */
+    private static final int SHARED_KEEP = Math.max(1, Integer.getInteger("bt.tc.shared.keep", 3));
+    private final ConcurrentHashMap<String, Object> sharedLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, java.util.Set<String>> sharedLeases = new ConcurrentHashMap<>();
+
+    /** Directory name of the shared checkout of commit on branch. */
+    static String sharedKey(String commit, String branch) {
+        return SHARED_PREFIX + commit + "_" + java.util.UUID.nameUUIDFromBytes(
+            branch.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /**
+     * The read-only checkout of requestedCommit on requestedBranch, created on first use and then
+     * shared: nothing may write into it. requestId holds a lease on it until
+     * {@link #cleanupRequestWorkspace} is called for that request; unleased checkouts beyond the
+     * newest {@value #SHARED_KEEP} are removed then.
+     */
+    public Path prepareSharedCheckout(Logger log, String requestId, String requestedBranch, String requestedCommit)
+            throws IOException, InterruptedException {
+        String branch = normalizeRequestedBranch(requestedBranch);
+        String commit = requestedCommit == null ? "" : requestedCommit.trim();
+        if (com.navercorp.cubridqa.builder.tester.CancelledRequests.isCancelled(requestId)) {
+            throw new IOException("Request " + requestId + " was cancelled");
+        }
+        if (commit.isEmpty()) {
+            synchronized (baseRepoLock) {
+                commit = resolveBranchHead(log, branch);
+            }
+        }
+        if (!commit.matches("[a-f0-9]{40}") || requestId == null || requestId.trim().isEmpty()) {
+            throw new IOException("Shared checkout needs a request ID and full commit");
+        }
+        String safeId = sanitizeRequestId(requestId);
+        Object requestLock = requestWorkspaceLocks.computeIfAbsent(safeId, k -> new Object());
+        synchronized (requestLock) {
+            if (com.navercorp.cubridqa.builder.tester.CancelledRequests.isCancelled(requestId)) {
+                throw new IOException("Request " + requestId + " was cancelled");
+            }
+            return leaseCheckout(log, safeId, branch, commit);
+        }
+    }
+
+    private Path leaseCheckout(Logger log, String safeId, String branch, String commit)
+            throws IOException, InterruptedException {
+        String key = sharedKey(commit, branch);
+        Path root = getRequestsRoot().resolve(".shared").resolve(key);
+        Path repoRoot = root.resolve("repo");
+        Path ready = root.resolve(SHARED_READY_MARKER);
+        Object lock = sharedLocks.computeIfAbsent(key, k -> new Object());
+        synchronized (lock) {
+            java.util.Set<String> leases = sharedLeases.computeIfAbsent(key, k -> ConcurrentHashMap.newKeySet());
+            if (Files.isRegularFile(ready) && Files.isRegularFile(repoRoot.resolve(".git/HEAD"))
+                    && Files.readAllLines(ready).equals(java.util.Collections.singletonList(commit))) {
+                leases.add(safeId);
+                touch(root);
+                return repoRoot;
+            }
+            if (!leases.isEmpty()) throw new IOException("Cannot replace a leased checkout " + key);
+            Files.createDirectories(root.getParent());
+            synchronized (baseRepoLock) {
+                ensureBaseRepoHasCommit(log, branch, commit);
+            }
+            if (Files.exists(root)) {
+                // left by a creation that did not finish
+                deleteWorkspaceDir(log, root);
+            }
+            long startedMs = System.currentTimeMillis();
+            createRequestWorkspace(log, key, branch, commit, repoRoot);
+            Path temp = Files.write(root.resolve(".publishing"), (commit + "\n").getBytes("UTF-8"));
+            Files.move(temp, ready, StandardCopyOption.ATOMIC_MOVE);
+            leases.add(safeId);
+            log.info("Shared " + label() + " checkout " + key + " created in "
+                + (System.currentTimeMillis() - startedMs) + " ms");
+            return repoRoot;
+        }
+    }
+
+    private static void touch(Path dir) {
+        try {
+            Files.setLastModifiedTime(dir, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()));
+        } catch (IOException ignore) {
+        }
+    }
+
+    /** Drops requestId's leases, then removes unleased shared checkouts beyond the newest ones. */
+    private void releaseSharedCheckouts(Logger log, String safeRequestId) {
+        for (java.util.Set<String> holders : sharedLeases.values()) {
+            holders.remove(safeRequestId);
+        }
+        Path requestsRoot = getRequestsRoot().resolve(".shared");
+        if (!Files.isDirectory(requestsRoot)) {
+            return;
+        }
+        List<Path> unleased = new ArrayList<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(requestsRoot, SHARED_PREFIX + "*")) {
+            for (Path dir : stream) {
+                java.util.Set<String> holders = sharedLeases.get(dir.getFileName().toString());
+                if (Files.isDirectory(dir) && (holders == null || holders.isEmpty())) {
+                    unleased.add(dir);
+                }
+            }
+        } catch (IOException e) {
+            log.fine("Could not list shared " + label() + " checkouts: " + e.getMessage());
+            return;
+        }
+        if (unleased.size() <= SHARED_KEEP) {
+            return;
+        }
+        unleased.sort((a, b) -> Long.compare(b.toFile().lastModified(), a.toFile().lastModified()));
+        for (Path dir : unleased.subList(SHARED_KEEP, unleased.size())) {
+            String key = dir.getFileName().toString();
+            Object lock = sharedLocks.computeIfAbsent(key, k -> new Object());
+            synchronized (lock) {
+                java.util.Set<String> holders = sharedLeases.get(key);
+                if (holders != null && !holders.isEmpty()) {
+                    continue;  // taken while we were listing
+                }
+                try {
+                    Files.deleteIfExists(dir.resolve(SHARED_READY_MARKER));
+                } catch (IOException ignore) {
+                }
+                log.info("Removing unused shared " + label() + " checkout " + key);
+                deleteWorkspaceDir(log, dir);
+            }
+        }
+    }
+
     // requestId -> {local branch, commit} the base checkout is held at for that request
     private final ConcurrentHashMap<String, String[]> baseCheckouts = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> baseCheckoutTimes = new ConcurrentHashMap<>();
@@ -386,6 +519,7 @@ public class TcRepoSync {
         }
         // The lock object stays mapped: removing it let a test still waiting on it and a new caller
         // (with a fresh lock) prepare the same workspace at the same time.
+        releaseSharedCheckouts(log, safeRequestId);
     }
 
     public void cleanupStaleRequestWorkspaces(Logger log) {
@@ -400,7 +534,7 @@ public class TcRepoSync {
         long cutoff = System.currentTimeMillis() - Math.max(0L, staleAgeMillis);
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(root)) {
             for (Path requestRoot : stream) {
-                if (!Files.isDirectory(requestRoot)) {
+                if (requestRoot.getFileName().toString().equals(".shared") || !Files.isDirectory(requestRoot)) {
                     continue;
                 }
                 long lastModified = Files.getLastModifiedTime(requestRoot).toMillis();
@@ -545,7 +679,8 @@ public class TcRepoSync {
 
     private void createRequestWorkspace(Logger log, String safeRequestId, String branch, String commit, Path repoRoot)
             throws IOException, InterruptedException {
-        Path requestRoot = getRequestWorkspaceRoot(safeRequestId);
+        // repoRoot's parent: the request's directory (repo, repo-<commit>) or a shared checkout's
+        Path requestRoot = repoRoot.toAbsolutePath().getParent();
         Path baseRepoRoot = getBaseRepoRoot();
         Files.createDirectories(requestRoot);
 

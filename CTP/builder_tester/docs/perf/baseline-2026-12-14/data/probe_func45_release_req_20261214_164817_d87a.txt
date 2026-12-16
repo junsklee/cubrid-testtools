@@ -1,0 +1,83 @@
+PROBE|start|epoch=1797234865.914342067|date=2026-12-14 16:54:25
+PROBE|spec|nproc=16|model=Intel Xeon Processor (Icelake)
+PROBE|spec|sockets=16 hypervisor=16 mhz= 2100.000
+PROBE|spec|MemTotal:32649344kB MemAvailable:21357224kB Cached:19735592kB SwapCached:112840kB SwapTotal:8388604kB Dirty:440kB 
+PROBE|spec|kernel=4.18.0-553.193.1.el8_10.x86_64|os="Rocky Linux 8.10 (Green Obsidian)"
+PROBE|spec|loadavg=1.13 1.21 1.53 1/1350 178
+PROBE|mount|/|overlay overlay rw,relatime,seclabel,lowerdir=/home/jun2/docker-work/overlay2/l/UBDBNH3WLOFCPIUH2Y6ETIDR5C:/home/jun2/docker-work/overlay2/l/HUEUTUO4FSGILET37PGCMVTFGF:/home/jun2/docker-work/overlay2/
+PROBE|df|/|size_gb=798.9 avail_gb=300.5
+PROBE|mount|/workspace|/dev/vda5[/home/jun2/tmp/tester_work/test_3504105322163272375/docker_7808806211537057987] xfs    rw,relatime,seclabel,attr2,inode64,logbufs=8,logbsize=32k,noquota
+PROBE|df|/workspace|size_gb=798.9 avail_gb=300.5
+PROBE|mount|/workspace/testcases|/dev/vda5[/home/jun2/tmp/tester_work/shell_tc_requests/req_20261214_164817_d87a/repo] xfs    rw,relatime,seclabel,attr2,inode64,logbufs=8,logbsize=32k,noquota
+PROBE|df|/workspace/testcases|size_gb=798.9 avail_gb=300.5
+PROBE|mount|/workspace/testcases/shell|overlay overlay rw,relatime,seclabel,lowerdir=/workspace/testcases/shell,upperdir=/workspace/runtime/custom_script_test_1797234865605865739/upper,workdir=/workspace/runtime/custom_script_test_17972348
+PROBE|df|/workspace/testcases/shell|size_gb=798.9 avail_gb=300.5
+PROBE|mount|/tmp|tmpfs  tmpfs  rw,nosuid,nodev,relatime,seclabel,size=2097152k
+PROBE|df|/tmp|size_gb=2.0 avail_gb=2.0
+PROBE|mount|/dev/shm|shm    tmpfs  rw,nosuid,nodev,noexec,relatime,seclabel,size=2097152k
+PROBE|df|/dev/shm|size_gb=2.0 avail_gb=2.0
+PROBE|mount|/root/CUBRID|overlay[/opt/cubrid] overlay rw,relatime,seclabel,lowerdir=/home/jun2/docker-work/overlay2/l/UBDBNH3WLOFCPIUH2Y6ETIDR5C:/home/jun2/docker-work/overlay2/l/HUEUTUO4FSGILET37PGCMVTFGF:/home/jun2/docker-w
+PROBE|df|/root/CUBRID|size_gb=798.9 avail_gb=300.5
+PROBE|blk|sr0|rotational=1|sched=[mq-deadline] kyber bfq none|size_gb=0
+PROBE|blk|vda|rotational=1|sched=[none] mq-deadline kyber bfq |size_gb=859
+PROBE|overlay|metacopy=N|redirect_dir=N
+PROBE|cgroup|cpu.max/quota=-1|mem.limit=9223372036854771712
+PROBE|env|CUBRID=/root/CUBRID|CUBRID_DATABASES=/workspace/runtime/custom_script_test_1797234865605865739/databases|PWD=/workspace/testcases/shell|HOST_UID=1007
+PROBE|rel|CUBRID 11.5.0 (11.5.0.3390-d0cfb4d) (64bit release build for Linux) (Dec 11 2026 19:35:36)
+PROBE|tree|case_dir_files=16110|case_dir_mb=1406|repo_files=987|ctp_copy_mb=18|ctp_copy_files=302
+PROBE|ram|tmpfs mounted at /mnt/ramprobe
+PROBE|overlay|volatile=supported
+PROBE|storage|fsync8k.case_dir_overlay.x1000|wall=2.773|cpu=0.054|rc=0
+PROBE|storage|seq512m.case_dir_overlay|wall=0.972|cpu=0.208|rc=0
+PROBE|storage|fsync8k.workspace_bind.x1000|wall=2.494|cpu=0.046|rc=0
+PROBE|storage|seq512m.workspace_bind|wall=0.931|cpu=0.208|rc=0
+PROBE|storage|fsync8k.tmpfs.x1000|wall=0.007|cpu=0.012|rc=0
+PROBE|storage|seq512m.tmpfs|wall=0.152|cpu=0.156|rc=0
+PROBE|disk.rep1|createdb|wall=3.902|cpu=0.897|rc=0
+PROBE|disk.rep1|dbsize|apparent_mb=1537|allocated_mb=1027
+PROBE|disk.rep1|server_start|wall=3.048|cpu=0.615|rc=0
+PROBE|disk.rep1|csql_ddl_dml|wall=0.049|cpu=0.038|rc=0
+PROBE|disk.rep1|csql_x5|wall=0.052|cpu=0.056|rc=0
+PROBE|disk.rep1|server_stop|wall=1.031|cpu=0.102|rc=0
+PROBE|disk.rep1|service_stop|wall=0.044|cpu=0.055|rc=0
+PROBE|disk.rep1|deletedb|wall=0.331|cpu=0.331|rc=0
+PROBE|disk.rep1|BODY_TOTAL|wall=8.531|cpu=2.141
+PROBE|ram.rep1|createdb|wall=0.703|cpu=0.695|rc=0
+PROBE|ram.rep1|dbsize|apparent_mb=1537|allocated_mb=1027
+PROBE|ram.rep1|server_start|wall=3.047|cpu=0.603|rc=0
+PROBE|ram.rep1|csql_ddl_dml|wall=0.034|cpu=0.038|rc=0
+PROBE|ram.rep1|csql_x5|wall=0.050|cpu=0.053|rc=0
+PROBE|ram.rep1|server_stop|wall=1.032|cpu=0.096|rc=0
+PROBE|ram.rep1|service_stop|wall=0.042|cpu=0.053|rc=0
+PROBE|ram.rep1|deletedb|wall=0.322|cpu=0.334|rc=0
+PROBE|ram.rep1|BODY_TOTAL|wall=5.305|cpu=1.920
+PROBE|disk.rep2|createdb|wall=3.889|cpu=0.898|rc=0
+PROBE|disk.rep2|dbsize|apparent_mb=1537|allocated_mb=1027
+PROBE|disk.rep2|server_start|wall=3.048|cpu=0.624|rc=0
+PROBE|disk.rep2|csql_ddl_dml|wall=0.048|cpu=0.039|rc=0
+PROBE|disk.rep2|csql_x5|wall=0.051|cpu=0.054|rc=0
+PROBE|disk.rep2|server_stop|wall=1.033|cpu=0.101|rc=0
+PROBE|disk.rep2|service_stop|wall=0.039|cpu=0.049|rc=0
+PROBE|disk.rep2|deletedb|wall=0.325|cpu=0.326|rc=0
+PROBE|disk.rep2|BODY_TOTAL|wall=8.507|cpu=2.139
+PROBE|ram.rep2|createdb|wall=0.685|cpu=0.678|rc=0
+PROBE|ram.rep2|dbsize|apparent_mb=1537|allocated_mb=1027
+PROBE|ram.rep2|server_start|wall=3.047|cpu=0.592|rc=0
+PROBE|ram.rep2|csql_ddl_dml|wall=0.034|cpu=0.038|rc=0
+PROBE|ram.rep2|csql_x5|wall=0.051|cpu=0.055|rc=0
+PROBE|ram.rep2|server_stop|wall=1.032|cpu=0.097|rc=0
+PROBE|ram.rep2|service_stop|wall=0.042|cpu=0.053|rc=0
+PROBE|ram.rep2|deletedb|wall=0.338|cpu=0.348|rc=0
+PROBE|ram.rep2|BODY_TOTAL|wall=5.305|cpu=1.906
+PROBE|par4|skipped MemAvailable=20862MB
+PROBE|sqlenv|make_locale_all|wall=20.805|cpu=20.748|rc=0
+PROBE|sqlenv|createdb_basic_utf8_ram|wall=0.708|cpu=0.702|rc=0
+PROBE|sqlenv|service_start|wall=2.963|cpu=0.166|rc=0
+PROBE|sqlenv|server_start_basic|wall=2.045|cpu=0.625|rc=0
+PROBE|sqlenv|broker_restart|wall=3.330|cpu=0.170|rc=0
+PROBE|sqlenv|service_stop|wall=4.438|cpu=0.197|rc=0
+PROBE|sqlenv|deletedb_basic|wall=0.327|cpu=0.339|rc=0
+PROBE|chown|upper_before_mb=1
+PROBE|chown|skipped in the light variant (measured in the debug run)
+PROBE|end|script_wall=70.225|container_cpu=32.320
+PROBE|end|epoch=1797234936.139010824|date=2026-12-14 16:55:36

@@ -1,0 +1,50 @@
+suite: 3835 cases, 4297 GiB written, 187259 case-seconds (production, 14 December)
+threshold  on disk  of >=10 GiB (42)  of >=5 GiB  of >=2 GiB  volume on disk   case-seconds on disk
+    8192       62         36/42         54/93       61/350      948 GiB (22%)      19957 (11%)
+    4096      142         41/42         80/93      137/350     1331 GiB (31%)      32093 (17%)
+    3072      204         41/42         84/93      190/350     1514 GiB (35%)      38659 (21%)
+    2500      280         41/42         88/93      241/350     1706 GiB (40%)      43877 (23%)
+    2048      399         41/42         89/93      295/350     1945 GiB (45%)      50873 (27%)
+    2000      415         42/42         91/93      300/350     2038 GiB (47%)      52906 (28%)
+    1900      454         42/42         91/93      310/350     2104 GiB (49%)      55764 (30%)
+    1800      483         42/42         91/93      317/350     2157 GiB (50%)      58126 (31%)
+    1500      721         42/42         91/93      326/350     2460 GiB (57%)      70365 (38%)
+    1024     1288         42/42         93/93      346/350     3104 GiB (72%)      97477 (52%)
+
+bug_bts_14565            written  63.7 GiB in   935 s; stats: io 9.8 MB/s, duration 416 s, runs ? -> estimate 2038 MiB   _06_issues/_15_1h/bug_bts_14565/cases/bu
+bug_bts_14982            written  63.9 GiB in  1087 s; stats: io 165.0 MB/s, duration 431 s, runs ? -> estimate 35568 MiB   _06_issues/_14_2h/bug_bts_14982/cases/bu
+bug_bts_8078             written  34.9 GiB in  1009 s; stats: io 55.4 MB/s, duration 523 s, runs ? -> estimate 14492 MiB   _35_cherry/issue_21654_server_side_loadd
+bug_bts_8078             written  34.2 GiB in  1007 s; stats: io 54.8 MB/s, duration 528 s, runs ? -> estimate 14468 MiB   _06_issues/_12_1h/bug_bts_8078/cases/bug
+bug_bts_4823             written  17.2 GiB in   546 s; stats: io 80.5 MB/s, duration 551 s, runs ? -> estimate 22187 MiB   _06_issues/_11_1h/bug_bts_4823/cases/bug
+bug_bts_7197             written   5.4 GiB in   245 s; stats: io 17.3 MB/s, duration 572 s, runs ? -> estimate 4942 MiB   _06_issues/_12_1h/bug_bts_7197/cases/bug
+cbrd_27236_merge         written   5.6 GiB in   114 s; stats: io 53.7 MB/s, duration 118 s, runs ? -> estimate 3177 MiB   _40_guava/cbrd_27236_merge/cases/cbrd_27
+cbrd_25414               written   1.2 GiB in   479 s; stats: io 8.6 MB/s, duration 527 s, runs ? -> estimate 2272 MiB   _06_issues/_25_1h/cbrd_25414/cases/cbrd_
+bug_bts_5316             written   6.4 GiB in   317 s; stats: io 19.5 MB/s, duration 319 s, runs ? -> estimate 3114 MiB   _06_issues/_12_2h/bug_bts_5316/cases/bug
+bug_bts_12447            written   3.3 GiB in  1472 s; stats: io 5.1 MB/s, duration 1476 s, runs ? -> estimate 3783 MiB   _06_issues/_13_2h/bug_bts_12447/cases/bu
+cbrd_26944_03            written   2.2 GiB in    54 s; stats: io 37.1 MB/s, duration 58 s, runs ? -> estimate 1082 MiB   _40_guava/cbrd_26944/cbrd_26944_03/cases
+_03_check_index_normal   written   1.7 GiB in   177 s; stats: io 21.0 MB/s, duration 297 s, runs ? -> estimate 3113 MiB   _35_cherry/cbrd_22705_online_index_paral
+bug_bts_8900_5           written   1.8 GiB in    59 s; stats: io 70.5 MB/s, duration 73 s, runs ? -> estimate 2578 MiB   _06_issues/_12_2h/bug_bts_8900_5/cases/b
+bug_bts_16030            written   6.1 GiB in   204 s; stats: io 21.3 MB/s, duration 190 s, runs ? -> estimate 2022 MiB   _06_issues/_15_2h/bug_bts_16030/cases/bu
+bug_bts_5342             written   6.0 GiB in   439 s; stats: io 12.8 MB/s, duration 441 s, runs ? -> estimate 2821 MiB   _06_issues/_11_1h/bug_bts_5342/cases/bug
+
+T=4096: largest writers left on the RAM device
+   written  63.7 GiB  estimate  2038 MiB   935 s  ell/_06_issues/_15_1h/bug_bts_14565/cases/bug_bts_14565.sh
+   written   7.0 GiB  estimate  3315 MiB   160 s  db_password/cases/hide_utls_cub_admin_unloaddb_password.sh
+   written   6.7 GiB  estimate  2688 MiB   118 s  shell/_06_issues/_12_2h/bug_bts_8460/cases/bug_bts_8460.sh
+   written   6.7 GiB  estimate  3342 MiB    68 s  shell/_06_issues/_17_2h/cbrd_21503/cases/cbrd_21503.sh
+   written   6.4 GiB  estimate  3114 MiB   317 s  shell/_06_issues/_12_2h/bug_bts_5316/cases/bug_bts_5316.sh
+   written   6.1 GiB  estimate  2022 MiB   204 s  ell/_06_issues/_15_2h/bug_bts_16030/cases/bug_bts_16030.sh
+   written   6.1 GiB  estimate  1448 MiB   112 s  shell/_40_guava/cbrd_25977/cases/cbrd_25977.sh
+   written   6.0 GiB  estimate  2821 MiB   439 s  shell/_06_issues/_11_1h/bug_bts_5342/cases/bug_bts_5342.sh
+
+T=2000: largest writers left on the RAM device
+   written   6.1 GiB  estimate  1448 MiB   112 s  shell/_40_guava/cbrd_25977/cases/cbrd_25977.sh
+   written   5.8 GiB  estimate  1139 MiB   209 s  shell/_06_issues/_10_1h/bug_2870/cases/bug_2870.sh
+   written   4.2 GiB  estimate  1808 MiB   670 s  01_utility/_18_unloaddb/itrack_10012/cases/itrack_10012.sh
+   written   4.2 GiB  estimate  1801 MiB    78 s  759/hide_broker_log_runner/cases/hide_broker_log_runner.sh
+   written   4.0 GiB  estimate  1954 MiB   216 s  shell/_06_issues/_25_2h/cbrd_24483/cases/cbrd_24483.sh
+   written   3.8 GiB  estimate  1832 MiB    78 s  ell/_06_issues/_14_1h/bug_bts_11676/cases/bug_bts_11676.sh
+   written   3.7 GiB  estimate  1456 MiB    31 s  shell/_06_issues/_26_2h/cbrd_28213/cases/cbrd_28213.sh
+   written   3.6 GiB  estimate  1932 MiB    70 s  shell/_06_issues/_26_2h/cbrd_28047/cases/cbrd_28047.sh
+
+keys of one stats entry: ['avgCpuPctMean', 'avgCpuPctPeak', 'avgIoMbPerSecMean', 'avgIopsMean', 'avgMemMbMean', 'avgMemMbPeak', 'avgNetMbPerSecMean', 'cpuPeakWindow', 'dockerImageCachedCount', 'durationEwmaMs', 'durationWindow', 'failCount', 'lastUpdated', 'maxCpuPctPeak', 'maxIoMbPerSec', 'maxIops', 'maxMemMbPeak', 'maxNetMbPerSec', 'memPeakWindow', 'observationCount', 'packageCachedCount', 'passCount', 'sampleCounts', 'testKey', 'totalAttempts']

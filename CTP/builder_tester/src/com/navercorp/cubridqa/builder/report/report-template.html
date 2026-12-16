@@ -1722,6 +1722,7 @@
                             status: status,
                             flaky: flaky,
                             attempts: attempts,
+                            storageRuns: result.storageRuns || [],
                             attemptLogMetadata: attemptLogMetadata
                         };
                     }
@@ -2496,6 +2497,10 @@
                 const statusSpan = document.createElement('span');
                 statusSpan.className = statusClass;
                 statusSpan.textContent = statusText;
+                if (resultData && Array.isArray(resultData.storageRuns) && resultData.storageRuns.length) {
+                    statusSpan.textContent += ' · ' + resultData.storageRuns.map(run =>
+                        (run.storage === 'ramdisk' ? 'RAM' : run.storage) + ' ' + run.status).join(' → ');
+                }
                 statusSpan.onclick = () => viewTestLog(testName, commit);
                 cell.appendChild(statusSpan);
                 row.appendChild(cell);
@@ -2901,6 +2906,7 @@
                             commit: commitLabel,
                             file: meta.logFileName,
                             attempt: meta.attempt ? parseInt(meta.attempt, 10) : 1,
+                            storage: meta.storage,
                             status: meta.status || 'unknown'
                         });
                     });
@@ -3005,7 +3011,7 @@
                 if (isClickedCommit) content += ' <span style="font-size: 0.8rem;">(clicked)</span>';
                 content += '</h4>';
                 
-                logGroups[commit].forEach(({ file, attempt, status }) => {
+                logGroups[commit].forEach(({ file, attempt, status, storage }) => {
                     const colors = getStatusColors(status);
                     
                     content += '<div style="margin-bottom: 0.5rem;">';
@@ -3013,6 +3019,7 @@
                     content += 'style="width: 100%; padding: 0.5rem 0.75rem; border: 1px solid ' + colors.border + '; ';
                     content += 'background: ' + colors.background + '; color: ' + colors.text + '; ';
                     content += 'border-radius: 0.25rem; cursor: pointer; text-align: left; font-family: monospace; font-size: 0.85rem;">';
+                    if (storage) content += escHtml(storage === 'ramdisk' ? 'RAM disk' : storage) + ' · ';
                     content += escHtml(formatStatusText(status, attempt));
                     content += '<br><span style="font-size: 0.75rem; opacity: 0.7;">' + escHtml(file) + '</span>';
                     content += '</button>';

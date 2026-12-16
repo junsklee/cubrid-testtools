@@ -1,0 +1,238 @@
+Memory of the compressed RAM scratch (zram, arm Z) per case
+===========================================================
+15 December 2026. Scripts: ~/bt_bench/dev/zmem/{run.sh,percase.py,peaks45.py,drops45.py}.
+
+Summary
+-------
+1. Panels v1 and v2 (96 cases, this machine, 1 slot): the median case holds 7 MiB of device
+   memory, 5 of 96 hold more than 50 MiB, the largest 475 MiB; the device falls back to its
+   8-13 MiB base after every case. Both runs 48 of 48 pass (1,814 s and 1,997 s).
+2. These two panels do NOT predict the suite. On func45 the 400-case panel v3 at 8 slots peaked
+   at 3,683 MiB of device memory (limit 6,376 MiB; the device's own high-water mark 3,933 MiB
+   at 20:11), where the panel figures below would give 273 MiB typical and 1,197 MiB at worst.
+   Panel v3 holds cases that write 1.5-2 GiB of poorly compressible data each; v1/v2 hold none.
+3. The 3,683 MiB peak (125-219 s into the run) was three such cases alive together:
+   cbrd_23430, with_ddl_1 and cbrd_27236_merge (the device fell by 1.5-1.9 GiB when each
+   container was removed; at the peak 8,669 MiB stored took 3,644 MiB, ratio 2.4, against
+   20-100 for the usual case). A second group (bug_bts_9000, bug_bts_4833, reverse_desc_10001,
+   bug_bts_7642) made a 1,570 MiB peak.
+4. Estimate for 28 and 42 slots: not possible from the panels. Mean device memory in the v3 run
+   at 8 slots was 542 MiB (68 MiB per slot; 1.9 GiB at 28 slots, 2.8 GiB at 42 as a mean), but
+   the peak is set by how many of the few GiB-sized cases overlap, and longest-first starts the
+   long cases together. The curve's 16/24/32-slot runs measure it; the harness cancels a run at
+   80% of the limit (5,101 MiB) and the tester's guard keeps new runs on disk from 70%.
+
+Part 1. Panels v1 (run 009-Z-c01-zmem) and v2 (run 001-Z-c01-zmem), this machine, 1 slot
+----------------------------------------------------------------------------------------
+used MiB = peak of mm_stat mem_used during the case, above the level just before its container
+was created; orig MiB = the same for uncompressed data stored; left MiB = level 2 s after the
+container was removed, above the level before. seq = attempt number in the container name.
+
+run              case                               seq  seconds  used MiB  orig MiB base MiB left MiB
+009-Z-c01-zmem   cbrd_28328                           2     89.4     474.5     837.7      7.9      0.9
+009-Z-c01-zmem   cbrd_27071_build                     4    111.6     360.8    1277.8      9.0      0.9
+009-Z-c01-zmem   cbrd_22586                           3    102.8     126.1     786.5      8.8      0.2
+009-Z-c01-zmem   bug_bts_8065                         6     58.0      80.1    1579.9      9.9      0.6
+001-Z-c01-zmem   cbrd_25717_merge_stmt               27     20.7      57.1     421.2      8.6      0.1
+001-Z-c01-zmem   cbrd_25717_dblink                   40     18.6      35.9     366.7      8.8      0.0
+001-Z-c01-zmem   cbrd_25728                          21     40.8      32.4    1053.0      8.5      0.1
+009-Z-c01-zmem   cbrd_22786_2                        25     22.6      29.5     615.2     10.2      3.2
+001-Z-c01-zmem   bug_bts_5595                         1     43.1      24.9    2440.9     10.0      0.4
+009-Z-c01-zmem   itrack_10008                        16     21.1      20.6    2054.5     10.2      0.1
+001-Z-c01-zmem   bug_bts_15489                        9     13.3      19.8     132.8     10.8     -1.8
+001-Z-c01-zmem   cbrd_23828                          41     12.3      18.1     174.0      8.8     -0.0
+001-Z-c01-zmem   backup_restore_db                   22     31.7      14.8    1290.7      8.6     -0.0
+001-Z-c01-zmem   bug_bts_13607                        3    118.4      14.7    1286.6      9.9      0.0
+009-Z-c01-zmem   bug_bts_10634                       22     20.0      12.8    1039.7     10.2      0.1
+001-Z-c01-zmem   bug_bts_5238                        15     29.3      11.7    1033.8      8.9     -0.0
+009-Z-c01-zmem   bug_bts_12688                       26     18.2      11.4    1279.2     13.4     -3.2
+009-Z-c01-zmem   itrack_10001                        23     16.2      11.4    1032.6     10.3     -0.1
+001-Z-c01-zmem   cbrd_27163                          29     18.2      10.5    1027.8      8.8     -0.1
+001-Z-c01-zmem   bug_bts_8919                        13     19.4      10.3    1027.7      8.9     -0.1
+001-Z-c01-zmem   bug_xdbmssus2041                    10     25.2      10.3    1027.8      9.0     -0.1
+001-Z-c01-zmem   bug_bts_5096                        20     17.2      10.3    1027.8      8.5      0.0
+001-Z-c01-zmem   bug_bts_4652                        30     11.3      10.3    1027.8      8.8     -0.0
+001-Z-c01-zmem   cbrd_26446                          35     16.8      10.3    1026.8      8.8     -0.0
+001-Z-c01-zmem   bug_1562                            18     13.3      10.3    1027.7      8.8     -0.0
+009-Z-c01-zmem   cbrd_20149_recompile                13     20.4      10.2    1027.9     10.3     -0.0
+009-Z-c01-zmem   bug_bts_9002                         5    239.9      10.2    1027.7     10.0     -0.1
+009-Z-c01-zmem   bug_bts_11407                        8     44.9      10.1    1027.7     10.4     -0.1
+009-Z-c01-zmem   bug_bts_5419                        14     14.7      10.1    1027.9     10.3     -0.0
+009-Z-c01-zmem   bug_bts_1305                        18     18.0      10.1    1027.7     10.2     -0.0
+009-Z-c01-zmem   bug_bts_10357                       17      9.8      10.0    1027.6     10.3     -0.1
+009-Z-c01-zmem   bug_bts_5137                        11     28.9      10.0    1027.7     10.4     -0.0
+009-Z-c01-zmem   bug_cubridsus2560                   10     42.9       9.9    1027.6     10.5     -0.1
+009-Z-c01-zmem   cbrd_26896_b                         1    260.0       8.7     304.6      7.4      0.5
+009-Z-c01-zmem   bug_bts_9603                        12     35.8       8.0     645.6     10.4     -0.1
+001-Z-c01-zmem   cbrd_23308                          12     31.1       7.9     304.2      8.9      0.0
+001-Z-c01-zmem   bug_bts_7903                        14     30.0       7.6     643.9      8.9      0.0
+001-Z-c01-zmem   bug_bts_9617                         5    302.1       7.4     647.9      9.6     -0.1
+009-Z-c01-zmem   bug_bts_12037                       20     24.5       7.4     643.9     10.2     -0.0
+001-Z-c01-zmem   csql_write                          36     17.4       7.4     643.6      8.8     -0.0
+001-Z-c01-zmem   bug_bts_8377                        24     49.8       7.3     643.8      8.6     -0.0
+001-Z-c01-zmem   _03_shared_01                       38     11.3       7.3     643.7      8.7      0.0
+001-Z-c01-zmem   _01_incons1_sample_index_reverseindex  11     43.7       7.3     643.7      9.0     -0.1
+001-Z-c01-zmem   bug_bts_8389                        31     18.9       7.3     643.7      8.8      0.0
+001-Z-c01-zmem   _01_csql_basic                      33     18.6       7.2     643.6      8.8     -0.0
+001-Z-c01-zmem   bug_bts_6767                        46      8.9       7.2     642.6      8.9     -0.0
+009-Z-c01-zmem   _02_filtered_index                  36     11.1       7.2     644.1     10.1     -0.0
+009-Z-c01-zmem   bug_bts_7559                        24     48.3       7.1     642.8     10.2      0.0
+009-Z-c01-zmem   bug_xdbms_sus1667                   27     25.5       7.1     643.8     10.3     -0.0
+009-Z-c01-zmem   csql_print_cmd                      34     15.1       7.1     643.7     10.2     -0.0
+009-Z-c01-zmem   _02_basic_check                     46     11.4       7.1     643.6     10.0     -0.0
+009-Z-c01-zmem   bug_bts_8653                        38     13.4       7.1     643.7     10.1     -0.0
+009-Z-c01-zmem   bug_bts_8352                        40     10.8       7.1     643.8     10.1      0.0
+009-Z-c01-zmem   bug_bts_7618                        15     17.1       6.2     535.6     10.3     -0.0
+001-Z-c01-zmem   cbrd_27571                          19     20.2       6.2     528.6      8.8     -0.3
+001-Z-c01-zmem   utility_18                          16     28.5       5.8     155.7      8.9     -0.1
+001-Z-c01-zmem   cbrd_27734_expr                     43     25.3       5.0     197.2      8.8      0.1
+001-Z-c01-zmem   view01                              23     29.2       4.4     153.2      8.6      0.0
+001-Z-c01-zmem   bug_bts_10323                       25     31.6       4.3     152.4      8.6      0.0
+001-Z-c01-zmem   bug_bts_11351                       45     10.2       4.2     153.0      8.9      0.0
+001-Z-c01-zmem   loadtest                            17     23.3       4.0     152.9      8.8      0.0
+001-Z-c01-zmem   delete01                             6     80.0       4.0     156.6      9.5      0.0
+001-Z-c01-zmem   cbrd_25951                          34     20.2       3.6     151.7      8.8      0.0
+009-Z-c01-zmem   cbrd_27299_unload                   31     23.2       3.6     195.7     10.2     -0.1
+001-Z-c01-zmem   cbrd_25358                          28     65.6       3.6     152.7      8.7      0.1
+001-Z-c01-zmem   bug_bts_14335                       42     10.7       3.5     151.6      8.8     -0.0
+001-Z-c01-zmem   cbrd_24557                          39      9.9       3.5     151.6      8.8      0.0
+001-Z-c01-zmem   bug_bts_11322                       37     10.0       3.4     151.7      8.8     -0.0
+001-Z-c01-zmem   01_general                           7     68.5       3.4     151.2      9.5     -0.4
+001-Z-c01-zmem   supp15                              32     20.1       3.4     151.8      8.8      0.0
+009-Z-c01-zmem   verbose_1                            9     26.5       3.3     151.9     10.5     -0.1
+009-Z-c01-zmem   bug_bts_11092                        7     96.6       3.3     151.7     10.5     -0.2
+009-Z-c01-zmem   utility_10                          32     17.1       3.3     151.8     10.2     -0.0
+009-Z-c01-zmem   cbrd_23939                          45     10.0       3.3     151.7     10.0      0.0
+009-Z-c01-zmem   tbl_enc_11                          43     10.3       3.3     151.7     10.0      0.0
+009-Z-c01-zmem   cbrd_24964                          41     11.2       3.2     151.6     10.1     -0.1
+009-Z-c01-zmem   test05                              28     23.9       3.2     151.7     10.2      0.0
+009-Z-c01-zmem   update04                            19     23.6       3.2     151.8     10.2      0.0
+009-Z-c01-zmem   cbrd_27026                          42     12.3       3.2     151.7     10.0     -0.0
+009-Z-c01-zmem   cbrd_21022                          35     15.0       3.2     151.7     10.1     -0.0
+009-Z-c01-zmem   cbrd_24153                          44      9.6       3.2     151.7     10.0     -0.0
+009-Z-c01-zmem   cbrd_24751                          21     35.2       3.2     151.7     10.2     -0.0
+009-Z-c01-zmem   bug_bts_9980                        30     25.8       3.2     151.6     10.3     -0.1
+009-Z-c01-zmem   20448_02                            37     13.7       3.2     151.5     10.2     -0.1
+009-Z-c01-zmem   bug_bts_15940                       39      9.8       3.2     150.6     10.1     -0.0
+009-Z-c01-zmem   cbrd_23712                          33     15.2       3.2     151.6     10.2     -0.0
+009-Z-c01-zmem   dont_reuse_oid_01                   29     17.3       3.2     151.7     10.3      0.0
+001-Z-c01-zmem   keys_13                              4     88.8       3.2     151.7     10.1     -0.5
+001-Z-c01-zmem   cbrd_23947                          44     10.5       2.9     150.0      9.4     -0.5
+001-Z-c01-zmem   utility_06                          47      6.2       2.4     148.0      8.9     -0.0
+001-Z-c01-zmem   bug_bts_9623                         8    101.9       1.5      12.7      9.3     -0.2
+001-Z-c01-zmem   cbrd_27691_session                  26     37.1       0.0       0.1      8.7     -0.0
+009-Z-c01-zmem   bug_bts_15923                       48      3.3       0.0       0.1     10.0      0.0
+009-Z-c01-zmem   bug_bts_10046                       47      7.2       0.0       0.0     10.0      0.0
+001-Z-c01-zmem   bug_bts_6915                         2    253.1       0.0       0.0     10.3     -0.4
+001-Z-c01-zmem   _01_install                         48      3.5       0.0       0.0      8.8     -0.0
+
+case-runs 96   used MiB: min 0.0  median 7.1  p75 10.3  p90 20.6  max 474.5  mean 18.7  time-weighted mean of peaks 34.2
+above 50 MiB: 5   above 10 MiB: 31   sum of all peaks 1794 MiB
+highest base level between cases: 13.4 MiB
+slots 8: sum of the 8 largest peaks 1197 MiB; time-weighted mean x slots 273 MiB
+slots 16: sum of the 16 largest peaks 1334 MiB; time-weighted mean x slots 546 MiB
+slots 24: sum of the 24 largest peaks 1419 MiB; time-weighted mean x slots 820 MiB
+slots 28: sum of the 28 largest peaks 1460 MiB; time-weighted mean x slots 956 MiB
+slots 32: sum of the 32 largest peaks 1500 MiB; time-weighted mean x slots 1093 MiB
+slots 42: sum of the 42 largest peaks 1579 MiB; time-weighted mean x slots 1434 MiB
+
+Part 2. func45, panel v3 (400 cases), arm Z at 8 slots, run runs-v3/002-Z-c08-curve1
+------------------------------------------------------------------------------------
+First 885 s of the run (copied at 20:10 while it was still running; 197 of 400 cases finished).
+Episodes with device memory above 500 MiB, and the cases alive at each episode's peak:
+
+samples 885  885 s   used MiB: max 3683  mean 542  median 390   maxUsedEver 3751   minAvail 7590 MiB  swapFree 3335 -> 3093
+  seconds above 250 MiB: 503
+  seconds above 500 MiB: 327
+  seconds above 1000 MiB: 114
+  seconds above 2000 MiB: 55
+  seconds above 3000 MiB: 27
+episodes above 500 MiB: 17
+46 + 10s peak used   646 MiB orig  9105 compr   606  alive: _03_check_index_normal _03_list_partition _04_misc._04_index.itrack_10003.itrack_10003 _04_volume_recovery bug_bts_14303 cbrd_26328 cbrd_26896_b hide_utls_unloaddb_password
+64 +  7s peak used   642 MiB orig 11744 compr   596  alive: _03_list_partition _04_misc._04_index.itrack_10003.itrack_10003 _04_volume_recovery bug_bts_14303 bug_bts_16220 cbrd_26328 cbrd_26896_b hide_utls_unloaddb_password
+75 + 41s peak used  1022 MiB orig 12734 compr   956  alive: _03_list_partition _04_misc._04_index.itrack_10003.itrack_10003 bug_bts_14303 bug_bts_16030 bug_bts_16220 bug_bts_4990 cbrd_26328 cbrd_26896_b
+125 + 94s peak used  3683 MiB orig  8669 compr  3644  alive: bug_bts_13355 bug_bts_4990 cbrd_23430 cbrd_23626_port cbrd_26410 cbrd_27236_merge cbrd_27239_schema with_ddl_1
+291 + 19s peak used   732 MiB orig  6982 compr   696  alive: _01_utility._03_start_server.itrack_10003.itrack_10003 bug_bts_12850 bug_bts_13355 bug_bts_4553 bug_xdbms_sus1416 cbrd_24911 cbrd_25732 issue_22172
+330 + 11s peak used   701 MiB orig  6089 compr   679  alive: _12_shard_sample bug_bts_10851 bug_bts_13355 bug_xdbms_sus1416 cbrd_25732 isolation_rules issue_22172 json_long_body
+355 +  2s peak used   677 MiB orig  6689 compr   652  alive: _12_shard_sample bug_bts_10851 bug_bts_13355 bug_xdbms_sus1416 cbrd_25732 isolation_rules issue_22172 with_ddl_2
+363 +  4s peak used   672 MiB orig  5773 compr   650  alive: bug_bts_10851 bug_bts_13355 cbrd_25481_2 cbrd_25732 cbrd_27034_2pc issue_22172 keys_13 with_ddl_2
+372 +105s peak used  1570 MiB orig  8816 compr  1516  alive: _03_killtran _05_backupdb_01 bug_bts_13355 bug_bts_4833 bug_bts_5435 bug_bts_7642 bug_bts_8336 bug_bts_9000
+497 +  0s peak used   648 MiB orig  2992 compr   627  alive: _01_incons1_insert_rollback_update_partition _02_upgrade_01 _04_schs_lock_basic bug_bts_8900_5 bug_bts_8907 bug_bts_9623 cbrd_26944_03 cbrd_28345
+502 +  0s peak used   687 MiB orig  4275 compr   669  alive: _01_incons1_insert_rollback_update_partition _02_upgrade_01 _04_schs_lock_basic bug_bts_8612 bug_bts_8900_5 bug_bts_8907 bug_bts_9623 cbrd_26944_03
+509 +  0s peak used   697 MiB orig  5551 compr   678  alive: _01_incons1_insert_rollback_update_partition _02_upgrade_01 _04_schs_lock_basic bug_bts_8612 bug_bts_8900_5 bug_bts_8907 bug_bts_9623 cbrd_26944_03
+513 +  5s peak used   705 MiB orig  5568 compr   683  alive: _01_incons1_insert_rollback_update_partition _02_upgrade_01 _04_schs_lock_basic _09_collation_convert_01 bug_bts_8612 bug_bts_8907 bug_bts_9623 cbrd_26944_03
+556 +  0s peak used   649 MiB orig  4481 compr   635  alive: _01_schm_lock_basic_ddl _04_misc._05_query_cache.itrack_10002.itrack_10002 _05_shard_key bug_bts_13242 bug_bts_13265 bug_bts_16695 cbrd_25653_1 cbrd_26944_02
+558 + 11s peak used   708 MiB orig  5419 compr   685  alive: _01_basic_test_03 _01_incons1_sample_index_reverseindex_string _01_schm_lock_basic_ddl bug_bts_13265 bug_bts_16322 bug_xdbms_sus1188 cbrd_25650 cbrd_26944_02
+573 +  1s peak used   609 MiB orig  5426 compr   589  alive: _01_basic_test_03 _01_incons1_sample_index_reverseindex_string _01_schm_lock_basic_ddl bug_bts_13265 bug_bts_16322 bug_xdbms_sus1188 cbrd_25650 cbrd_26944_02
+658 +  0s peak used   513 MiB orig  5378 compr   489  alive: _03_syntax_check bug_bts_12217 bug_bts_14216_03_isolation_levels bug_bts_16667 bug_bts_6555 cbrd_26374_unknown cbrd_27299_cancel cbrd_27832_dirs
+
+Fall of device memory in the 8 s after each container was removed (>= 100 MiB). With 8 slots
+several containers often end within the same seconds (count in brackets), and then the same
+fall is listed for each of them: read rows with equal figures as one group, not as separate
+cases. Only rows with (0) or (1) name the case with some confidence.
+
+used fall orig fall  seconds    at s case (other containers destroyed within 6 s)
+     1922      2379    102.3     220 cbrd_23430 (1)
+     1906      3251     43.9     214 with_ddl_1 (2)
+     1537      2069     52.3     208 cbrd_27236_merge (1)
+     1056      3953     61.0     476 bug_bts_9000 (3)
+     1056      3953     54.7     476 bug_bts_4833 (3)
+      880      4898     19.2     473 reverse_desc_10001 (3)
+      649      3909     36.1     512 bug_bts_8900_5 (1)
+      649      4252     38.7     520 _02_upgrade_01 (2)
+      649      3629     22.5     519 bug_bts_8612 (2)
+      648      3634     31.9     518 cbrd_26944_03 (3)
+      555      5242     48.6     470 bug_bts_7642 (1)
+      542      2515     30.3     575 cbrd_26944_02 (4)
+      542      2515     10.5     574 bug_bts_16322 (4)
+      542      2515      8.5     575 bug_xdbms_sus1188 (4)
+      505      4438     60.0     117 bug_bts_16220 (0)
+      424      3560     15.3     659 bug_bts_6555 (4)
+      424      3560      7.6     659 _03_syntax_check (4)
+      418      2539     31.4     660 bug_bts_12217 (4)
+      352      1099     50.8     481 bug_bts_8336 (4)
+      327      3217     63.6     136 bug_bts_16030 (2)
+      327      1993    120.5     137 cbrd_26328 (2)
+      303      1572     94.4     309 cbrd_27951 (1)
+      296      1255     41.0      57 _03_check_index_normal (0)
+      255      1034     75.8     484 bug_bts_5435 (2)
+      245       595     27.4     342 json_long_body (0)
+      231      1452     48.2     567 bug_bts_16695 (3)
+      231      2269    153.8     170 _03_list_partition (1)
+      231      2269    153.7     170 cbrd_26896_b (1)
+      212       212     30.1     661 bug_bts_14216_03_isolation_levels (4)
+      204         0     24.2     566 bug_bts_13242 (3)
+      203      1178     18.1     430 cbrd_26903 (0)
+      199       541     10.7     562 _04_misc._05_query_cache.itrack_10002.itrack_10002 (4)
+      198      1327     33.1     359 _12_shard_sample (2)
+      194      3524     56.0      72 hide_utls_unloaddb_password (0)
+      192         5     43.7     564 _05_shard_key (3)
+      185      2253     19.1     652 bug_bts_8193 (3)
+      184       317     51.7     497 cbrd_28345 (0)
+      169      2388     49.9     376 bug_bts_10851 (3)
+      169      1769     35.2     377 with_ddl_2 (3)
+      166       863     62.5     486 _03_killtran (2)
+      163      1762     61.2     196 _enhance_1002 (1)
+      163      1762     59.1     196 _01_basic_01 (1)
+      159      3217    118.1     134 _04_misc._04_index.itrack_10003.itrack_10003 (3)
+      141       910     37.2     415 cbrd_25419 (4)
+      141       910     28.4     414 cbrd_27007 (2)
+      135       512     94.4     365 bug_xdbms_sus1416 (2)
+      129      2974     32.0     819 bug_bts_4321_2 (8)
+      129      2974     12.9     818 _03_like_pstmt (8)
+      129      2974      5.0     820 bug_bts_11591 (8)
+      120      1890      6.4     821 _01_utility._23_optimizedb.itrack_10001.itrack_10001 (5)
+      115      1951     24.6     790 _dev_04_spec_chars_cf (6)
+      115      1658     15.4     787 cbrd_28583 (8)
+      115      1658      6.7     787 bug_bts_7420 (8)
+      114      1734     13.5     823 bug_bts_8918 (4)
+      111       512     26.3     601 cbrd_23881_vacuumdb_dump (3)
+      110       384     44.3     602 _01_incons1_sample_index_reverseindex_string (2)
+      104      1798     27.1     842 _02_user_authorization (2)
+finished cases 197; with a fall >= 100 MiB: 57
+
+Host during the two 8-slot runs on func45 (16 cores, 31.9 GiB; ~/bt_bench/dev/curve/hostsum.py)
+------------------------------------------------------------------------------------------------
+run            seconds  cores busy  cores in iowait  MemAvailable min / median MiB  device memory max / mean MiB
+P8 (disk)        1,345        4.29             1.18                8,591 / 15,871                      24 / 20
+Z8 (first 885 s)   885        5.93             0.03                7,590 / 14,517                   3,683 / 542

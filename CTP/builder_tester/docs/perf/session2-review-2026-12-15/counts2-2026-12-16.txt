@@ -1,0 +1,42 @@
+suite: 3835 cases, 4297 GiB written, 187259 case-seconds (production, 14 December); without statistics 1
+cases with fewer than 33 runs (confidence under 0.8: estimate raised up to 1.56x): 620; learned rate 0 (10 MB/s default used): 145
+threshold | code formula: on disk, >=10 GiB, >=5 GiB, volume, case-s | simple estimate: the same                    | moved by the formula (to disk / to RAM)
+     8192 |    68  41/42  59/93   23%   11%              |    62  36/42  54/93   22%   11%              | +6 / -0
+     4096 |   150  41/42  86/93   32%   18%              |   142  41/42  80/93   31%   17%              | +8 / -0
+     3072 |   218  41/42  88/93   37%   21%              |   204  41/42  84/93   35%   21%              | +14 / -0
+     2500 |   302  41/42  89/93   41%   25%              |   280  41/42  88/93   40%   23%              | +22 / -0
+     2048 |   425  42/42  90/93   48%   29%              |   399  41/42  89/93   45%   27%              | +26 / -0
+     2000 |   440  42/42  91/93   49%   30%              |   415  42/42  91/93   47%   28%              | +25 / -0
+     1900 |   480  42/42  91/93   51%   31%              |   454  42/42  91/93   49%   30%              | +26 / -0
+     1800 |   507  42/42  91/93   52%   32%              |   483  42/42  91/93   50%   31%              | +24 / -0
+     1500 |   754  42/42  91/93   59%   39%              |   721  42/42  91/93   57%   38%              | +33 / -0
+     1024 |  1321  42/42  93/93   73%   54%              |  1288  42/42  93/93   72%   52%              | +33 / -0
+
+at 1900: cases the code keeps on disk that the simple estimate left on the RAM device: 26
+  formula   2807  simple  1832.3  runs    1  written   3.8 GiB     78 s  few runs     ell/_06_issues/_14_1h/bug_bts_11676/cases/bug_bts_11676.sh
+  formula   2778  simple  1813.7  runs    1  written   3.4 GiB     81 s  few runs     shell/_06_issues/_26_2h/cbrd_26586/cases/cbrd_26586.sh
+  formula   2769  simple  1807.8  runs    1  written   4.2 GiB    670 s  few runs     01_utility/_18_unloaddb/itrack_10012/cases/itrack_10012.sh
+  formula   2764  simple  1804.2  runs    1  written   2.6 GiB     24 s  few runs     ue_21654_server_side_loaddb/cbrd_23372/cases/cbrd_23372.sh
+  formula   2759  simple  1800.7  runs    1  written   4.2 GiB     78 s  few runs     759/hide_broker_log_runner/cases/hide_broker_log_runner.sh
+  formula   2757  simple  1799.9  runs    1  written   3.5 GiB     64 s  few runs     shell/_06_issues/_26_2h/cbrd_26903/cases/cbrd_26903.sh
+  formula   2702  simple  1764.0  runs    1  written   3.0 GiB    197 s  few runs     shell/_06_issues/_18_2h/cbrd_22484/cases/cbrd_22484.sh
+  formula   2671  simple  1743.7  runs    1  written   3.4 GiB    208 s  few runs     shell/_40_guava/cbrd_28142/cases/cbrd_28142.sh
+  formula   2629  simple  1716.0  runs    1  written   2.9 GiB     42 s  few runs     shell/_40_guava/cbrd_26857/cbrd_27576/cases/cbrd_27576.sh
+  formula   2546  simple  1662.1  runs    1  written   2.9 GiB     47 s  few runs     va/cbrd_26311/cbrd_26311_degree/cases/cbrd_26311_degree.sh
+  formula   2488  simple  1623.9  runs    1  written   2.8 GiB     90 s  few runs     shell/_06_issues/_26_2h/cbrd_28328/cases/cbrd_28328.sh
+  formula   2373  simple  1548.9  runs    1  written   2.9 GiB     78 s  few runs     shell/_06_issues/_26_2h/cbrd_26863/cases/cbrd_26863.sh
+  formula   2314  simple  1199.9  runs    3  written   0.4 GiB     45 s  few runs     shell/_40_guava/cbrd_26501/cases/cbrd_26501.sh
+  formula   2231  simple  1456.3  runs    1  written   3.7 GiB     31 s  few runs     shell/_06_issues/_26_2h/cbrd_28213/cases/cbrd_28213.sh
+  formula   2230  simple  1455.7  runs    1  written   2.5 GiB     79 s  few runs     issues/_26_2h/cbrd_26909_loaddb/cases/cbrd_26909_loaddb.sh
+  formula   2212  simple  1444.3  runs    1  written   2.9 GiB     44 s  few runs     shell/_06_issues/_26_2h/cbrd_27592/cases/cbrd_27592.sh
+  formula   2170  simple  1416.8  runs    1  written   2.8 GiB     42 s  few runs     shell/_40_guava/cbrd_28244/cases/cbrd_28244.sh
+  formula   2141  simple  1397.7  runs    1  written   2.8 GiB     32 s  few runs     ue_21654_server_side_loaddb/cbrd_23297/cases/cbrd_23297.sh
+  formula   2086  simple  1025.8  runs    2  written   0.3 GiB     25 s  few runs     shell/_06_issues/_26_2h/cbrd_27378/cases/cbrd_27378.sh
+  formula   2019  simple  1317.7  runs    1  written   2.5 GiB     32 s  few runs     shell/_40_guava/cbrd_26936/cases/cbrd_26936.sh
+  formula   2006  simple  1309.7  runs    1  written   2.2 GiB     76 s  few runs     shell/_06_issues/_26_2h/cbrd_26611/cases/cbrd_26611.sh
+  formula   1967  simple  1284.0  runs    1  written   2.0 GiB     21 s  few runs     shell/_06_issues/_26_2h/cbrd_27831/cases/cbrd_27831.sh
+  formula   1943  simple  1268.6  runs    1  written   2.9 GiB     23 s  few runs     b_predict_option_l/cases/_04_restoredb_predict_option_l.sh
+  formula   1925  simple  1256.9  runs    1  written   2.4 GiB     88 s  few runs     shell/_06_issues/_26_2h/cbrd_26861/cases/cbrd_26861.sh
+  formula   1911  simple  1247.6  runs    1  written   3.0 GiB    166 s  few runs     shell/_06_issues/_26_2h/cbrd_27151/cases/cbrd_27151.sh
+  formula   1904  simple   791.9  runs    5  written   1.1 GiB     69 s  few runs     shell/_06_issues/_26_2h/cbrd_26777/cases/cbrd_26777.sh
+the other way: 0

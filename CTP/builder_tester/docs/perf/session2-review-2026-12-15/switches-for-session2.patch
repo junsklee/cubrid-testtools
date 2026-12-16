@@ -1,0 +1,436 @@
+diff --git a/CTP/builder_tester/conf/tester.conf b/CTP/builder_tester/conf/tester.conf
+index b88184a..3db2962 100644
+--- a/CTP/builder_tester/conf/tester.conf
++++ b/CTP/builder_tester/conf/tester.conf
+@@ -152,6 +152,35 @@ keep_failed_containers=false
+ docker_enforce_cpu_limits=false
+ docker_enforce_memory_limits=false
+ 
++# What the tester reserves for a test's memory when it admits it (off by default).
++#   predicted (default): the builder's prediction, which is the test's mean memory once the
++#                        profile is trained (measured on func45: below the real peak in 40 of 48
++#                        cases, by up to 4x).
++#   peak:                at least this tester's observed peak for the test x the factor below, so
++#                        tests whose peaks do not fit together are not started together.
++# The factor is 1.0 on purpose: reserving 2 x peak would have left room for only about 14 of the
++# 23 containers the production suite runs at once (docs/perf/PLAN.md, section 2).
++#admission_memory_source=peak
++#admission_memory_peak_factor=1.0
++
++# Skip disk sync on a shell run's scratch layer (off by default). The run's overlay is mounted
++# with the overlayfs option "volatile": fsync and fdatasync on files the case writes return at
++# once and the data is written back in the background. The files stay on the real disk, so free
++# space is what the case would see anyway. Nothing of a run's scratch layer is kept after the run,
++# so only a host crash during a run can lose anything, and that run is lost either way.
++# Writes opened with O_SYNC are not affected on the RHEL 8 kernel. Falls back to the normal
++# mount when the kernel refuses the option.
++#shell_overlay_volatile=true
++
++# Host directory for each shell run's scratch layer (the overlay's upper layer and the run's
++# databases), instead of the tester's work directory. Meant for a filesystem on a compressed RAM
++# block device (zram): freshly formatted database volumes are almost all zeros and take close to
++# no memory there, writes never reach the disk, and free space is the size the device presents.
++# The tester's user must be able to write to it. One subdirectory per run, removed after the run.
++# If the directory is missing or not writable the run stays on the work directory.
++# Not used for RAM-disk runs or keep-alive containers.
++#shell_scratch_dir=/mnt/bt_scratch
++
+ # Resource limit override values (optional)
+ # If set, these override predicted demand values
+ # Leave commented/unset to use predicted demand when enforcement is enabled
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderConfig.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderConfig.java
+index 7cd5383..66f18c2 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderConfig.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderConfig.java
+@@ -1222,6 +1222,39 @@ public class BuilderConfig {
+         return "peak".equalsIgnoreCase(properties.getProperty("docker_memory_limit_source", "predicted").trim());
+     }
+ 
++    /**
++     * shell_overlay_volatile=true: Docker shell runs mount their scratch overlay with the overlayfs
++     * "volatile" option, which skips fsync on it. Unlike a RAM disk the files stay on disk, so free
++     * space is unchanged. Off by default; see conf/tester.conf.
++     */
++    public boolean isShellOverlayVolatile() {
++        return Boolean.parseBoolean(properties.getProperty("shell_overlay_volatile", "false").trim());
++    }
++
++    /**
++     * shell_scratch_dir: host directory that holds each Docker shell run's scratch layer (the
++     * overlay's upper layer and the run's databases) instead of the tester's work directory.
++     * Meant for a filesystem on a compressed RAM block device. Empty (default): unchanged.
++     */
++    public String getShellScratchDir() {
++        return properties.getProperty("shell_scratch_dir", "").trim();
++    }
++
++    /**
++     * admission_memory_source: what the tester reserves for a test's memory when it admits it.
++     * "predicted" (default, unchanged) is the builder's prediction, which at high confidence is the
++     * test's mean memory. "peak" raises it to the tester's own observed peak for the test x
++     * admission_memory_peak_factor, so that tests whose peaks would not fit together are not
++     * started together. Tests the tester has not measured keep the prediction.
++     */
++    public boolean isAdmissionMemoryFromPeak() {
++        return "peak".equalsIgnoreCase(properties.getProperty("admission_memory_source", "predicted").trim());
++    }
++
++    public double getAdmissionMemoryPeakFactor() {
++        return Double.parseDouble(properties.getProperty("admission_memory_peak_factor", "1.0").trim());
++    }
++
+     public double getDockerMemoryLimitPeakFactor() {
+         return Double.parseDouble(properties.getProperty("docker_memory_limit_peak_factor", "2.0").trim());
+     }
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/EnvScriptFactory.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/EnvScriptFactory.java
+index e3ab44a..5b4e1fe 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/EnvScriptFactory.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/EnvScriptFactory.java
+@@ -554,7 +554,10 @@ public class EnvScriptFactory {
+ 
+         script.append("make_writable_testcase_dir() {\n");
+         script.append("  mkdir -p \"$TEST_RUNTIME_DIR/upper\" \"$TEST_RUNTIME_DIR/work\" \"$TEST_RUNTIME_DIR/merged\"\n");
+-        script.append("  if mount -t overlay overlay -o lowerdir=\"$WRITABLE_DIR\",upperdir=\"$TEST_RUNTIME_DIR/upper\",workdir=\"$TEST_RUNTIME_DIR/work\" \"$TEST_RUNTIME_DIR/merged\" 2>>\"$OVERLAY_ERROR_LOG\"; then\n");
++        // shell_overlay_volatile (tester.conf, off by default): the run's scratch layer is mounted
++        // with overlayfs "volatile", so fsync on files a case writes there returns at once while the
++        // files stay on the real disk with its real free space. Falls back to a normal mount.
++        script.append("  if { [ \"$BT_OVERLAY_VOLATILE\" = \"1\" ] && mount -t overlay overlay -o volatile,lowerdir=\"$WRITABLE_DIR\",upperdir=\"$TEST_RUNTIME_DIR/upper\",workdir=\"$TEST_RUNTIME_DIR/work\" \"$TEST_RUNTIME_DIR/merged\" 2>/dev/null && echo \"overlay: volatile (fsync skipped on the run's scratch layer)\"; } || mount -t overlay overlay -o lowerdir=\"$WRITABLE_DIR\",upperdir=\"$TEST_RUNTIME_DIR/upper\",workdir=\"$TEST_RUNTIME_DIR/work\" \"$TEST_RUNTIME_DIR/merged\" 2>>\"$OVERLAY_ERROR_LOG\"; then\n");
+         script.append("    if mount --bind \"$TEST_RUNTIME_DIR/merged\" \"$WRITABLE_DIR\" 2>>\"$OVERLAY_ERROR_LOG\"; then\n");
+         script.append("      MOUNT_MODE=\"overlay\"\n");
+         script.append("      return 0\n");
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/OptimizedDockerExecutor.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/OptimizedDockerExecutor.java
+index 316074b..05d3a62 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/OptimizedDockerExecutor.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/OptimizedDockerExecutor.java
+@@ -411,6 +411,18 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
+             dockerCommand.add("--tmpfs");
+             dockerCommand.add("/workspace/runtime:rw,exec,nosuid,nodev,size=2g,mode=0755");
+         }
++        // shell_scratch_dir (off by default): the run's scratch layer on another host filesystem
++        final Path scratchDir = request.isRamDisk() || keepAlive ? null
++            : ShellScratch.create(config.getShellScratchDir(), dockerWorkDir.getFileName().toString(), testLogger);
++        if (scratchDir != null) {
++            dockerCommand.add("-v");
++            dockerCommand.add(scratchDir.toString() + ":/workspace/runtime");
++            testLogger.info("Scratch layer on " + scratchDir);
++        }
++        if (config.isShellOverlayVolatile()) {
++            dockerCommand.add("-e");
++            dockerCommand.add("BT_OVERLAY_VOLATILE=1");
++        }
+         
+         // Volume mounts
+         dockerCommand.add("-v");
+@@ -489,6 +501,7 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
+             testLogger.severe("Docker test timeout");
+             // Attempt to stop and remove the container if it's still running
+             DockerCtl.safeKillAndRemove(containerName, testLogger);
++            ShellScratch.remove(scratchDir, dockerImage, testLogger);
+             DockerStatsCollector.StatsSummary summary = stopCollector(statsCollector);
+             outputGobbler.join(2000);
+             Path timeoutLog = EnvScriptFactory.saveTimedOutLog(
+@@ -508,6 +521,7 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
+         outputGobbler.join(2000);
+         String dockerOutput = outputGobbler.getOutput();
+         testLogger.info("Docker test completed with exit code: " + exitCode);
++        ShellScratch.remove(scratchDir, dockerImage, testLogger);   // the container is gone; its scratch layer goes with it
+         DockerStatsCollector.StatsSummary statsSummary = stopCollector(statsCollector);
+ 
+         String requestIdForLogs = RequestContext.getRequestId();
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/ShellScratch.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/ShellScratch.java
+new file mode 100644
+index 0000000..9bc8e64
+--- /dev/null
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/ShellScratch.java
+@@ -0,0 +1,78 @@
++package com.navercorp.cubridqa.builder.exec;
++
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.Paths;
++import java.util.Comparator;
++import java.util.logging.Logger;
++import java.util.stream.Stream;
++
++/**
++ * shell_scratch_dir: a host directory, usually on another filesystem (for example a compressed
++ * RAM block device), that holds each Docker shell run's scratch layer instead of the tester's
++ * work directory. One subdirectory per run, mounted at /workspace/runtime and removed after the
++ * run. When the directory is missing or not writable the run stays on the work directory.
++ */
++public final class ShellScratch {
++    private ShellScratch() {}
++
++    /** The run's scratch directory under {@code root}, or null to stay on the work directory. */
++    public static Path create(String root, String runName, Logger logger) {
++        if (root == null || root.trim().isEmpty() || runName == null || runName.isEmpty()
++                || runName.contains("/") || runName.contains("..")) {
++            return null;
++        }
++        Path base = Paths.get(root.trim());
++        if (!Files.isDirectory(base) || !Files.isWritable(base)) {
++            logger.warning("shell_scratch_dir " + base + " is missing or not writable; the run's scratch layer stays on the work directory");
++            return null;
++        }
++        try {
++            return Files.createDirectories(base.resolve(runName));
++        } catch (IOException | RuntimeException e) {
++            logger.warning("Could not create a scratch directory under " + base + ": " + e.getMessage());
++            return null;
++        }
++    }
++
++    /**
++     * Removes the run's scratch directory. A killed container can leave files of another owner
++     * behind; those are removed through a short container of {@code dockerImage} (null: not tried).
++     * What still cannot be removed is reported, not fatal.
++     */
++    public static void remove(Path dir, String dockerImage, Logger logger) {
++        if (dir == null || !Files.exists(dir)) return;
++        deleteTree(dir);
++        if (Files.exists(dir) && dockerImage != null && !dockerImage.isEmpty()) {
++            try {
++                Process p = new ProcessBuilder("docker", "run", "--rm", "--network", "none", "--entrypoint", "/bin/sh",
++                        "-v", dir.toString() + ":/scratch", dockerImage, "-c", "find /scratch -mindepth 1 -delete")
++                        .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(new java.io.File("/dev/null"))).start();
++                if (!p.waitFor(120, java.util.concurrent.TimeUnit.SECONDS)) p.destroyForcibly();
++            } catch (IOException | RuntimeException e) {
++                logger.fine("Scratch cleanup through a container failed: " + e.getMessage());
++            } catch (InterruptedException e) {
++                Thread.currentThread().interrupt();
++            }
++            deleteTree(dir);
++        }
++        if (Files.exists(dir)) {
++            logger.warning("Scratch directory not fully removed: " + dir);
++        }
++    }
++
++    private static void deleteTree(Path dir) {
++        try (Stream<Path> walk = Files.walk(dir)) {
++            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
++                try {
++                    Files.deleteIfExists(p);
++                } catch (IOException | RuntimeException ignore) {
++                    // the caller checks what is left
++                }
++            });
++        } catch (IOException | RuntimeException ignore) {
++            // the caller checks what is left
++        }
++    }
++}
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/PeakAdmissionTest.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/PeakAdmissionTest.java
+new file mode 100644
+index 0000000..33762ca
+--- /dev/null
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/PeakAdmissionTest.java
+@@ -0,0 +1,82 @@
++package com.navercorp.cubridqa.builder.test;
++
++import com.navercorp.cubridqa.builder.BuilderConfig;
++import com.navercorp.cubridqa.builder.tester.demand.PredictedDemand;
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.io.File;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++
++/**
++ * admission_memory_source=peak: the tester reserves a test's observed peak memory instead of the
++ * predicted mean. Checks the demand arithmetic and that the switch is off unless configured.
++ */
++public class PeakAdmissionTest {
++    static final long MIB = 1024L * 1024L;
++
++    public static void main(String[] args) throws Exception {
++        System.out.println("=== PeakAdmissionTest Suite ===");
++        raisesTotalAndPhases();
++        neverLowers();
++        defaultsAreTheOldBehaviour();
++        System.out.println("All PeakAdmission tests passed");
++    }
++
++    static void raisesTotalAndPhases() {
++        JSONObject predicted = new JSONObject().put("durationMs", 60000).put("cpuMillicores", 500)
++            .put("memMb", 1755.4).put("confidence", 0.998)
++            .put("phases", new JSONArray()
++                .put(new JSONObject().put("name", "setup").put("durationMs", 10000).put("memBytes", 200 * MIB))
++                .put(new JSONObject().put("name", "run").put("durationMs", 50000).put("memBytes", 1755 * MIB)));
++        PredictedDemand mean = PredictedDemand.fromRequest(new JSONObject().put("predicted", predicted), null);
++        PredictedDemand peak = mean.withMemBytesAtLeast(7163 * MIB);
++        check(peak != mean && peak.getMemBytes() == 7163 * MIB, "the reservation is raised from the 1,755 MiB mean to the 7,163 MiB peak");
++        check(peak.getPhases().size() == 2 && peak.getPhases().get(0).memBytes == 7163 * MIB
++            && peak.getPhases().get(1).memBytes == 7163 * MIB, "every phase reserves the peak, because the tracker reserves by phase");
++        check(peak.getDurationMs() == mean.getDurationMs() && peak.getCpuMillicores() == mean.getCpuMillicores()
++            && peak.getIops() == mean.getIops() && peak.getConfidence() == mean.getConfidence()
++            && peak.getPhases().get(1).durationMs == 50000, "nothing but memory changes");
++        check(mean.getMemBytes() == (long) (1755.4 * MIB), "the original demand is untouched");
++    }
++
++    static void neverLowers() {
++        PredictedDemand d = PredictedDemand.fromRequest(new JSONObject().put("predicted",
++            new JSONObject().put("durationMs", 1000).put("memMb", 900)), null);
++        check(d.withMemBytesAtLeast(500 * MIB) == d, "a peak below the prediction changes nothing");
++        check(d.withMemBytesAtLeast(0) == d, "no observed peak changes nothing");
++    }
++
++    static void defaultsAreTheOldBehaviour() throws Exception {
++        File dir = Files.createTempDirectory("peak_admission_test").toFile();
++        File conf = new File(dir, "tester.conf");
++        File src = new File(dir, "cubrid_src");
++        File tc = new File(dir, "shell_tc");
++        src.mkdirs();
++        tc.mkdirs();
++        String base = "listen_port=18090\ncubrid_src_dir=" + src.getAbsolutePath() + "\nshell_tc_dir=" + tc.getAbsolutePath() + "\n";
++        try {
++            Files.write(conf.toPath(), base.getBytes(StandardCharsets.UTF_8));
++            BuilderConfig off = new BuilderConfig(conf.getAbsolutePath());
++            check(!off.isAdmissionMemoryFromPeak(), "admission uses the prediction unless admission_memory_source=peak");
++            check(off.getAdmissionMemoryPeakFactor() == 1.0, "the peak itself is reserved by default, not a multiple");
++            Files.write(conf.toPath(), (base + "admission_memory_source=peak\nadmission_memory_peak_factor=1.1\n")
++                .getBytes(StandardCharsets.UTF_8));
++            BuilderConfig on = new BuilderConfig(conf.getAbsolutePath());
++            check(on.isAdmissionMemoryFromPeak() && on.getAdmissionMemoryPeakFactor() == 1.1, "the switch and its factor are read from the configuration");
++        } finally {
++            conf.delete();
++            src.delete();
++            tc.delete();
++            dir.delete();
++        }
++    }
++
++    private static void check(boolean condition, String what) {
++        if (!condition) {
++            throw new AssertionError("FAILED: " + what);
++        }
++        System.out.println("  ok: " + what);
++    }
++}
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/ShellScratchTest.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/ShellScratchTest.java
+new file mode 100644
+index 0000000..5b9caeb
+--- /dev/null
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/ShellScratchTest.java
+@@ -0,0 +1,39 @@
++package com.navercorp.cubridqa.builder.test;
++
++import com.navercorp.cubridqa.builder.exec.ShellScratch;
++
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.logging.Logger;
++
++/** shell_scratch_dir: one directory per run under the configured root, off when unusable. */
++public class ShellScratchTest {
++    public static void main(String[] args) throws Exception {
++        System.out.println("=== ShellScratchTest Suite ===");
++        Logger log = Logger.getLogger("ShellScratchTest");
++        Path root = Files.createTempDirectory("shell_scratch_test");
++        try {
++            check(ShellScratch.create("", "docker_1", log) == null, "no shell_scratch_dir: the run stays on the work directory");
++            check(ShellScratch.create(root.resolve("missing").toString(), "docker_1", log) == null, "a missing directory is not used");
++            check(ShellScratch.create(root.toString(), "../x", log) == null && ShellScratch.create(root.toString(), "a/b", log) == null,
++                "a run name that leaves the root is refused");
++            Path run = ShellScratch.create(root.toString(), "docker_123", log);
++            check(run != null && Files.isDirectory(run) && run.getParent().equals(root), "one directory per run under the root");
++            Files.createDirectories(run.resolve("case_1/upper/db"));
++            Files.write(run.resolve("case_1/upper/db/vol"), new byte[4096]);
++            ShellScratch.remove(run, null, log);
++            check(!Files.exists(run) && Files.isDirectory(root), "the run's directory is removed with its contents, the root stays");
++            ShellScratch.remove(run, null, log);
++            ShellScratch.remove(null, null, log);
++            check(true, "removing a directory that is gone, or none, does nothing");
++        } finally {
++            Files.deleteIfExists(root);
++        }
++        System.out.println("All ShellScratch tests passed");
++    }
++
++    private static void check(boolean condition, String what) {
++        if (!condition) throw new AssertionError("FAILED: " + what);
++        System.out.println("  ok: " + what);
++    }
++}
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/tester/TestOrchestrator.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/tester/TestOrchestrator.java
+index 6a439f5..1141135 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/tester/TestOrchestrator.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/tester/TestOrchestrator.java
+@@ -157,10 +157,11 @@ public class TestOrchestrator {
+         // Extract predicted demand from request
+         // Pass null for NodeHardware since TestOrchestrator doesn't have access to it
+         // This will use conservative defaults if no prediction is provided
+-        PredictedDemand demand = PredictedDemand.fromRequest(request, null);
++        PredictedDemand predictedDemand = PredictedDemand.fromRequest(request, null);
+ 
+         // Wait for resources and admit to tracker (prevents TOCTOU overload)
+-        boolean heavyTest = isHeavyTest(demand);
++        boolean heavyTest = isHeavyTest(predictedDemand);   // classified on the prediction, as before
++        final PredictedDemand demand = admissionDemand(testKey, predictedDemand, testLogger);
+         
+         // Use timeout from request if available, otherwise default to 24 hours
+         long reqTimeoutSec = request.optLong("timeout", 0);
+@@ -545,6 +546,30 @@ public class TestOrchestrator {
+         runs.put(row);
+     }
+ 
++    /**
++     * The demand the tester reserves for a test. With admission_memory_source=peak the memory is
++     * raised to the tester's observed peak for the test (x admission_memory_peak_factor): the
++     * builder's prediction is a mean at high confidence and understates what the test needs at
++     * its peak. Default (predicted): unchanged.
++     */
++    private PredictedDemand admissionDemand(String testKey, PredictedDemand demand, Logger logger) {
++        if (!config.isAdmissionMemoryFromPeak() || testStatsStore == null) return demand;
++        try {
++            com.navercorp.cubridqa.builder.tester.stats.TestStats stats = testStatsStore.getStats(testKey);
++            double peakMb = stats != null ? stats.getMaxMemMbPeak() : -1;
++            if (peakMb <= 0) return demand;
++            long reserve = (long) (peakMb * config.getAdmissionMemoryPeakFactor() * 1024.0 * 1024.0);
++            PredictedDemand raised = demand.withMemBytesAtLeast(reserve);
++            if (raised != demand) {
++                logger.fine(String.format("Admission memory from observed peak %.1f MB: reserving %d MB instead of %d MB",
++                        peakMb, raised.getMemBytes() / (1024 * 1024), demand.getMemBytes() / (1024 * 1024)));
++            }
++            return raised;
++        } catch (RuntimeException e) {
++            return demand;
++        }
++    }
++
+     /** The tester's observed memory peak for a test (MiB), or -1; only read for peak limits. */
+     private double observedPeakMemMb(String testKey) {
+         if (!config.isDockerEnforceMemoryLimits() || !config.isDockerMemoryLimitFromPeak() || testStatsStore == null) return -1;
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/tester/demand/PredictedDemand.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/tester/demand/PredictedDemand.java
+index 78d50d6..8609170 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/tester/demand/PredictedDemand.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/tester/demand/PredictedDemand.java
+@@ -249,6 +249,26 @@ public class PredictedDemand {
+ 
+     // Getters
+ 
++    /**
++     * This demand with its memory raised to at least {@code minBytes}, in the total and in every
++     * phase (the tracker reserves by phase when phases exist). Used when the tester admits by a
++     * test's observed peak instead of the predicted mean (admission_memory_source=peak).
++     */
++    public PredictedDemand withMemBytesAtLeast(long minBytes) {
++        if (minBytes <= memBytes && phases.isEmpty()) return this;
++        List<Phase> raised = new ArrayList<>();
++        boolean changed = minBytes > memBytes;
++        for (Phase ph : phases) {
++            if (ph.memBytes < minBytes) changed = true;
++            raised.add(new Phase(ph.name, ph.durationMs, ph.cpuMillicores, Math.max(ph.memBytes, minBytes),
++                    ph.ioBytesPerSec, ph.ioReadBytesPerSec, ph.ioWriteBytesPerSec, ph.iops, ph.netBytesPerSec));
++        }
++        if (!changed) return this;
++        return new PredictedDemand(durationMs, cpuMillicores, Math.max(memBytes, minBytes), ioBytesPerSec,
++                ioReadBytesPerSec, ioWriteBytesPerSec, iops, netBytesPerSec, confidence, confidenceCpu,
++                confidenceMem, confidenceIo, confidenceNet, confidenceIops, raised, hasExplicitPrediction);
++    }
++
+     public long getDurationMs() {
+         return durationMs;
+     }

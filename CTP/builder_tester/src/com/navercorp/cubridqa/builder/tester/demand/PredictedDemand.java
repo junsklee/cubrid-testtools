@@ -249,6 +249,26 @@ public class PredictedDemand {
 
     // Getters
 
+    /**
+     * This demand with its memory raised to at least {@code minBytes}, in the total and in every
+     * phase (the tracker reserves by phase when phases exist). Used when the tester admits by a
+     * test's observed peak instead of the predicted mean (admission_memory_source=peak).
+     */
+    public PredictedDemand withMemBytesAtLeast(long minBytes) {
+        if (minBytes <= memBytes && phases.isEmpty()) return this;
+        List<Phase> raised = new ArrayList<>();
+        boolean changed = minBytes > memBytes;
+        for (Phase ph : phases) {
+            if (ph.memBytes < minBytes) changed = true;
+            raised.add(new Phase(ph.name, ph.durationMs, ph.cpuMillicores, Math.max(ph.memBytes, minBytes),
+                    ph.ioBytesPerSec, ph.ioReadBytesPerSec, ph.ioWriteBytesPerSec, ph.iops, ph.netBytesPerSec));
+        }
+        if (!changed) return this;
+        return new PredictedDemand(durationMs, cpuMillicores, Math.max(memBytes, minBytes), ioBytesPerSec,
+                ioReadBytesPerSec, ioWriteBytesPerSec, iops, netBytesPerSec, confidence, confidenceCpu,
+                confidenceMem, confidenceIo, confidenceNet, confidenceIops, raised, hasExplicitPrediction);
+    }
+
     public long getDurationMs() {
         return durationMs;
     }

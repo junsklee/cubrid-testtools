@@ -1,0 +1,41 @@
+containers 3861 matched 3861 unmatched 0 ambiguous names 10
+
+measured >= 2048 MiB: 351 cases, 2019 GiB of 4310
+  estimate >=   512 MiB flags 2117 cases; of the heavy: 351 of 351; flagged volume 3775 GiB (88%)
+  estimate >=  1024 MiB flags 1291 cases; of the heavy: 347 of 351; flagged volume 3108 GiB (72%)
+  estimate >=  2048 MiB flags  401 cases; of the heavy: 295 of 351; flagged volume 1946 GiB (45%)
+  estimate >=  4096 MiB flags  144 cases; of the heavy: 139 of 351; flagged volume 1340 GiB (31%)
+  estimate >=  8192 MiB flags   63 cases; of the heavy:  62 of 351; flagged volume 953 GiB (22%)
+
+measured >= 5120 MiB: 93 cases, 1251 GiB of 4310
+  estimate >=   512 MiB flags 2117 cases; of the heavy:  93 of  93; flagged volume 3775 GiB (88%)
+  estimate >=  1024 MiB flags 1291 cases; of the heavy:  93 of  93; flagged volume 3108 GiB (72%)
+  estimate >=  2048 MiB flags  401 cases; of the heavy:  89 of  93; flagged volume 1946 GiB (45%)
+  estimate >=  4096 MiB flags  144 cases; of the heavy:  80 of  93; flagged volume 1340 GiB (31%)
+  estimate >=  8192 MiB flags   63 cases; of the heavy:  54 of  93; flagged volume 953 GiB (22%)
+
+measured >= 10240 MiB: 42 cases, 901 GiB of 4310
+  estimate >=   512 MiB flags 2117 cases; of the heavy:  42 of  42; flagged volume 3775 GiB (88%)
+  estimate >=  1024 MiB flags 1291 cases; of the heavy:  42 of  42; flagged volume 3108 GiB (72%)
+  estimate >=  2048 MiB flags  401 cases; of the heavy:  41 of  42; flagged volume 1946 GiB (45%)
+  estimate >=  4096 MiB flags  144 cases; of the heavy:  41 of  42; flagged volume 1340 GiB (31%)
+  estimate >=  8192 MiB flags   63 cases; of the heavy:  36 of  42; flagged volume 953 GiB (22%)
+
+top 15 by measured: case, measured MiB, estimate MiB, ratio
+  bug_bts_14982                               65440    35568  0.54
+  bug_bts_14565                               65254     2038  0.03
+  bug_bts_9419                                42628    30019  0.70
+  _35_cherry.issue_21654_server_side_loaddb.loaddb_CS._06_issues._12_1h.bug_bts_8078.bug_bts_8078    35759    14492  0.41
+  _06_issues._12_1h.bug_bts_8078.bug_bts_8078    35016    14468  0.41
+  bug_bts_8347                                34141     9539  0.28
+  _06_issues._12_2h.bug_bts_6479.bug_bts_6479    32047    16445  0.51
+  bug_xdbms913                                31067    37541  1.21
+  _35_cherry.issue_21654_server_side_loaddb.loaddb_CS._06_issues._12_2h.bug_bts_6479.bug_bts_6479    30751    15983  0.52
+  _35_cherry.issue_21654_server_side_loaddb.loaddb_CS._35_cherry.issue_21506_online_index.cbrd_22477_unload.cbrd_22477_unload    29426    11974  0.41
+  _35_cherry.issue_21506_online_index.cbrd_22477_unload.cbrd_22477_unload    28198    14623  0.52
+  _06_issues._14_1h.bug_bts_12913.bug_bts_12913    24233    11917  0.49
+  bug_bts_6867                                22736    31339  1.38
+  _01_utility._07_addvoldb.itrack_10003.itrack_10003    22416    23723  1.06
+  check_option                                22137    18248  0.82
+
+ratio estimate/measured for cases >= 1 GiB (n=1276): p10 0.50 median 1.05 p90 1.46

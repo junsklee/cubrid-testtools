@@ -1,0 +1,9 @@
+samples 8201 unknown-case container-samples 38728
+budget (tester capacity) 25507 MiB
+profile mean (today: predicted.memMb)    reserved MiB p50  12688 p90  22132 max  36652 | share of time over budget  5.0% | avg slots that would fit 23.7
+profile peak x1.0                        reserved MiB p50  22203 p90  28538 max  38523 | share of time over budget 24.2% | avg slots that would fit 23.2
+profile peak x1.1                        reserved MiB p50  24424 p90  31392 max  42376 | share of time over budget 40.8% | avg slots that would fit 22.5
+profile peak x1.5                        reserved MiB p50  33305 p90  42808 max  57785 | share of time over budget 84.6% | avg slots that would fit 18.4
+profile peak x2.0                        reserved MiB p50  44407 p90  57077 max  77047 | share of time over budget 97.5% | avg slots that would fit 14.1
+measured cgroup usage incl. page cache: p50 23723 p90 26508 max 27356 MiB; host available p10 10071 min 3573 MiB
+seconds with host available < 6 GiB: 51 (0.6%); in those: containers mean 26.0, sum of profile peaks mean 32972 MiB, sum of means 20625 MiB

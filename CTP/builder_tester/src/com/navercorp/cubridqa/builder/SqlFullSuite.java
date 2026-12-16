@@ -1,5 +1,9 @@
 package com.navercorp.cubridqa.builder;
 
+import com.navercorp.cubridqa.builder.exec.SqlBatch;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -38,18 +42,39 @@ public final class SqlFullSuite {
         return second < 0 ? casePath : casePath.substring(0, second);
     }
 
-    /** One shard: whole top-level directories, run as one CTP SQL run. */
+    /**
+     * The unit a time-planned shard is made of: the case's first directory below its top-level one,
+     * sql/_36_guava/cbrd_27299 for sql/_36_guava/cbrd_27299/cases/x.sql (sql/_01_x/cases for a case
+     * right under a top-level directory). On func45's suite the largest unit is 2.4 min of case
+     * time, against 9.9 min for the largest top-level directory.
+     */
+    public static String unitOf(String casePath) {
+        String[] p = casePath.split("/");
+        if (p.length < 4) {
+            return topLevelDir(casePath);
+        }
+        return p[0] + "/" + p[1] + "/" + p[2];
+    }
+
+    /** One shard: whole top-level directories (or, time-planned, units below them), run as one CTP SQL run. */
     public static final class Shard {
         public final int index;          // 1-based
         public final int of;
-        public final List<String> dirs;  // sorted
+        public final List<String> dirs;  // sorted: sql/_x, or sql/_x/y when only part of sql/_x is in this shard
         public final List<String> cases; // sorted
+        /** Predicted wall time of the shard (case times + fixed cost), -1 when not planned by time. */
+        public final long predictedMs;
 
         Shard(int index, int of, List<String> dirs, List<String> cases) {
+            this(index, of, dirs, cases, -1);
+        }
+
+        Shard(int index, int of, List<String> dirs, List<String> cases, long predictedMs) {
             this.index = index;
             this.of = of;
             this.dirs = Collections.unmodifiableList(dirs);
             this.cases = Collections.unmodifiableList(cases);
+            this.predictedMs = predictedMs;
         }
 
         /** "03of10": names its test, logs and container. */
@@ -106,6 +131,117 @@ public final class SqlFullSuite {
             plan.add(new Shard(++index, count, dirs.get(i), members.get(i)));
         }
         return plan;
+    }
+
+    /** A shard's fixed cost besides its cases (DB creation, CTP start and stop): 65-96 s on func45, 14 December. */
+    public static final long SHARD_FIXED_MS = 70_000;
+    /** A case's time when no run has timed it and nothing else is known (func45's mean, 14 December: 128 ms). */
+    public static final long DEFAULT_CASE_MS = 130;
+
+    /**
+     * sql_batch_plan=time: the cases' units (unitOf) into at most shards shards by predicted time,
+     * the longest unit first into the shard with the least time so far (LPT). A case's time is its
+     * time in caseMs, else the mean of caseMs, else DEFAULT_CASE_MS. A top-level directory whose
+     * units all fall into one shard is named whole. The shards come longest first, labelled in that
+     * order, each with its predicted wall time (case times + SHARD_FIXED_MS): run in label order,
+     * the longest start first. One shard per slot is the best count: on func45's suite each extra
+     * shard costs its fixed time and the history predicts unit times within about 7%.
+     */
+    public static List<Shard> planShardsByTime(Collection<String> cases, int shards, Map<String, Long> caseMs) {
+        Map<String, Long> known = caseMs == null ? Collections.<String, Long>emptyMap() : caseMs;
+        long fallback = DEFAULT_CASE_MS;
+        if (!known.isEmpty()) {
+            long sum = 0;
+            for (long v : known.values()) sum += v;
+            fallback = Math.max(1, sum / known.size());
+        }
+        Map<String, List<String>> byUnit = new TreeMap<>();
+        Map<String, Long> unitMs = new HashMap<>();
+        Map<String, Integer> unitsPerTop = new HashMap<>();
+        for (String c : cases) {
+            String u = unitOf(c);
+            if (!byUnit.containsKey(u)) {
+                unitsPerTop.merge(topLevelDir(c), 1, Integer::sum);
+            }
+            byUnit.computeIfAbsent(u, k -> new ArrayList<>()).add(c);
+            Long t = known.get(c);
+            unitMs.merge(u, t != null && t >= 0 ? t : fallback, Long::sum);
+        }
+        List<String> units = new ArrayList<>(byUnit.keySet());
+        units.sort(Comparator.comparingLong((String u) -> unitMs.get(u)).reversed().thenComparing(u -> u));
+        int n = Math.max(1, Math.min(shards, units.size()));
+        long[] load = new long[n];
+        List<List<String>> unitBins = new ArrayList<>();
+        for (int i = 0; i < n; i++) unitBins.add(new ArrayList<>());
+        for (String u : units) {
+            int best = 0;
+            for (int i = 1; i < n; i++) {
+                if (load[i] < load[best]) best = i;
+            }
+            load[best] += unitMs.get(u);
+            unitBins.get(best).add(u);
+        }
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            if (!unitBins.get(i).isEmpty()) order.add(i);
+        }
+        order.sort(Comparator.comparingLong((Integer i) -> load[i]).reversed());
+        List<Shard> plan = new ArrayList<>();
+        int index = 0;
+        for (int i : order) {
+            Map<String, Integer> perTop = new HashMap<>();
+            for (String u : unitBins.get(i)) perTop.merge(topLevelDir(u), 1, Integer::sum);
+            java.util.TreeSet<String> dirs = new java.util.TreeSet<>();
+            List<String> members = new ArrayList<>();
+            for (String u : unitBins.get(i)) {
+                String top = topLevelDir(u);
+                dirs.add(perTop.get(top).equals(unitsPerTop.get(top)) ? top : u);
+                members.addAll(byUnit.get(u));
+            }
+            Collections.sort(members);
+            plan.add(new Shard(++index, order.size(), new ArrayList<>(dirs), members, load[i] + SHARD_FIXED_MS));
+        }
+        return plan;
+    }
+
+    /**
+     * Read one prior run's batch artifacts. Change dispatch order only, preserving shard labels,
+     * membership, order within a shard, and the mapping used for reruns. Estimate new cases with
+     * the global mean. Ambiguous profiles (e.g. two builds) leave the existing plan intact.
+     */
+    public static int orderByHistory(List<Shard> plan, Path directory) throws IOException {
+        Map<String, Long> times = new HashMap<>();
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, "*" + SqlBatch.VERDICTS_SUFFIX)) {
+            for (Path file : files) {
+                String data = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+                for (SqlBatch.Verdict v : SqlBatch.fromTsv(data).values()) {
+                    if (v.ms < 0 || v.ms > TimeUnit.DAYS.toMillis(1) || times.put(v.path, v.ms) != null) {
+                        throw new IllegalArgumentException("Invalid or repeated timing for " + v.path);
+                    }
+                }
+            }
+        }
+        int matched = 0;
+        long sum = 0;
+        for (Shard shard : plan) {
+            for (String path : shard.cases) {
+                Long ms = times.get(path);
+                if (ms != null) {
+                    matched++;
+                    sum += ms;
+                }
+            }
+        }
+        if (matched == 0 || sum == 0) return matched;
+        long estimate = sum / matched;
+        Map<Shard, Long> costs = new HashMap<>();
+        for (Shard shard : plan) {
+            long cost = 0;
+            for (String path : shard.cases) cost += times.getOrDefault(path, estimate);
+            costs.put(shard, cost);
+        }
+        plan.sort(Comparator.comparingLong((Shard shard) -> costs.get(shard)).reversed());
+        return matched;
     }
 
     /** cases limited to the top-level directories dirs (all of them when dirs is empty). */

@@ -34,6 +34,11 @@ public class TestOrchestrator {
     private static final double BYTES_PER_MB = 1024.0 * 1024.0;
 
     private final Config config;
+    private final ShellStorage shellStorage;
+    /** Opt-in device-pressure admission gate; null when admission_io_device is empty. */
+    private final DevicePressure devicePressure;
+    private final HostPressure hostPressure;
+    private final com.navercorp.cubridqa.builder.exec.MemoryEviction memoryEviction;
     private final DirectExecutor directExecutor;
     private final StandardDockerExecutor standardDockerExecutor;
     private final OptimizedDockerExecutor optimizedDockerExecutor;
@@ -75,6 +80,9 @@ public class TestOrchestrator {
                           TestObservationWriter observationWriter, TestStatsStore testStatsStore,
                           NodeCapacity nodeCapacity, ActualSampler actualSampler) {
         this.config = config;
+        this.shellStorage = new ShellStorage(config.getShellRamSlots());
+        this.devicePressure = createDevicePressure(config);
+        this.hostPressure = createHostPressure(config);
         this.directExecutor = directExecutor;
         this.standardDockerExecutor = standardDockerExecutor;
         this.optimizedDockerExecutor = optimizedDockerExecutor;
@@ -88,6 +96,81 @@ public class TestOrchestrator {
         this.maxConcurrencyPostHeavy = Math.max(this.maxConcurrencyHeavy, config.getMaxConcurrentTestsAfterHeavy());
         this.nodeCapacity = nodeCapacity;
         this.actualSampler = actualSampler;
+        this.memoryEviction = createMemoryEviction(config, useDocker);
+    }
+
+    /** shell_evict_mem_avail_floor_mb > 0 on a Docker tester: the eviction and its 1 s check. */
+    private static com.navercorp.cubridqa.builder.exec.MemoryEviction createMemoryEviction(Config config, boolean useDocker) {
+        long floor = config.getShellEvictMemAvailFloorMb();
+        if (floor <= 0 || config.isVmMode() || !useDocker) return null;
+        final Logger log = Logger.getLogger(TestOrchestrator.class.getName());
+        com.navercorp.cubridqa.builder.exec.MemoryEviction eviction = new com.navercorp.cubridqa.builder.exec.MemoryEviction(
+            floor, config.getAdmissionMemAvailFloorMb(), config.getShellEvictMaxPerCase(),
+            config.getShellEvictGapSeconds() * 1000L, config.getShellEvictWaitMaxMinutes() * 60_000L, 2000,
+            config.isShellEvictLogOnly(), com.navercorp.cubridqa.builder.exec.MemoryEviction::systemMemAvailMb,
+            container -> com.navercorp.cubridqa.builder.exec.DockerCtl.safeKillAndRemove(container, log),
+            System::currentTimeMillis);
+        com.navercorp.cubridqa.builder.exec.MemoryEviction.install(eviction);
+        eviction.startMonitor(1000);
+        log.info(String.format(
+            "Memory eviction%s: MemAvailable floor %d MiB, resume level %d MiB, at most %d stops per case, %d s between stops, a stopped case waits at most %d min",
+            eviction.logOnly() ? " (log only)" : "", floor, eviction.resumeBaseMb(), eviction.maxPerCase(),
+            config.getShellEvictGapSeconds(), config.getShellEvictWaitMaxMinutes()));
+        return eviction;
+    }
+
+    /** The memory eviction, or null when it is off (for health reporting). */
+    public com.navercorp.cubridqa.builder.exec.MemoryEviction getMemoryEviction() {
+        return memoryEviction;
+    }
+
+    private static DevicePressure createDevicePressure(Config config) {
+        String device = config.getAdmissionIoDevice();
+        if (device.isEmpty() || config.isVmMode()) return null;
+        DevicePressure gate = new DevicePressure(device, config.getAdmissionIoFloor(),
+            config.getAdmissionIoUtilPct(), config.getAdmissionIoAwaitMs(),
+            config.getAdmissionIoWindowSeconds() * 1000L, config.getAdmissionIoSettleSeconds() * 1000L,
+            config.getAdmissionIoSettleUtilPct(), config.getAdmissionIoSettleAwaitMs());
+        java.util.concurrent.ScheduledExecutorService sampler =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "device-pressure-sampler");
+                t.setDaemon(true);
+                return t;
+            });
+        sampler.scheduleAtFixedRate(gate::sample, 0, 1, java.util.concurrent.TimeUnit.SECONDS);
+        Logger.getLogger(TestOrchestrator.class.getName()).info(String.format(
+            "Device-pressure admission on %s: floor %d, util >= %.0f%% and write await >= %.1f ms over %d s, settle %d s while util >= %.0f%% and write await >= %.1f ms",
+            device, config.getAdmissionIoFloor(), config.getAdmissionIoUtilPct(), config.getAdmissionIoAwaitMs(),
+            config.getAdmissionIoWindowSeconds(), config.getAdmissionIoSettleSeconds(),
+            config.getAdmissionIoSettleUtilPct(), config.getAdmissionIoSettleAwaitMs()));
+        return gate;
+    }
+
+    private static HostPressure createHostPressure(Config config) {
+        long mem = config.getAdmissionMemAvailFloorMb();
+        int dev = config.getAdmissionRamDeviceMaxPct();
+        long disk = config.getAdmissionDiskFreeMinGb();
+        long swap = config.getAdmissionSwapFreeMinMb();
+        if (config.isVmMode() || !HostPressure.anyLimit(mem, dev, disk, swap)) return null;
+        String scratch = config.getShellScratchDir();
+        java.util.function.Supplier<String> mmStat = scratch.isEmpty() ? () -> null
+            : () -> com.navercorp.cubridqa.builder.exec.ShellScratch.deviceMemoryStat(Paths.get(scratch));
+        HostPressure gate = new HostPressure(mem, dev, disk, swap, config.getAdmissionHostFloor(),
+            config.isAdmissionHostLogOnly(), HostPressure.system(mmStat, config.getWorkDir()), System::currentTimeMillis);
+        Logger.getLogger(TestOrchestrator.class.getName()).info(String.format(
+            "Host-pressure admission%s: MemAvailable floor %d MiB, RAM device max %d%%, disk free min %d GiB, SwapFree min %d MiB (0 = off); never below %d running",
+            gate.logOnly() ? " (log only)" : "", mem, dev, disk, swap, gate.floor()));
+        return gate;
+    }
+
+    /** The host-pressure gate, or null when it is off (for health reporting). */
+    public HostPressure getHostPressure() {
+        return hostPressure;
+    }
+
+    /** The device-pressure gate, or null when it is off (for health reporting). */
+    public DevicePressure getDevicePressure() {
+        return devicePressure;
     }
 
     /** Executor for execution_mode=vm (shell cases on a dedicated QA VM). */
@@ -110,6 +193,9 @@ public class TestOrchestrator {
      * Now collects log file paths instead of content for multipart sending.
      */
     public JSONObject runTestWithRetry(JSONObject request, Logger testLogger) throws Exception {
+        String storage = ShellStorage.validate(request.optString("shellStorage", "disk"),
+            "shell".equals(request.optString("testType", "shell")) && useDocker && !config.isVmMode()
+            && !request.optBoolean("keepAlive", false));
         // Generate unique test ID for tracking
         String testId = generateTestId(request);
         String testKey = request.optString("testKey", "unknown");
@@ -122,10 +208,11 @@ public class TestOrchestrator {
         // Extract predicted demand from request
         // Pass null for NodeHardware since TestOrchestrator doesn't have access to it
         // This will use conservative defaults if no prediction is provided
-        PredictedDemand demand = PredictedDemand.fromRequest(request, null);
+        PredictedDemand predictedDemand = PredictedDemand.fromRequest(request, null);
 
         // Wait for resources and admit to tracker (prevents TOCTOU overload)
-        boolean heavyTest = isHeavyTest(demand);
+        boolean heavyTest = isHeavyTest(predictedDemand);   // classified on the prediction, as before
+        final PredictedDemand demand = admissionDemand(testKey, predictedDemand, testLogger);
         
         // Use timeout from request if available, otherwise default to 24 hours
         long reqTimeoutSec = request.optLong("timeout", 0);
@@ -144,6 +231,7 @@ public class TestOrchestrator {
             }
         }
 
+        java.util.concurrent.ExecutorService attemptPool = null;
         try {
             // Unified execution semantics (v2): minRuns, maxRuns, optional timeBudgetMs
             String runMode = request.optString("runMode", "until-pass").toLowerCase();
@@ -163,11 +251,69 @@ public class TestOrchestrator {
         JSONObject lastResponse = null;
         List<Path> attemptLogFiles = new ArrayList<>();
         JSONArray attemptLogMetadata = new JSONArray();
+        JSONArray storageRuns = new JSONArray();
         long startTime = System.currentTimeMillis();
         boolean sawFailure = false;
         boolean sawPass = false;
 
         testLogger.info("Starting test execution with mode '" + runMode + "', minRuns=" + minRuns + ", maxRuns=" + maxRuns + (timeBudgetMs != null ? ", timeBudgetMs=" + timeBudgetMs : ""));
+
+        // fixed-runs wants every run whatever the others say, so they need not wait for each other
+        // (85% of shell requests ask for 2-3 runs). Opt-in (attempt_parallelism > 1). Run 1 uses this
+        // test's reservation; every further run takes its own through the same admission queue, so
+        // no container runs unaccounted, and it starts only when the node admits it. Verdicts are
+        // still read in run order below.
+        final java.util.Map<Integer, java.util.concurrent.Future<RunOutcome>> launched = new java.util.HashMap<>();
+        int parallelism = attemptParallelism(request, runMode, maxRuns, timeBudgetMs);
+        if (parallelism > 1) {
+            attemptPool = java.util.concurrent.Executors.newFixedThreadPool(parallelism, r -> {
+                Thread t = new Thread(r, "attempt-runner");
+                t.setDaemon(true);
+                return t;
+            });
+            final String contextRequestId = com.navercorp.cubridqa.builder.logging.RequestContext.getRequestId();
+            final String requestText = request.toString();
+            testLogger.info("Running " + maxRuns + " runs, up to " + parallelism + " at a time, each with its own reservation");
+            for (int n = 1; n <= maxRuns; n++) {
+                final int run = n;
+                launched.put(n, attemptPool.submit(() -> {
+                    com.navercorp.cubridqa.builder.logging.RequestContext.setRequestId(contextRequestId);
+                    String runId = testId + "#run" + run;
+                    boolean ownReservation = false;
+                    try {
+                        if (run > 1) {
+                            ownReservation = waitForReservation(runId, testKey, demand, heavyTest, testLogger, waitTimeoutMs, requestId);
+                            if (!ownReservation) {
+                                throw new IllegalStateException(CancelledRequests.isCancelled(requestId)
+                                    ? "Request cancelled" : "No capacity for run " + run);
+                            }
+                        }
+                        if (CancelledRequests.isCancelled(requestId)) {
+                            throw new IllegalStateException("Request cancelled");
+                        }
+                        JSONObject parallelRequest = new JSONObject(requestText);
+                        parallelRequest.put("attemptNumber", run);
+                        parallelRequest.remove("observedPeakMemMb"); // only the tester sets it
+                        parallelRequest.remove("useRamDisk");
+                        double peak = observedPeakMemMb(testKey);
+                        if (peak > 0) parallelRequest.put("observedPeakMemMb", peak);
+                        parallelRequest.remove("caseTimeoutMinutes"); // only the tester sets it
+                        int caseTimeout = caseTimeoutMinutes(testKey);
+                        if (caseTimeout > 0) parallelRequest.put("caseTimeoutMinutes", caseTimeout);
+                        return runTest(parallelRequest, testLogger);
+                    } finally {
+                        if (ownReservation) {
+                            releaseSlot(heavyTest);
+                            runningTestTracker.unregister(runId);
+                            synchronized (reservationLock) {
+                                reservationLock.notifyAll();
+                            }
+                        }
+                        com.navercorp.cubridqa.builder.logging.RequestContext.clear();
+                    }
+                }));
+            }
+        }
 
         int attempt = 0;
         while (true) {
@@ -183,10 +329,55 @@ public class TestOrchestrator {
 
             JSONObject requestWithAttempt = new JSONObject(request.toString());
             requestWithAttempt.put("attemptNumber", attempt);
+            requestWithAttempt.remove("observedPeakMemMb"); // only the tester sets it, from its own stats
+            double observedPeak = observedPeakMemMb(testKey);
+            if (observedPeak > 0) requestWithAttempt.put("observedPeakMemMb", observedPeak);
+            requestWithAttempt.remove("caseTimeoutMinutes"); // only the tester sets it, from its own stats
+            int caseTimeout = caseTimeoutMinutes(testKey);
+            if (caseTimeout > 0) requestWithAttempt.put("caseTimeoutMinutes", caseTimeout);
 
             RunOutcome outcome;
             try {
-                outcome = runTest(requestWithAttempt, testLogger);
+                requestWithAttempt.remove("useRamDisk"); // only the tester may grant a slot
+                boolean ram = !"disk".equals(storage) && optimizedDockerExecutor != null
+                    && config.isOptimizedDockerEnabled() && shellStorage.acquire();
+                if (!ram && "ramdisk".equals(storage)) {
+                    outcome = storageError("No RAM disk slot available or insufficient memory");
+                } else if (ram) {
+                    try {
+                        requestWithAttempt.put("useRamDisk", true);
+                        outcome = runStorageCase(requestWithAttempt, testLogger);
+                    } finally {
+                        requestWithAttempt.remove("useRamDisk");
+                        shellStorage.release();
+                    }
+                    String first = outcome.response.optString("status", "execution_error");
+                    if (ShellStorage.confirm(storage, first) && !CancelledRequests.isCancelled(requestId)) {
+                        addStorageRun(outcome, "ramdisk", attempt, storageRuns, attemptLogFiles, attemptLogMetadata);
+                        if ("fail".equals(first) || "execution_error".equals(first)) sawFailure = true;
+                        recordObservation(outcome.testRequest, outcome.result, testLogger);
+                        testLogger.info("Confirming RAM disk " + first + " on disk in attempt " + attempt);
+                        outcome = runStorageCase(requestWithAttempt, testLogger);
+                        ram = false;
+                    }
+                } else {
+                    java.util.concurrent.Future<RunOutcome> inFlight = launched.get(attempt);
+                    if (inFlight == null) {
+                        outcome = runTest(requestWithAttempt, testLogger);
+                    } else {
+                        try {
+                            outcome = inFlight.get();
+                        } catch (java.util.concurrent.ExecutionException ee) {
+                            Throwable cause = ee.getCause();
+                            throw cause instanceof Exception ? (Exception) cause : new RuntimeException(cause);
+                        }
+                    }
+                }
+                if (!"disk".equals(storage)) {
+                    addStorageRun(outcome, ram ? "ramdisk" : ("ramdisk".equals(storage) ? "unavailable" : "disk"),
+                        attempt, storageRuns, attemptLogFiles, attemptLogMetadata);
+                    outcome.response.put("storageRuns", storageRuns);
+                }
             } catch (Exception e) {
                 if (lastResponse == null) {
                     throw e;  // nothing to keep: TestHandler answers execution_error, as before
@@ -369,6 +560,18 @@ public class TestOrchestrator {
 
             return finalResponse;
         } finally {
+            if (attemptPool != null) {
+                // Run 1 uses this test's reservation: it must have ended before the slot is released
+                // (a cancel stops the containers, so the runners return soon)
+                attemptPool.shutdownNow();
+                try {
+                    if (!attemptPool.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS)) {
+                        testLogger.warning("Runs of " + testKey + " still ending after 60 s; releasing its reservation");
+                    }
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             // Release concurrency slot
             releaseSlot(heavyTest);
             
@@ -446,7 +649,155 @@ public class TestOrchestrator {
         testLogger.info("Log file verification completed");
     }
 
+    private RunOutcome storageError(String message) {
+        return new RunOutcome(null, null, new JSONObject()
+            .put("status", TestStatus.ENVIRONMENT_ERROR.getValue()).put("message", message));
+    }
+
+    private RunOutcome runStorageCase(JSONObject request, Logger log) throws Exception {
+        try {
+            return runTest(request, log);
+        } catch (InterruptedException e) {
+            throw e;
+        } catch (Exception e) {
+            log.log(Level.WARNING, "Shell storage execution failed", e);
+            return storageError("Shell storage execution failed: " + e.getMessage());
+        }
+    }
+
+    private void addStorageRun(RunOutcome outcome, String storage, int attempt, JSONArray runs,
+                               List<Path> files, JSONArray metadata) {
+        JSONObject response = outcome.response;
+        JSONObject row = new JSONObject().put("attempt", attempt).put("storage", storage)
+            .put("status", response.optString("status", "execution_error"));
+        if (response.has("logFilePath")) {
+            Path path = Paths.get(response.getString("logFilePath"));
+            files.add(path);
+            row.put("logFileName", path.getFileName().toString());
+            metadata.put(row);
+            response.remove("logFilePath");
+        }
+        runs.put(row);
+    }
+
+    /**
+     * The demand the tester reserves for a test. With admission_memory_source=peak the memory is
+     * raised to the tester's observed peak for the test (x admission_memory_peak_factor): the
+     * builder's prediction is a mean at high confidence and understates what the test needs at
+     * its peak. Default (predicted): unchanged.
+     */
+    private PredictedDemand admissionDemand(String testKey, PredictedDemand demand, Logger logger) {
+        if (!config.isAdmissionMemoryFromPeak() || testStatsStore == null) return demand;
+        try {
+            com.navercorp.cubridqa.builder.tester.stats.TestStats stats = testStatsStore.getStats(testKey);
+            double peakMb = stats != null ? stats.getMaxMemMbPeak() : -1;
+            if (peakMb <= 0) return demand;
+            long reserve = (long) (peakMb * config.getAdmissionMemoryPeakFactor() * 1024.0 * 1024.0);
+            PredictedDemand raised = demand.withMemBytesAtLeast(reserve);
+            if (raised != demand) {
+                logger.fine(String.format("Admission memory from observed peak %.1f MB: reserving %d MB instead of %d MB",
+                        peakMb, raised.getMemBytes() / (1024 * 1024), demand.getMemBytes() / (1024 * 1024)));
+            }
+            return raised;
+        } catch (RuntimeException e) {
+            return demand;
+        }
+    }
+
+    /** The tester's observed memory peak for a test (MiB), or -1; only read for peak limits. */
+    private double observedPeakMemMb(String testKey) {
+        if (!config.isDockerEnforceMemoryLimits() || !config.isDockerMemoryLimitFromPeak() || testStatsStore == null) return -1;
+        try {
+            com.navercorp.cubridqa.builder.tester.stats.TestStats stats = testStatsStore.getStats(testKey);
+            return stats != null && stats.getMaxMemMbPeak() > 0 ? stats.getMaxMemMbPeak() : -1;
+        } catch (RuntimeException e) {
+            return -1;
+        }
+    }
+
+    /** Per-case shell timeout from the tester's longest observed time (shell_case_timeout_factor), or -1. */
+    private int caseTimeoutMinutes(String testKey) {
+        if (config.getShellCaseTimeoutFactor() <= 0 || testStatsStore == null) return -1;
+        try {
+            com.navercorp.cubridqa.builder.tester.stats.TestStats stats = testStatsStore.getStats(testKey);
+            return stats == null ? -1
+                : com.navercorp.cubridqa.builder.exec.CaseTimeout.minutes(stats.getDurationMaxMs(), config);
+        } catch (RuntimeException e) {
+            return -1;
+        }
+    }
+
+    /**
+     * One run of the case. With shell_evict_mem_avail_floor_mb set, a Docker shell run that the
+     * memory eviction stops is run again from the start once there is room (MemoryEviction); the
+     * caller's reservation stays held meanwhile, so one case fewer runs. The stopped run's
+     * verdict, logs and statistics are dropped; the response counts the stops (memoryEvictions)
+     * and lists them (memoryEvictionLog).
+     */
     private RunOutcome runTest(JSONObject requestJson, Logger testLogger) throws Exception {
+        com.navercorp.cubridqa.builder.exec.MemoryEviction eviction = memoryEviction;
+        if (eviction == null || !"shell".equals(requestJson.optString("testType", "shell"))
+                || requestJson.optBoolean("keepAlive", false) || requestJson.has("sqlBatch")) {
+            return runTestOnce(requestJson, testLogger);
+        }
+        String testKey = requestJson.optString("testKey", "unknown");
+        String requestId = requestJson.optString("requestId", null);
+        JSONArray stops = new JSONArray();
+        while (true) {
+            com.navercorp.cubridqa.builder.exec.MemoryEviction.Run run = eviction.begin(testKey, stops.length());
+            RunOutcome outcome = null;
+            boolean evicted;
+            try {
+                outcome = runTestOnce(requestJson, testLogger);
+            } catch (InterruptedException e) {
+                throw e;
+            } catch (Exception e) {
+                if (!run.evicted()) throw e;
+                testLogger.info("The stopped run ended with " + e);   // its result is dropped anyway
+            } finally {
+                evicted = eviction.end(run);
+            }
+            if (!evicted) {
+                if (stops.length() > 0 && outcome != null && outcome.response != null) {
+                    outcome.response.put("memoryEvictions", stops.length());
+                    outcome.response.put("memoryEvictionLog", stops);
+                }
+                return outcome;
+            }
+            double needMb = Math.max(run.memAtEvictMb(), observedPeakMb(testKey));
+            JSONObject stop = new JSONObject()
+                .put("at", Instant.ofEpochMilli(run.evictedAtMs()).toString())
+                .put("container", run.container())
+                .put("memMb", Math.round(run.memAtEvictMb()))
+                .put("memAvailMb", run.availAtEvictMb())
+                .put("ranSeconds", Math.round(run.runningAtEvictMs() / 1000.0));
+            testLogger.warning(String.format(
+                "Stopped under memory pressure after %.0f s (MemAvailable %d MiB, the case used %.0f MiB); this result is dropped and the case runs again when about %.0f MiB more is free",
+                run.runningAtEvictMs() / 1000.0, run.availAtEvictMb(), run.memAtEvictMb(), needMb));
+            long waitStart = System.currentTimeMillis();
+            String reason = eviction.awaitRestart(run, needMb, () -> CancelledRequests.isCancelled(requestId));
+            stop.put("waitedSeconds", Math.round((System.currentTimeMillis() - waitStart) / 1000.0));
+            stops.put(stop);
+            if (reason == null) {
+                return new RunOutcome(null, null, cancelledResponse(requestId,
+                    "Request cancelled while the case waited to run again after a memory eviction"));
+            }
+            testLogger.info("Running " + testKey + " again after memory eviction " + stops.length() + " (" + reason + ")");
+        }
+    }
+
+    /** The tester's observed memory peak of a test (MiB), or -1 (for memory eviction). */
+    private double observedPeakMb(String testKey) {
+        if (testStatsStore == null) return -1;
+        try {
+            com.navercorp.cubridqa.builder.tester.stats.TestStats stats = testStatsStore.getStats(testKey);
+            return stats != null && stats.getMaxMemMbPeak() > 0 ? stats.getMaxMemMbPeak() : -1;
+        } catch (RuntimeException e) {
+            return -1;
+        }
+    }
+
+    private RunOutcome runTestOnce(JSONObject requestJson, Logger testLogger) throws Exception {
         TestRequest testRequest = new TestRequest(requestJson);
         Path workDir = Files.createTempDirectory(Paths.get(config.getWorkDir()), "test_");
         testLogger.info("Working directory: " + workDir);
@@ -526,7 +877,10 @@ public class TestOrchestrator {
         } finally {
             // Cleanup unless keep-alive requested or a keep marker is present
             try {
-                if (!keepAliveRequested && !Files.exists(workDir.resolve("KEEP_WORKSPACE"))) {
+                if (com.navercorp.cubridqa.builder.exec.SlotRelease.takesOver(workDir)) {
+                    // shell_release_slot_at_script_end: the container is still exiting; the
+                    // background teardown removes the directory after it
+                } else if (!keepAliveRequested && !Files.exists(workDir.resolve("KEEP_WORKSPACE"))) {
                     // Plain delete first: on a tester without passwordless sudo (VM_MODE asks only
                     // for a non-root user) the sudo-only delete failed and every workDir leaked.
                     // Files left root-owned by a container still need the privileged delete.
@@ -551,6 +905,7 @@ public class TestOrchestrator {
                 TestResult result = optimizedDockerExecutor.execute(request, workDir, testLogger);
                 return result;
             } catch (Exception e) {
+                if (request.isRamDisk()) throw e;
                 testLogger.warning("Optimized Docker execution failed, falling back to standard: " + e.getMessage());
                 // Fall through to standard execution
             }
@@ -588,6 +943,11 @@ public class TestOrchestrator {
         JSONObject json = new JSONObject();
         json.put("test", result.getTestName());
         json.put("status", result.getStatus());
+        // A full-suite shard's memory peak: the builder sizes later suites by it
+        if (result.getExecutionMetrics() != null && result.getExecutionMetrics().getMemMbPeak() > 0
+                && "docker_sql_batch".equals(result.getExecutionMode())) {
+            json.put("memMbPeak", Math.round(result.getExecutionMetrics().getMemMbPeak()));
+        }
         
         if (result.getMessage() != null) {
             json.put("message", result.getMessage());
@@ -779,11 +1139,17 @@ public class TestOrchestrator {
                         // An idle node is as good as this node gets: a demand that does not fit
                         // even then (or that the tester sizes more strictly than the Builder did)
                         // runs alone instead of blocking every later test until the wait times out.
-                        boolean idle = runningTestCount.get() == 0;
-                        if ((hasLocalHeadroom(pd) || idle) && tryAcquireSlot(heavyTest)) {
+                        int running = runningTestCount.get();
+                        boolean idle = running == 0;
+                        boolean ioHold = devicePressure != null && devicePressure.holds(running, testKey);
+                        if (!ioHold && hostPressure != null && hostPressure.holds(running, testKey)) {
+                            ioHold = true;
+                        }
+                        if (!ioHold && (hasLocalHeadroom(pd) || idle) && tryAcquireSlot(heavyTest)) {
                             if (idle && !hasLocalHeadroom(pd)) {
                                 logger.warning("Admitting " + testKey + " on an idle node although its predicted demand exceeds the free capacity");
                             }
+                            if (devicePressure != null) devicePressure.admitted(running);
                             // Success! Claim the resources.
                             runningTestTracker.admit(testId, testKey, pd);
                             runningTestTracker.startRunning(testId);
@@ -834,100 +1200,68 @@ public class TestOrchestrator {
         }
         // 1. Circuit Breaker: Check Real-Time System Load
         // If the system is actually sweating (regardless of what our bookkeeping says), stop admitting.
-        // IMPORTANT: Use EFFECTIVE capacity (with overcommit) for circuit breaker thresholds
-        // This ensures circuit breaker trips when actual usage exceeds what we've committed to allow
-        double overcommitCpuCB = config.getSchedulingOvercommitCpu();
-        double overcommitMemCB = config.getSchedulingOvercommitMem();
-        double effectiveCpuCapCB = nodeCapacity.getCpuMillicores() * overcommitCpuCB;
-        double effectiveMemCapCB = nodeCapacity.getMemMb() * overcommitMemCB;
-        
-        if (actualSampler != null) {
-            UtilizationSnapshot actual = actualSampler.getLatestSnapshot();
-            // Calculate actual utilization percentages against EFFECTIVE capacity
-            // Note: actual.getTotalCpuMillicores() is already millicores. 
-            double actualCpuPct = (actual.getTotalCpuMillicores()) / effectiveCpuCapCB * 100.0;
-            double actualMemPct = (actual.getTotalMemBytes() / (1024.0 * 1024.0)) / effectiveMemCapCB * 100.0;
+        if (circuitBreakerTripped(true)) {
+            return false;
+        }
+        // 2. Elastic Overcommit: Admission Control with Overprovisioning (AdmissionFit)
+        return AdmissionFit.fits(freeRoom(), pd);
+    }
 
-            double maxCpu = config.getSchedulingCircuitBreakerCpu();
-            double maxMem = config.getSchedulingCircuitBreakerMem();
+    /**
+     * How many more tests of this demand the tester's bookkeeping would admit now, one after another
+     * (0..max): the same arithmetic as admission (AdmissionFit), against what is reserved now. Slots
+     * and the host-pressure pause are not counted here; a tripped circuit breaker counts 0. The
+     * builder's full-SQL-suite shard count reads it through /health?fitMemMb=...
+     */
+    public int admissibleCount(PredictedDemand pd, int max) {
+        if (config.isVmMode()) return max;
+        if (circuitBreakerTripped(false)) return 0;
+        return AdmissionFit.count(freeRoom(), pd, max);
+    }
 
-            if (actualCpuPct > maxCpu || actualMemPct > maxMem) {
-                // Circuit Breaker Tripped!
+    /**
+     * The circuit breaker: actual (sampled) use over scheduling_circuit_breaker_* percent of the
+     * EFFECTIVE capacity (with overcommit), so it trips when actual usage exceeds what we have
+     * committed to allow.
+     */
+    private boolean circuitBreakerTripped(boolean log) {
+        if (actualSampler == null) return false;
+        double effectiveCpuCapCB = nodeCapacity.getCpuMillicores() * config.getSchedulingOvercommitCpu();
+        double effectiveMemCapCB = nodeCapacity.getMemMb() * config.getSchedulingOvercommitMem();
+        UtilizationSnapshot actual = actualSampler.getLatestSnapshot();
+        // Note: actual.getTotalCpuMillicores() is already millicores.
+        double actualCpuPct = (actual.getTotalCpuMillicores()) / effectiveCpuCapCB * 100.0;
+        double actualMemPct = (actual.getTotalMemBytes() / (1024.0 * 1024.0)) / effectiveMemCapCB * 100.0;
+        double maxCpu = config.getSchedulingCircuitBreakerCpu();
+        double maxMem = config.getSchedulingCircuitBreakerMem();
+        if (actualCpuPct > maxCpu || actualMemPct > maxMem) {
+            if (log) {
                 System.err.printf("[CircuitBreaker] Tripped: CPU %.1f%% (max %.1f%%), MEM %.1f%% (max %.1f%%) of effective capacity%n",
                     actualCpuPct, maxCpu, actualMemPct, maxMem);
-                return false;
             }
+            return true;
         }
+        return false;
+    }
 
-        // 2. Elastic Overcommit: Admission Control with Overprovisioning
-        
-        // Dimension-specific base margins
-        final double baseCpu = 0.10, baseMem = 0.20, baseIoRead = 0.35, baseIoWrite = 0.35;
-        final double baseNet = 0.25, baseIops = 0.25;
-        final double k = 0.50; // Confidence factor
-        final double ioSafetyHeadroom = config.getIoSafetyHeadroomRatio(); // Default 0.15
-
-        // Scalar confidence
-        double conf = Math.max(0.0, Math.min(1.0, pd.getConfidence()));
-
-        // Compute dimension-specific margins with confidence scaling
-        double mCpu = baseCpu + k * (1.0 - conf);
-        double mMem = baseMem + k * (1.0 - conf);
-        double mIoRead = baseIoRead + k * (1.0 - conf);
-        double mIoWrite = baseIoWrite + k * (1.0 - conf);
-        double mNet = baseNet + k * (1.0 - conf);
-        double mIops = baseIops + k * (1.0 - conf);
-
-        // Get current reserved utilization from tracker
+    /**
+     * Free capacity now: effective capacity (physical x scheduling_overcommit_*; I/O and network
+     * are hard physical limits, not overcommitted) less the reservations of the running tests.
+     */
+    private AdmissionFit.Room freeRoom() {
         UtilizationSnapshot reserved = runningTestTracker.getCurrentUtilization();
-
-        // Convert predicted demand to legacy units for comparison
-        // Refactored: use millicores directly
-        double reqCpuMillicores = pd.getCpuMillicores(); 
-        double reqMemMb = pd.getMemBytes() / (1024.0 * 1024.0); // bytes → MB
-        double reqIoReadMbPerSec = pd.getIoReadBytesPerSec() / (1024.0 * 1024.0);
-        double reqIoWriteMbPerSec = pd.getIoWriteBytesPerSec() / (1024.0 * 1024.0);
-        double reqNetMbPerSec = pd.getNetBytesPerSec() / (1024.0 * 1024.0);
-        long reqIops = pd.getIops();
-
-        // Apply margins to required resources
-        double requiredCpu = reqCpuMillicores * (1.0 + mCpu);
-        double requiredMem = reqMemMb + Math.max(reqMemMb * mMem, 100.0); // +100MB floor
-        double requiredIoRead = reqIoReadMbPerSec * (1.0 + mIoRead);
-        double requiredIoWrite = reqIoWriteMbPerSec * (1.0 + mIoWrite);
-        double requiredIops = reqIops * (1.0 + mIops);
-        double requiredNet = reqNetMbPerSec * (1.0 + mNet);
-
-        // Compute free capacity with OVERCOMMIT factors
-        double overcommitCpu = config.getSchedulingOvercommitCpu();
-        double overcommitMem = config.getSchedulingOvercommitMem();
-
-        // Effective Capacity = Physical Capacity * Overcommit Factor
-        // CPU is now in millicores
-        double effectiveCpuCap = nodeCapacity.getCpuMillicores() * overcommitCpu;
-        double effectiveMemCap = nodeCapacity.getMemMb() * overcommitMem;
-
-        double freeCpuPct = effectiveCpuCap - (reserved.getTotalCpuMillicores());
-        double freeMem = effectiveMemCap - (reserved.getTotalMemBytes() / (1024.0 * 1024.0));
-        
-        // I/O and Network are hard physical limits, so we generally don't overcommit them as aggressively
-        // or at all, to prevent thrashing/saturation. Kept at 1.0 (no overcommit) by default logic here.
-        double freeIoRead = nodeCapacity.getIoReadMbPerSec() - reserved.getTotalIoReadBytesPerSec() / (1024.0 * 1024.0);
-        double freeIoWrite = nodeCapacity.getIoWriteMbPerSec() - reserved.getTotalIoWriteBytesPerSec() / (1024.0 * 1024.0);
-        double freeIops = nodeCapacity.getIops() - reserved.getTotalIops();
-        double freeNet = nodeCapacity.getNetMbPerSec() - reserved.getTotalNetBytesPerSec() / (1024.0 * 1024.0);
-
-        // Get safety headroom
-        double keepFreeRead = nodeCapacity.getIoReadMbPerSec() * ioSafetyHeadroom;
-        double keepFreeWrite = nodeCapacity.getIoWriteMbPerSec() * ioSafetyHeadroom;
-
-        // Check all dimensions
-        return freeCpuPct >= requiredCpu
-                && freeMem >= requiredMem
-                && (requiredIoRead <= 0 || (freeIoRead - keepFreeRead >= requiredIoRead))
-                && (requiredIoWrite <= 0 || (freeIoWrite - keepFreeWrite >= requiredIoWrite))
-                && freeIops >= requiredIops
-                && freeNet >= requiredNet;
+        double effectiveCpuCap = nodeCapacity.getCpuMillicores() * config.getSchedulingOvercommitCpu();
+        double effectiveMemCap = nodeCapacity.getMemMb() * config.getSchedulingOvercommitMem();
+        double ioSafetyHeadroom = config.getIoSafetyHeadroomRatio(); // Default 0.15
+        return new AdmissionFit.Room(
+            effectiveCpuCap - reserved.getTotalCpuMillicores(),
+            effectiveMemCap - (reserved.getTotalMemBytes() / (1024.0 * 1024.0)),
+            nodeCapacity.getIoReadMbPerSec() - reserved.getTotalIoReadBytesPerSec() / (1024.0 * 1024.0),
+            nodeCapacity.getIoWriteMbPerSec() - reserved.getTotalIoWriteBytesPerSec() / (1024.0 * 1024.0),
+            nodeCapacity.getIops() - reserved.getTotalIops(),
+            nodeCapacity.getNetMbPerSec() - reserved.getTotalNetBytesPerSec() / (1024.0 * 1024.0),
+            nodeCapacity.getIoReadMbPerSec() * ioSafetyHeadroom,
+            nodeCapacity.getIoWriteMbPerSec() * ioSafetyHeadroom);
     }
 
     private boolean isHeavyTest(PredictedDemand pd) {
@@ -956,6 +1290,27 @@ public class TestOrchestrator {
             }
         }
         return null;
+    }
+
+    /**
+     * How many runs of this test go at once: more than one only for fixed-runs in Docker, where no
+     * run's outcome decides whether another is wanted. A request lowers it with attemptParallelism;
+     * keep-alive runs (one container left up for debugging) and VM testers (one case at a time on
+     * the VM's own CUBRID) stay sequential.
+     */
+    int attemptParallelism(JSONObject request, String runMode, int maxRuns, Long timeBudgetMs) {
+        if (!"fixed-runs".equals(runMode) || maxRuns < 2 || timeBudgetMs != null) {
+            return 1;
+        }
+        if (!useDocker || config.isVmMode() || request.optBoolean("keepAlive", false) || request.has("sqlBatch")) {
+            return 1;
+        }
+        if (!"disk".equals(request.optString("shellStorage", "disk"))) {
+            return 1;  // a RAM disk run and its disk confirmation are one sequence
+        }
+        int configured = config.getAttemptParallelism();
+        int requested = request.optInt("attemptParallelism", configured);
+        return Math.max(1, Math.min(maxRuns, Math.min(configured, requested)));
     }
 
     private static final class RunOutcome {

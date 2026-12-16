@@ -20,6 +20,7 @@ public class NodeDirectoryTest {
         testHealthyNodeFiltering();
         testEligibleNodesRequireHeadroom();
         testStaleSnapshotDiscardedOnLookup();
+        testExactSlotAccounting();
 
         System.out.println("\n=== All NodeDirectoryTest tests passed! ===");
     }
@@ -107,6 +108,52 @@ public class NodeDirectoryTest {
         System.out.println();
     }
 
+    private static void testExactSlotAccounting() {
+        System.out.println("Test 4: scheduling_slot_accounting=exact frees a returned test's slot and reservation");
+
+        NodeDirectory directory = new NodeDirectory(Collections.emptyList(), 5, 60);
+        directory.setExactAccounting(true);
+        TestInstance test = TestInstance.builder()
+            .testKey("shell/a/cases/a.sh").commit("c").baseline("b").predictedDurationMs(1_000)
+            .predictedCpuPct(150.0).predictedMemMb(1_000.0).build();
+        long t0 = System.currentTimeMillis();
+
+        directory.recordDispatch("node-a", test);
+        directory.recordDispatch("node-a", test);
+        // Snapshot requested after the dispatches' grace: both tests admitted, no slot or CPU left.
+        directory.updateSnapshot("node-a", baseSnapshot("node-a").runningTests(2).usedCpuPct(300.0).build(), t0 + 1_100);
+        assert directory.getEligibleNodes(test).isEmpty() : "Both slots taken";
+
+        sleepUntil(t0 + 1_200);  // the test returns after that snapshot was requested
+        directory.recordCompletion("node-a", test);
+        assert directory.getEligibleNodes(test).size() == 1
+            : "A returned test frees its slot and CPU before the next poll";
+
+        // A snapshot requested after the completion reflects it; the credit is not applied twice.
+        sleepUntil(System.currentTimeMillis() + 5);
+        directory.updateSnapshot("node-a", baseSnapshot("node-a").runningTests(1).usedCpuPct(150.0).build(),
+            System.currentTimeMillis());
+        assert directory.getEligibleNodes(test).size() == 1 : "One slot free";
+        directory.recordDispatch("node-a", test);
+        assert directory.getEligibleNodes(test).isEmpty() : "The new dispatch takes the free slot";
+
+        // Own tests waiting in the tester's queue are not in its running count: never undercounted.
+        directory.updateSnapshot("node-a", baseSnapshot("node-a").runningTests(0).usedCpuPct(0.0).build(),
+            System.currentTimeMillis() + 10_000);
+        assert directory.getEligibleNodes(test).isEmpty() : "Own in-flight tests bound the free slots";
+
+        // Default accounting is unchanged: a returned test counts until the next poll.
+        NodeDirectory grace = new NodeDirectory(Collections.emptyList(), 5, 60);
+        grace.recordDispatch("node-b", test);
+        grace.recordDispatch("node-b", test);
+        grace.updateSnapshot("node-b", baseSnapshot("node-b").runningTests(2).usedCpuPct(300.0).build());
+        grace.recordCompletion("node-b", test);
+        assert grace.getEligibleNodes(test).isEmpty() : "Grace accounting waits for the next snapshot";
+
+        System.out.println("  \u2713 Returned tests credited until a later snapshot; own in-flight bounds free slots");
+        System.out.println();
+    }
+
     private static void testStaleSnapshotDiscardedOnLookup() {
         System.out.println("Test 3: Stale snapshot discarded upon lookup");
 
@@ -125,6 +172,18 @@ public class NodeDirectoryTest {
 
         System.out.println("  ✓ Stale snapshot purged via getSnapshot()");
         System.out.println();
+    }
+
+    private static void sleepUntil(long millis) {
+        long wait;
+        while ((wait = millis - System.currentTimeMillis()) > 0) {
+            try {
+                Thread.sleep(wait);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     private static NodeSnapshot.Builder baseSnapshot(String nodeId) {
