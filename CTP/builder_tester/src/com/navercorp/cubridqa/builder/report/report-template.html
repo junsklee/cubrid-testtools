@@ -366,14 +366,14 @@
         }
         
         .commit-tree-container {
-            margin-top: 1.5rem;
+            margin-top: 0;
         }
 
         /* Baseline Rail Design */
         .baseline-rail {
             max-width: 100%;
-            margin: 1.5rem 0;
-            padding: 1rem;
+            margin: 0;
+            padding: 0.25rem 0.5rem;
             background: transparent;
             color: #24292f;
             border: none;
@@ -384,7 +384,7 @@
         /* Base commit card - matches commit cards but simpler */
         .baseline-rail .base {
             display: block;
-            width: 280px;
+            width: 270px;
             background: rgba(255, 255, 255, 0.9);
             border: 2px solid rgba(203, 213, 225, 0.3);
             border-left: 4px solid #10b981;
@@ -435,13 +435,39 @@
         /* Horizontal rail container */
         .baseline-rail .rail-wrap {
             overflow-x: auto;
-            padding: 0 2rem 6px;
+            padding: 0 0.5rem 10px;
+            scrollbar-width: thin;
+            scrollbar-color: #BDB2A1 transparent;
+        }
+
+        /* More cards than fit: a scrollbar that shows, and the cut edge fades (class set by script) */
+        .baseline-rail .rail-scroll-hint {
+            margin: 0.375rem 0 0;
+            color: #9A6B1F;
+            font-size: 0.75rem;
+            font-weight: 600;
+            text-align: center;
+        }
+        .baseline-rail .rail-wrap::-webkit-scrollbar { height: 8px; }
+        .baseline-rail .rail-wrap::-webkit-scrollbar-thumb { background: #BDB2A1; border-radius: 4px; }
+        .baseline-rail .rail-wrap::-webkit-scrollbar-track { background: #F5EFE3; border-radius: 4px; }
+        .baseline-rail .rail-wrap.overflow-right {
+            -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent);
+            mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent);
+        }
+        .baseline-rail .rail-wrap.overflow-left {
+            -webkit-mask-image: linear-gradient(90deg, transparent, #000 48px);
+            mask-image: linear-gradient(90deg, transparent, #000 48px);
+        }
+        .baseline-rail .rail-wrap.overflow-left.overflow-right {
+            -webkit-mask-image: linear-gradient(90deg, transparent, #000 48px, #000 calc(100% - 48px), transparent);
+            mask-image: linear-gradient(90deg, transparent, #000 48px, #000 calc(100% - 48px), transparent);
         }
 
         /* The baseline over its builds: as wide as the cards, centred when they fit */
         .baseline-rail .rail-tree {
             width: fit-content;
-            min-width: 280px;
+            min-width: 270px;
             margin: 0 auto;
         }
 
@@ -455,13 +481,13 @@
             width: fit-content;
         }
 
-        /* The bus from the first card's stem to the last's (cards are 280px wide) */
+        /* The bus from the first card's stem to the last's (cards are 270px wide: four fit the report) */
         .baseline-rail .rail::before {
             content: "";
             position: absolute;
             top: 0;
-            left: 140px;
-            right: 140px;
+            left: 135px;
+            right: 135px;
             border-top: 2px solid #d0d7de;
         }
 
@@ -476,7 +502,7 @@
         .baseline-rail .commit-card {
             position: relative;
             flex: 0 0 auto;
-            width: 280px;
+            width: 270px;
             background: rgba(255, 255, 255, 0.9);
             border: 2px solid rgba(203, 213, 225, 0.3);
             border-left: 4px solid #3b82f6;
@@ -710,6 +736,99 @@
             display: flex;
             flex-direction: column;
             gap: 0.375rem;
+            margin-bottom: 0.875rem;
+        }
+
+        /* Whole first line, three lines at most; the card's title has all of it */
+        .baseline-rail .commit-card .commit-message {
+            display: -webkit-box;
+            -webkit-line-clamp: 3;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            overflow-wrap: anywhere;
+        }
+
+        .commit-message.unavailable {
+            font-weight: 500;
+            font-style: italic;
+            color: #64748b;
+        }
+
+        .commit-meta .meta-key {
+            font-size: 0.6875rem;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            color: #94a3b8;
+        }
+
+        .commit-meta .mono {
+            font-family: ui-monospace, 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+        }
+
+        /* The testcase commit the build was tested with (tcSelection), coloured as the TC map */
+        /* Cards of one row are as tall as the tallest; the testcase strip sits at the bottom of each */
+        .baseline-rail .commit-card {
+            display: flex !important;
+            flex-direction: column;
+        }
+
+        .commit-tc {
+            --tc-accent: #3C5A78;
+            margin-top: auto !important;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            gap: 0.25rem 0.5rem;
+            margin: 0 -1.5rem -1.5rem;
+            position: relative;
+            top: 0;
+            padding: 0.625rem 1.5rem 0.75rem;
+            border-top: 1px solid #E8DFCE;
+            border-radius: 0 0 0.75rem 0.75rem;
+            background: #FBF8F1;
+            font-size: 0.75rem;
+            color: #5B6675;
+        }
+
+        .commit-tc.tc-pin { --tc-accent: #2E7D6B; }
+        .commit-tc.tc-commit { --tc-accent: #9A6B1F; }
+
+        .commit-tc-label {
+            flex-basis: 100%;
+            font-size: 0.625rem;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: #94a3b8;
+        }
+
+        .commit-tc-source {
+            padding: 0.0625rem 0.4375rem;
+            border-radius: 999px;
+            background: var(--tc-accent);
+            color: #fff;
+            font-size: 0.6875rem;
+            font-weight: 600;
+        }
+
+        .commit-tc-sha {
+            font-family: ui-monospace, 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+            font-size: 0.8125rem;
+            font-weight: 700;
+            color: var(--tc-accent);
+            cursor: pointer;
+        }
+
+        .commit-tc-sha:hover,
+        .commit-tc-sha:focus-visible {
+            text-decoration: underline;
+            outline: none;
+        }
+
+        .commit-tc-detail {
+            flex-basis: 100%;
+            color: #5B6675;
         }
         
         .commit-meta-item {
@@ -1741,6 +1860,56 @@
             }
         }
         
+        // The commit time the Builder recorded (commitTimestamps, epoch seconds), or null
+        function builderCommitTime(sha) {
+            const t = rawData.commitTimestamps;
+            if (!t || !sha) return null;
+            const key = Object.keys(t).find(k => k === sha || k.startsWith(sha) || sha.startsWith(k));
+            const v = key ? Number(t[key]) : NaN;
+            return Number.isFinite(v) && v > 0 ? v * 1000 : null;
+        }
+
+        // A commit whose GitHub details could not be read (rate limit, network): its link and the
+        // Builder's commit time only. Inventing an author or "now" as its date misled readers.
+        function unavailableCommit(sha) {
+            const ms = builderCommitTime(sha);
+            return {
+                sha: sha,
+                timestamp: ms,
+                unavailable: true,
+                data: {
+                    sha: sha,
+                    html_url: `https://github.com/CUBRID/cubrid/commit/${sha}`,
+                    commit: {
+                        author: { name: null, date: ms ? new Date(ms).toISOString() : null },
+                        message: null
+                    }
+                }
+            };
+        }
+
+        // The testcase commit a build was tested with: its tcSelection entry, else the request-wide
+        // commit of older reports (always the branch head then), else null
+        function testcaseOfBuild(sha) {
+            const sqlReport = (rawData.testType || '') === 'sql';
+            const sel = rawData.tcSelection;
+            if (sel && Array.isArray(sel.entries)) {
+                const e = sel.entries.find(x => x.commit === sha)
+                    || sel.entries.find(x => x.commit && sha && (x.commit.startsWith(sha) || sha.startsWith(x.commit)));
+                if (e && e.tcCommit) {
+                    return { source: e.source || 'head', commit: e.tcCommit, pin: e.pin || null,
+                        repo: sel.repo, branch: sel.branch, engine: e.engine };
+                }
+            }
+            const single = sqlReport ? rawData.sqlTcCommit : rawData.shellTcCommit;
+            if (typeof single === 'string' && /^[0-9a-f]{7,40}$/.test(single)) {
+                return { source: 'head', commit: single, pin: null,
+                    repo: sqlReport ? 'cubrid-testcases' : 'cubrid-testcases-private-ex',
+                    branch: sqlReport ? rawData.sqlTcBranch : rawData.shellTcBranch };
+            }
+            return null;
+        }
+
         // Async function to fetch and load commit details (called only when expanded)
         async function loadCommitDetails() {
             try {
@@ -1788,19 +1957,7 @@
                             console.warn(`Failed to fetch commit details for ${sha}:`, error);
                         }
                         
-                        // Fallback: create basic commit object with GitHub URL
-                        return {
-                            sha: sha,
-                            timestamp: null,
-                            data: {
-                                sha: sha,
-                                html_url: `https://github.com/CUBRID/cubrid/commit/${sha}`,
-                                commit: {
-                                    author: { name: 'Unknown', date: new Date().toISOString() },
-                                    message: 'Click to view commit details on GitHub'
-                                }
-                            }
-                        };
+                        return unavailableCommit(sha);
                     })
                 );
                 
@@ -1848,20 +2005,7 @@
             } catch (error) {
                 console.warn('Failed to load commit details:', error);
                 // Show basic commit info without API data
-                const basicCommits = commits.map(sha => ({
-                    sha: sha,
-                    timestamp: null,
-                    data: {
-                        sha: sha,
-                        html_url: `https://github.com/CUBRID/cubrid/commit/${sha}`,
-                        commit: {
-                            author: { name: 'GitHub API unavailable' },
-                            message: 'Click to view commit details on GitHub',
-                            author: { date: new Date().toISOString() }
-                        }
-                    }
-                }));
-                populateBaselineRail(basicCommits);
+                populateBaselineRail(commits.map(unavailableCommit));
             }
         }
         
@@ -2998,6 +3142,38 @@
             }
         }
 
+        // Marks a rail that scrolls sideways on the side it is cut, so a clipped card reads as "more"
+        function watchRailOverflow(wrap) {
+            if (!wrap || wrap.dataset.watched) return;
+            wrap.dataset.watched = '1';
+            let hint = wrap.parentElement.querySelector('.rail-scroll-hint');
+            if (!hint) {
+                hint = document.createElement('p');
+                hint.className = 'rail-scroll-hint';
+                wrap.insertAdjacentElement('afterend', hint);
+            }
+            const update = () => {
+                const more = wrap.scrollWidth - wrap.clientWidth;
+                wrap.classList.toggle('overflow-left', more > 1 && wrap.scrollLeft > 1);
+                wrap.classList.toggle('overflow-right', more > 1 && wrap.scrollLeft < more - 1);
+                // How many cards are wholly in view, so "more to the side" is said, not only hinted
+                const box = wrap.getBoundingClientRect();
+                const cards = Array.from(wrap.querySelectorAll('.commit-card'));
+                const seen = cards.filter((c) => {
+                    const r = c.getBoundingClientRect();
+                    return r.left >= box.left - 1 && r.right <= box.right + 1;
+                }).length;
+                hint.textContent = more > 1 && seen < cards.length
+                    ? `Showing ${seen} of ${cards.length} builds; scroll sideways for the rest.` : '';
+                hint.style.display = hint.textContent ? 'block' : 'none';
+            };
+            wrap.addEventListener('scroll', update, { passive: true });
+            if (typeof ResizeObserver !== 'undefined') new ResizeObserver(update).observe(wrap);
+            window.addEventListener('resize', update);
+            update();
+            setTimeout(update, 100);
+        }
+
         // Populate the baseline rail with commit data
         function populateBaselineRail(commitDetails) {
             const baselineRail = document.getElementById('baselineRail');
@@ -3009,6 +3185,7 @@
             }
 
             baselineRail.classList.toggle('single-commit', commitDetails.length <= 1);
+            const githubMissing = commitDetails.filter(d => d.unavailable).length;
             // Official builds are published builds, none built on another: no chain between them
             const officialBuilds = rawData.buildSource === 'official';
             baselineRail.classList.toggle('independent-mode', officialBuilds);
@@ -3021,6 +3198,9 @@
                             ? 'Each commit built from its own checkout, oldest first: each build contains the commits before it.'
                             : 'Built from its own checkout.')
                         : 'Each commit cherry-picked alone onto the baseline: each build is the baseline plus that one commit.';
+                if (githubMissing > 0) {
+                    legend.textContent += ` Details of ${githubMissing} commit${githubMissing === 1 ? '' : 's'} could not be read from GitHub (API limit or network); reload later.`;
+                }
             }
 
             if (commitBuildMode === 'checkout') {
@@ -3080,37 +3260,44 @@
                 card.target = '_blank';
                 card.rel = 'noopener noreferrer';
                 
-                const authorName = commit.commit?.author?.name || 'Unknown';
-                
-                // Format date with time like the detailed section
-                const authorDate = commit.commit?.author?.date ? new Date(commit.commit.author.date).toLocaleDateString('en-US', {
+                const authorName = commit.commit?.author?.name || null;
+                const dateIso = commit.commit?.author?.date || null;
+                const authorDate = dateIso ? new Date(dateIso).toLocaleDateString('en-US', {
                     month: 'short',
-                    day: 'numeric', 
+                    day: 'numeric',
                     year: 'numeric',
                     hour: '2-digit',
                     minute: '2-digit'
-                }) : 'Unknown date';
-                
-                const commitMessage = commit.commit?.message?.split('\n')[0] || 'No message';
-                const truncatedMessage = commitMessage.length > 70 ? commitMessage.substring(0, 67) + '...' : commitMessage;
-                
+                }) : null;
+                const commitMessage = commit.commit?.message ? commit.commit.message.split('\n')[0] : null;
+                const version = buildVersionOf(commitSha);
+                // An official build: its version is its name; the commit follows in the meta lines
+                const chip = version || commitSha.substring(0, 7);
+                const tc = testcaseOfBuild(commitSha);
+
+                card.title = commitMessage || commitSha;
                 card.innerHTML = `
                     <div class="commit-header">
-                        <span class="commit-sha">${escHtml(commitSha.substring(0, 7))}</span>
-                        ${buildVersionOf(commitSha) ? `<span class="build-version">${escHtml(buildVersionOf(commitSha))}</span>` : ''}
+                        <span class="commit-sha">${escHtml(chip)}</span>
                     </div>
-                    <div class="commit-message">${escapeHtml(truncatedMessage)}</div>
+                    <div class="commit-message${commitMessage ? '' : ' unavailable'}">${escapeHtml(commitMessage
+                        || 'Commit details unavailable (GitHub API). Open the commit on GitHub.')}</div>
                     <div class="commit-meta">
-                        <div class="commit-meta-item">
-                            <span>👤</span>
-                            <span class="commit-author">${escapeHtml(authorName)}</span>
-                        </div>
-                        <div class="commit-meta-item">
-                            <span>📅</span>
-                            <span class="commit-date">${escHtml(authorDate)}</span>
-                        </div>
+                        ${version ? `<div class="commit-meta-item"><span class="meta-key">commit</span><span class="commit-date mono">${escHtml(commitSha.substring(0, 10))}</span></div>` : ''}
+                        ${authorName ? `<div class="commit-meta-item"><span>👤</span><span class="commit-author">${escapeHtml(authorName)}</span></div>` : ''}
+                        ${authorDate ? `<div class="commit-meta-item"><span>📅</span><span class="commit-date">${escHtml(authorDate)}</span></div>` : ''}
                     </div>
+                    ${tc ? testcaseFooter(tc) : ''}
                 `;
+                const tcLink = card.querySelector('.commit-tc-sha');
+                if (tcLink) {
+                    // The card is a link to the engine commit; the testcase commit opens its own page
+                    tcLink.addEventListener('click', (ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        window.open(tcLink.dataset.href, '_blank', 'noopener');
+                    });
+                }
                 
                 if (commitBuildMode === 'checkout') {
                     const connector = document.createElement('span');
@@ -3127,10 +3314,35 @@
                 return div.innerHTML;
             }
 
+            function testcaseFooter(tc) {
+                const label = tc.source === 'pin' ? 'TC pin' : tc.source === 'commit' ? 'Commit' : 'Branch head';
+                let detail = '';
+                if (tc.source === 'pin' && tc.pin && tc.pin.build) {
+                    detail = `row ${tc.pin.build}${tc.pin.state ? ' ' + tc.pin.state : ''}`;
+                    if (tc.engine && !commitMatches(tc.engine)) detail += ` (merge-base ${String(tc.engine).substring(0, 7)})`;
+                } else if (tc.source === 'head') {
+                    detail = `head of ${tc.branch || 'the branch'}`;
+                } else {
+                    detail = 'given by hash';
+                }
+                const href = `https://github.com/CUBRID/${tc.repo || 'cubrid-testcases-private-ex'}/commit/${tc.commit}`;
+                return `<div class="commit-tc tc-${escHtml(tc.source)}" title="Testcases: ${escHtml(tc.repo || '')} @ ${escHtml(tc.commit)}">
+                        <span class="commit-tc-label">Testcases</span>
+                        <span class="commit-tc-source">${escHtml(label)}</span>
+                        <span class="commit-tc-sha" role="link" tabindex="0" data-href="${escHtml(href)}">${escHtml(String(tc.commit).substring(0, 10))}</span>
+                        <span class="commit-tc-detail">${escHtml(detail)}</span>
+                    </div>`;
+            }
+
+            function commitMatches(engine) {
+                return commitDetails.some(d => d.sha && (engine.startsWith(d.sha) || d.sha.startsWith(engine)));
+            }
+
             // Horizontal line is now handled by CSS ::before
             
             // Show the baseline rail
             baselineRail.style.display = 'block';
+            watchRailOverflow(baselineRail.querySelector('.rail-wrap'));
         }
 
     </script>
