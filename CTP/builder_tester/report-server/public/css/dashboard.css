@@ -2772,3 +2772,142 @@
     .log-lightbox,
     .log-lightbox-panel { animation: none; }
 }
+
+        /* ---- Testcase version per build (head / pin / commit) ---- */
+
+        .tc-version {
+            margin-top: 1rem;
+        }
+
+        .tc-version-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+        }
+
+        .tc-version-head .form-label {
+            margin-bottom: 0;
+        }
+
+        .tc-commit-input {
+            margin-top: 0.625rem;
+            font-family: var(--font-data);
+        }
+
+        .tc-version-note .tc-note-warn {
+            color: #9A3B30;
+        }
+
+        .link-btn {
+            border: none;
+            background: none;
+            padding: 0;
+            color: var(--teal-ink);
+            font: inherit;
+            font-weight: 600;
+            text-decoration: underline;
+            cursor: pointer;
+        }
+
+        /* A selected commit's two testcase versions: left the branch head, right its TC pin */
+        .tc-toggle {
+            display: none;
+            flex-shrink: 0;
+            align-items: stretch;
+            padding: 2px;
+            background: var(--sunken);
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            gap: 2px;
+            cursor: default;
+        }
+
+        body.tc-versions-on .commit-item.selected .tc-toggle {
+            display: inline-flex;
+        }
+
+        .tc-opt {
+            display: inline-flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 1px;
+            min-width: 4.75rem;
+            padding: 0.25rem 0.5rem;
+            border: none;
+            border-radius: 6px;
+            background: transparent;
+            color: var(--text-secondary);
+            font: inherit;
+            cursor: pointer;
+            transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+        }
+
+        .tc-opt-k {
+            font-size: 0.625rem;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            line-height: 1.2;
+        }
+
+        .tc-opt-sha {
+            font-family: var(--font-data);
+            font-size: 0.75rem;
+            font-weight: 600;
+            line-height: 1.25;
+        }
+
+        .tc-opt:hover:not(:disabled) {
+            color: var(--text-primary);
+        }
+
+        .tc-opt[aria-checked="true"] {
+            background: var(--field);
+            box-shadow: 0 1px 2px rgba(28, 36, 48, 0.12), 0 0 0 1px rgba(28, 36, 48, 0.05);
+        }
+
+        .tc-opt-head[aria-checked="true"] {
+            color: #3C5A78;
+            box-shadow: inset 0 -2px 0 #3C5A78, 0 1px 2px rgba(28, 36, 48, 0.12);
+        }
+
+        .tc-opt-pin[aria-checked="true"] {
+            color: #2E7D6B;
+            box-shadow: inset 0 -2px 0 #2E7D6B, 0 1px 2px rgba(28, 36, 48, 0.12);
+        }
+
+        .tc-toggle.is-invalid .tc-opt-pin[aria-checked="true"] {
+            color: #B4483E;
+            box-shadow: inset 0 -2px 0 #B4483E, 0 1px 2px rgba(28, 36, 48, 0.12);
+        }
+
+        .tc-opt:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .tc-opt:focus-visible {
+            outline: none;
+            box-shadow: var(--ring);
+        }
+
+        /* Manual input: the typed commits, each with its toggle */
+        .manual-tc-rows {
+            margin-top: 0.625rem;
+            max-height: 240px;
+        }
+
+        .manual-tc-row {
+            cursor: default;
+        }
+
+        .manual-tc-row .commit-message:empty {
+            display: none;
+        }
+
+        /* The engine build -> testcase commit map */
+        .tc-map-panel {
+            margin-top: 0.875rem;
+        }

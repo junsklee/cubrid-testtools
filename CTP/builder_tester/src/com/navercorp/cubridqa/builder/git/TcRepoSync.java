@@ -187,30 +187,88 @@ public class TcRepoSync {
             if (com.navercorp.cubridqa.builder.tester.CancelledRequests.isCancelled(requestId)) {
                 throw new IOException("Request " + requestId + " was cancelled");
             }
-            Path repoRoot = getRequestWorkspaceRoot(safeRequestId).resolve("repo");
+            Path requestRoot = getRequestWorkspaceRoot(safeRequestId);
+            String localBranch = localBranchName(branch);
             // Every case after the first: the request's own clone is already at its commit. Checked
             // without the base repo's lock, so a request that is cloning (minutes, with submodules)
             // or fetching does not hold up the cases of the other requests running.
-            if (!commit.isEmpty() && syncedRequests.containsKey(safeRequestId)
-                    && isReusableRequestWorkspace(repoRoot, commit, localBranchName(branch))) {
-                syncedRequests.put(safeRequestId, System.currentTimeMillis());
-                return repoRoot;
+            if (!commit.isEmpty() && syncedRequests.containsKey(safeRequestId)) {
+                Path reusable = findReusableWorkspace(requestRoot, commit, localBranch);
+                if (reusable != null) {
+                    syncedRequests.put(safeRequestId, System.currentTimeMillis());
+                    return reusable;
+                }
             }
             String target;
             synchronized (baseRepoLock) {
                 target = prepareBaseForRequestLocked(log, safeRequestId, branch, commit);
-                if (isReusableRequestWorkspace(repoRoot, target, localBranchName(branch))) {
+                Path reusable = findReusableWorkspace(requestRoot, target, localBranch);
+                if (reusable != null) {
                     syncedRequests.put(safeRequestId, System.currentTimeMillis());
-                    log.fine("Reusing " + label() + " workspace for request " + safeRequestId + ": " + repoRoot);
-                    return repoRoot;
+                    log.fine("Reusing " + label() + " workspace for request " + safeRequestId + ": " + reusable);
+                    return reusable;
                 }
                 unregisterLegacyWorktreeLocked(log, safeRequestId);
             }
+            // Builds of one request may be tested with different testcase commits (TcSelection):
+            // each commit has a clone of its own, so one never replaces another's under its cases.
+            Path repoRoot = workspaceDirFor(requestRoot, target);
             // The clone only reads the base repo (it borrows its objects): no base lock
-            deleteRequestWorkspaceDir(log, safeRequestId);
-            createRequestWorkspace(log, safeRequestId, branch, target);
+            deleteWorkspaceDir(log, repoRoot);
+            createRequestWorkspace(log, safeRequestId, branch, target, repoRoot);
             syncedRequests.put(safeRequestId, System.currentTimeMillis());
             return repoRoot;
+        }
+    }
+
+    /** The request's clone at commit on localBranch, if it has one: repo, or repo-<commit> for a further commit. */
+    private Path findReusableWorkspace(Path requestRoot, String commit, String localBranch) {
+        Path first = requestRoot.resolve("repo");
+        if (isReusableRequestWorkspace(first, commit, localBranch)) {
+            return first;
+        }
+        if (commit != null && commit.length() >= 12) {
+            Path further = requestRoot.resolve("repo-" + commit.substring(0, 12));
+            if (isReusableRequestWorkspace(further, commit, localBranch)) {
+                return further;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Where the clone of commit goes: repo, the request's first clone (as before testcase
+     * commits per build), unless repo is a clone of another commit; then repo-<12 hex>.
+     */
+    private Path workspaceDirFor(Path requestRoot, String commit) {
+        Path first = requestRoot.resolve("repo");
+        if (!Files.isDirectory(first.resolve(".git")) || commit.length() < 12) {
+            return first;
+        }
+        try {
+            ProcessBuilder pb = new ProcessBuilder();
+            pb.directory(first.toFile());
+            String head = runAndGetOutput(pb, "git", "rev-parse", "HEAD").trim();
+            if (head.isEmpty() || head.equals(commit)) {
+                return first;
+            }
+        } catch (Exception broken) {
+            return first; // made again in place
+        }
+        return requestRoot.resolve("repo-" + commit.substring(0, 12));
+    }
+
+    /** Deletes one clone of a request, leaving its other clones. */
+    private void deleteWorkspaceDir(Logger log, Path repoRoot) {
+        try {
+            if (Files.exists(repoRoot)) {
+                SafeIo.deleteDirectory(repoRoot.toFile());
+            }
+            if (Files.exists(repoRoot)) {
+                SafeIo.deleteDirectoryWithPrivileges(repoRoot.toFile(), log);
+            }
+        } catch (Exception e) {
+            log.warning("Failed to delete " + label() + " workspace " + repoRoot + ": " + e.getMessage());
         }
     }
 
@@ -485,10 +543,9 @@ public class TcRepoSync {
         return dirs;
     }
 
-    private void createRequestWorkspace(Logger log, String safeRequestId, String branch, String commit)
+    private void createRequestWorkspace(Logger log, String safeRequestId, String branch, String commit, Path repoRoot)
             throws IOException, InterruptedException {
         Path requestRoot = getRequestWorkspaceRoot(safeRequestId);
-        Path repoRoot = requestRoot.resolve("repo");
         Path baseRepoRoot = getBaseRepoRoot();
         Files.createDirectories(requestRoot);
 
@@ -527,7 +584,7 @@ public class TcRepoSync {
             log.fine("No testcase submodules to update for request " + safeRequestId + ": " + e.getMessage());
         }
 
-        writeWorkspaceMetadata(requestRoot, branch, commit);
+        writeWorkspaceMetadata(requestRoot, repoRoot, branch, commit);
         log.info("Prepared " + label() + " workspace for request " + safeRequestId + " at " + repoRoot);
     }
 
@@ -581,12 +638,14 @@ public class TcRepoSync {
         syncedRequests.remove(safeRequestId);
     }
 
-    private void writeWorkspaceMetadata(Path requestRoot, String branch, String commit) throws IOException {
+    private void writeWorkspaceMetadata(Path requestRoot, Path repoRoot, String branch, String commit) throws IOException {
         JSONObject metadata = new JSONObject()
             .put("branch", branch)
             .put("commit", commit)
             .put("createdAtMs", System.currentTimeMillis());
-        Files.write(requestRoot.resolve("metadata.json"), metadata.toString(2).getBytes("UTF-8"));
+        String name = "repo".equals(repoRoot.getFileName().toString())
+            ? "metadata.json" : repoRoot.getFileName() + ".metadata.json";
+        Files.write(requestRoot.resolve(name), metadata.toString(2).getBytes("UTF-8"));
     }
 
     private String resolveBranchHead(Logger log, String branch) throws IOException, InterruptedException {

@@ -25,6 +25,8 @@ import com.navercorp.cubridqa.builder.tester.stats.*;
 import com.navercorp.cubridqa.builder.transfer.SftpUploader;
 import com.navercorp.cubridqa.builder.concurrency.BuildGate;
 import com.navercorp.cubridqa.builder.concurrency.RepoLocks;
+import com.navercorp.cubridqa.builder.git.TcPinTable;
+import com.navercorp.cubridqa.builder.git.TcSelection;
 
 /**
  * BuilderTask - Builds CUBRID at multiple commits and runs tests
@@ -230,43 +232,17 @@ public class BuilderTask {
             String cubridBranch = getCubridBranch();
             taskLogger.info("Using CUBRID branch: " + cubridBranch);
             boolean sqlMode = "sql".equals(request.optString("testType", "shell"));
-            ShellTcResolution shellTcResolution = null;
-            if (!buildOnly && !sqlMode) {
-                shellTcResolution = resolveShellTcReference();
-                taskLogger.info(String.format("Using shell testcase branch %s at commit %s via remote %s",
-                    shellTcResolution.branch,
-                    shellTcResolution.commit.substring(0, Math.min(12, shellTcResolution.commit.length())),
-                    shellTcResolution.remote));
-            }
-            if (!buildOnly && sqlMode) {
-                ShellTcResolution sqlTcResolution = resolveSqlTcReference();
-                taskLogger.info(String.format("Using SQL testcase branch %s at commit %s via remote %s",
-                    sqlTcResolution.branch,
-                    sqlTcResolution.commit.substring(0, Math.min(12, sqlTcResolution.commit.length())),
-                    sqlTcResolution.remote));
-                if (sqlFullSuite) {
-                    // Listed at the pinned commit, so the cases are the ones every tester checks out
-                    List<String> cases = SqlFullSuite.listCases(new File(config.getSqlTcDir()), sqlTcResolution.commit);
-                    JSONArray scope = request.optJSONArray(SqlFullSuite.DIRS_FIELD);
-                    if (scope != null && scope.length() > 0) {
-                        Set<String> dirs = new LinkedHashSet<>();
-                        for (int i = 0; i < scope.length(); i++) {
-                            dirs.add(scope.getString(i));
-                        }
-                        cases = SqlFullSuite.limitTo(cases, dirs);
-                        if (cases.isEmpty()) {
-                            throw new IllegalArgumentException("No SQL cases in " + dirs + " at "
-                                + sqlTcResolution.commit.substring(0, Math.min(12, sqlTcResolution.commit.length())));
-                        }
-                        taskLogger.info("Full SQL suite limited to " + dirs);
-                    }
-                    tests = new JSONArray(cases);
-                    request.put("tests", tests);
-                    this.testsTotal = this.buildsTotal * tests.length();
-                    taskLogger.info(String.format("Full SQL suite: %d cases of %s at %s",
-                        tests.length(), sqlTcResolution.branch,
-                        sqlTcResolution.commit.substring(0, Math.min(12, sqlTcResolution.commit.length()))));
-                }
+            // The testcase branch head, read once for the whole request. It is the testcase commit
+            // of every build unless the request takes pins or a commit (TcSelection, resolved
+            // below once the engine commits are known).
+            TcSelection.Spec tcSpec = null;
+            ShellTcResolution tcHead = null;
+            if (!buildOnly) {
+                tcSpec = TcSelection.Spec.of(request);
+                tcHead = sqlMode ? resolveSqlTcReference() : resolveShellTcReference();
+                taskLogger.info(String.format("Using %s testcase branch %s at commit %s via remote %s",
+                    sqlMode ? "SQL" : "shell", tcHead.branch,
+                    tcHead.commit.substring(0, Math.min(12, tcHead.commit.length())), tcHead.remote));
             }
             if (!buildOnly) {
                 // SQL cases and Docker shell cases run with this CTP (testers provision it)
@@ -312,7 +288,14 @@ public class BuilderTask {
                 request.put("commits", commits);
             }
 
+            // A PR is resolved before its testcases: a pin reads the row of its merge-base
+            PRResolution prResolution = null;
+            if (officialVersions == null && prNumber != null) {
+                prResolution = resolvePullRequest(prNumber, cubridBranch);
+            }
+
             if (!buildOnly) {
+                tests = selectTestcases(tcSpec, tcHead, sqlMode, sqlFullSuite, tests, commits, prResolution);
                 persistRequestMetadataSnapshot(requestId);
             }
 
@@ -378,8 +361,8 @@ public class BuilderTask {
                 this.baselineKey = OfficialBuilds.BASELINE_KEY;
                 builtPackages = resolveOfficialBuilds(officialVersions, buildType);
             } else if (prNumber != null) {
-                // Resolve PR head and baseline (merge-base against selected CUBRID branch)
-                PRResolution pr = resolvePullRequest(prNumber, cubridBranch);
+                // PR head and baseline (merge-base against selected CUBRID branch), resolved above
+                PRResolution pr = prResolution;
                 this.baselineCommit = pr.baselineSha;
                 this.baselineKey = pr.baselineSha;
                 taskLogger.info(String.format("Resolved PR #%d against branch %s → head=%s, baseline=%s", prNumber,
@@ -739,6 +722,139 @@ public class BuilderTask {
         } catch (Exception e) {
             throw new RuntimeException("Failed to resolve SQL testcase branch reference: " + e.getMessage(), e);
         }
+    }
+
+    /** The testcase commit of each build (TcSelection), as request field tcSelection; null before it is resolved. */
+    private volatile JSONObject tcSelection;
+
+    /**
+     * Decides the testcase commit of every build of the request (TcSelection: the branch head by
+     * default, else each build's TC pin row or one given commit), records it in the request
+     * (tcSelection, and shellTcCommit/sqlTcCommit when every build has the same one) and logs a
+     * [checkout] line per build as CTP's prepare_tc does. A full SQL suite is listed at the
+     * chosen commit here, so the cases are the ones every tester checks out.
+     *
+     * @return the request's tests (for a full SQL suite, the listed cases)
+     * @throws IllegalArgumentException when a build cannot get its testcase commit; the request
+     *         stops before anything is built
+     */
+    private JSONArray selectTestcases(TcSelection.Spec spec, ShellTcResolution head, boolean sqlMode, boolean sqlFullSuite,
+                                      JSONArray tests, JSONArray commits, PRResolution pr) throws Exception {
+        File repoRoot = new File(sqlMode ? config.getSqlTcDir() : config.getShellTcDir());
+        String repo = testcaseRepoName(repoRoot, head.remote, sqlMode);
+
+        List<TcSelection.Build> builds = new ArrayList<>();
+        if (officialVersions != null) {
+            for (String version : officialVersions) {
+                String commit = OfficialBuilds.commitOf(version);
+                builds.add(new TcSelection.Build(commit, commit, version));
+            }
+        } else if (pr != null) {
+            builds.add(new TcSelection.Build(pr.headSha, pr.baselineSha, "PR #" + pr.prNumber + " (merge-base "
+                + pr.baselineSha.substring(0, Math.min(10, pr.baselineSha.length())) + ")"));
+        } else if (commits != null) {
+            for (int i = 0; i < commits.length(); i++) {
+                String given = commits.getString(i);
+                String full = resolveFullCommitHashSafe(given);
+                builds.add(new TcSelection.Build(given, full.matches("[0-9a-f]{40}") ? full : given,
+                    given.substring(0, Math.min(10, given.length()))));
+            }
+        }
+
+        TcPinTable table = null;
+        if (TcSelection.needsPins(spec, builds)) {
+            // Read afresh: a commit merged a minute ago gets its row then
+            table = TcPinTable.load(new File(config.getTcPinCacheDir()), config.getTcPinRepoUrl(), 0L, taskLogger);
+            taskLogger.info("Read the TC pin table at tc-pin " + table.tableCommit().substring(0, Math.min(12, table.tableCommit().length()))
+                + " (" + table.rows().size() + " rows)");
+        }
+        String explicit = null;
+        if (spec.source == TcSelection.Source.COMMIT) {
+            explicit = ensureTestcaseCommit(repoRoot, head.remote, spec.commit);
+        }
+
+        List<TcSelection.Entry> entries = TcSelection.resolve(builds, spec, head.branch, repo, head.commit, explicit, table);
+        JSONObject selection = TcSelection.toJSON(repo, head.branch, head.commit, spec, table, entries);
+        Set<String> distinct = TcSelection.distinctCommits(entries);
+        for (TcSelection.Entry e : entries) {
+            taskLogger.info(e.checkoutLine(repo, head.branch));
+        }
+        if (distinct.size() > 1) {
+            taskLogger.info(String.format("%d builds are tested with %d testcase commits", entries.size(), distinct.size()));
+        }
+
+        String singleKey = sqlMode ? "sqlTcCommit" : "shellTcCommit";
+        request.put(TcSelection.REQUEST_RESULT, selection);
+        if (distinct.size() == 1) {
+            request.put(singleKey, distinct.iterator().next());
+        } else {
+            // Each build's commit is in tcSelection; one request-wide commit would be wrong for some
+            request.remove(singleKey);
+        }
+        this.tcSelection = selection;
+
+        if (sqlMode && sqlFullSuite) {
+            if (distinct.size() > 1) {
+                throw new IllegalArgumentException("The full SQL suite lists its cases at one testcase commit for every build; "
+                    + "these builds take " + distinct.size() + " different ones. Take the branch head, one commit, "
+                    + "or pins of builds that share a row.");
+            }
+            String at = distinct.isEmpty() ? head.commit : distinct.iterator().next();
+            if (!at.equals(head.commit)) {
+                ensureTestcaseCommit(repoRoot, head.remote, at);
+            }
+            List<String> cases = SqlFullSuite.listCases(repoRoot, at);
+            JSONArray scope = request.optJSONArray(SqlFullSuite.DIRS_FIELD);
+            if (scope != null && scope.length() > 0) {
+                Set<String> dirs = new LinkedHashSet<>();
+                for (int i = 0; i < scope.length(); i++) {
+                    dirs.add(scope.getString(i));
+                }
+                cases = SqlFullSuite.limitTo(cases, dirs);
+                if (cases.isEmpty()) {
+                    throw new IllegalArgumentException("No SQL cases in " + dirs + " at " + at.substring(0, 12));
+                }
+                taskLogger.info("Full SQL suite limited to " + dirs);
+            }
+            tests = new JSONArray(cases);
+            request.put("tests", tests);
+            this.testsTotal = this.buildsTotal * tests.length();
+            taskLogger.info(String.format("Full SQL suite: %d cases of %s at %s", tests.length(), head.branch, at.substring(0, 12)));
+        }
+        return tests;
+    }
+
+    /** The testcase repository's name on GitHub (the TC pin table's column), from its remote's URL. */
+    private String testcaseRepoName(File repoRoot, String remote, boolean sqlMode) {
+        return com.navercorp.cubridqa.builder.git.TcPinLookup.repoName(repoRoot, Collections.singletonList(remote),
+            sqlMode ? "cubrid-testcases" : "cubrid-testcases-private-ex");
+    }
+
+    /**
+     * A testcase commit given by hash (7 to 40 hex), present in the Builder's clone (fetched by
+     * hash when missing, which takes a whole 40-hex commit), as 40 hex.
+     */
+    private String ensureTestcaseCommit(File repoRoot, String remote, String commit) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder();
+        pb.directory(repoRoot);
+        return RepoLocks.with(repoRoot, () -> {
+            String[] out = new String[1];
+            if (runGit(pb, out, "git", "rev-parse", "--verify", "--quiet", commit + "^{commit}") != 0) {
+                if (!commit.matches("[0-9a-f]{40}")) {
+                    throw new IllegalArgumentException("Testcase commit " + commit + " is not in " + repoRoot.getName()
+                        + "; give all 40 hex digits so it can be fetched");
+                }
+                if (runGit(pb, out, "git", "fetch", "--no-write-fetch-head", remote, commit) != 0
+                        && runGit(pb, out, "git", "fetch", remote, commit) != 0) {
+                    throw new IllegalArgumentException("Testcase commit " + commit + " is not in " + remote + " of "
+                        + repoRoot.getName() + ": " + out[0].trim());
+                }
+                if (runGit(pb, out, "git", "rev-parse", "--verify", "--quiet", commit + "^{commit}") != 0) {
+                    throw new IllegalArgumentException("Testcase commit " + commit + " could not be fetched");
+                }
+            }
+            return out[0].trim();
+        });
     }
 
     /**
@@ -2134,7 +2250,9 @@ public class BuilderTask {
                 || !customShellScriptBase64.isEmpty();
             String customScriptTestPath = request.optString("customScriptTestPath", null);
             String shellTcBranch = request.optString("shellTcBranch", null);
-            String shellTcCommit = request.optString("shellTcCommit", null);
+            // This build's testcase commit (builds of one request may take different ones)
+            String buildTcCommit = TcSelection.commitFor(tcSelection, commit);
+            String shellTcCommit = buildTcCommit != null && !"sql".equals(request.optString("testType", "shell")) ? buildTcCommit : request.optString("shellTcCommit", null);
             JSONArray customAttachments = null;
             if (request.has("customAttachments")) {
                 try {
@@ -2322,7 +2440,7 @@ public class BuilderTask {
             }
             if (sqlTest) {
                 String sqlTcBranch = request.optString("sqlTcBranch", null);
-                String sqlTcCommit = request.optString("sqlTcCommit", null);
+                String sqlTcCommit = buildTcCommit != null ? buildTcCommit : request.optString("sqlTcCommit", null);
                 if (sqlTcBranch != null && !sqlTcBranch.trim().isEmpty()) {
                     testRequest.put("sqlTcBranch", sqlTcBranch);
                 }
@@ -3346,6 +3464,9 @@ public class BuilderTask {
                 .put("executionTime", executionTime)
                 .put("timestamp", System.currentTimeMillis());
 
+            if (this.tcSelection != null) {
+                response.put(TcSelection.REQUEST_RESULT, this.tcSelection);
+            }
             if (this.ctpProvenance != null) {
                 response.put("ctpProvenance", this.ctpProvenance);
             }

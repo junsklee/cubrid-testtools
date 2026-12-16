@@ -8,6 +8,9 @@ import com.navercorp.cubridqa.builder.docker.DockerLabels;
 import com.navercorp.cubridqa.builder.consumer.ConsumerHandler;
 import com.navercorp.cubridqa.builder.consumer.ConsumerPool;
 import com.navercorp.cubridqa.builder.concurrency.BuildGate;
+import com.navercorp.cubridqa.builder.git.TcPinLookup;
+import com.navercorp.cubridqa.builder.git.TcPinTable;
+import com.navercorp.cubridqa.builder.git.TcSelection;
 import com.navercorp.cubridqa.builder.scheduler.ClusterScheduler;
 import java.io.*;
 import java.net.*;
@@ -115,6 +118,7 @@ public class Builder {
         this.server.createContext("/build-single", new SingleBuildHandler());
         this.server.createContext("/status", new StatusHandler());
         this.server.createContext("/health", new HealthCheckHandler());
+        this.server.createContext("/tc-pins", new TcPinsHandler());
         this.server.createContext("/download/build/", new BuildDownloadHandler());
         this.server.createContext("/queue/remove", new QueueRemoveHandler());
         // Consumer execution: the runners on QAHome consumer VMs lease cases here
@@ -666,6 +670,70 @@ public class Builder {
         }
     }
     
+    /**
+     * GET /tc-pins?testType=shell|sql&branch=<testcase branch>&commits=<sha,...>: the testcase
+     * branch head and each commit's TC pin row (TcPinLookup), for the dashboard to show which
+     * testcase commit each build gets under head and under pin.
+     */
+    private class TcPinsHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                sendResponse(exchange, 405, "Method not allowed");
+                return;
+            }
+            try {
+                Map<String, String> params = new HashMap<>();
+                String query = exchange.getRequestURI().getRawQuery();
+                if (query != null) {
+                    for (String param : query.split("&")) {
+                        int eq = param.indexOf('=');
+                        if (eq > 0) {
+                            params.put(URLDecoder.decode(param.substring(0, eq), "UTF-8"),
+                                URLDecoder.decode(param.substring(eq + 1), "UTF-8"));
+                        }
+                    }
+                }
+                boolean sql = "sql".equals(params.getOrDefault("testType", "shell"));
+                String defaultBranch = sql ? config.getSqlTcBranch() : config.getShellTcBranch();
+                if (defaultBranch == null || defaultBranch.trim().isEmpty()) {
+                    defaultBranch = "develop";
+                }
+                String branch = params.getOrDefault("branch", "").trim();
+                if (branch.isEmpty()) {
+                    branch = defaultBranch;
+                }
+                String error = validateGitRefName(branch);
+                if (error != null) {
+                    sendJsonResponse(exchange, 400, new JSONObject().put("error", "Invalid branch '" + branch + "': " + error));
+                    return;
+                }
+                List<String> commits = new ArrayList<>();
+                for (String c : params.getOrDefault("commits", "").split(",")) {
+                    if (!c.trim().isEmpty()) {
+                        commits.add(c.trim());
+                    }
+                }
+                File repoDir = new File(sql ? config.getSqlTcDir() : config.getShellTcDir());
+                String preferred = sql ? config.getSqlTcPreferredRemote() : config.getShellTcPreferredRemote();
+                List<String> remotes = new ArrayList<>();
+                remotes.add(preferred == null || preferred.trim().isEmpty() ? "upstream" : preferred.trim());
+                for (String r : new String[]{"upstream", "origin"}) {
+                    if (!remotes.contains(r)) {
+                        remotes.add(r);
+                    }
+                }
+                String repo = TcPinLookup.repoName(repoDir, remotes, sql ? "cubrid-testcases" : "cubrid-testcases-private-ex");
+                JSONObject out = TcPinLookup.lookup(new File(config.getTcPinCacheDir()), config.getTcPinRepoUrl(),
+                    repoDir, repo, remotes, branch, commits, logger);
+                sendJsonResponse(exchange, 200, out);
+            } catch (Exception e) {
+                logger.warning("tc-pins lookup failed: " + e.getMessage());
+                sendJsonResponse(exchange, 500, new JSONObject().put("error", e.getMessage()));
+            }
+        }
+    }
+
     private class HealthCheckHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
@@ -1056,10 +1124,16 @@ public class Builder {
         normalizeCubridBranch(request);
         String testType = normalizeTestType(request, buildOnly);
         boolean sqlMode = "sql".equals(testType);
-        if (sqlMode) {
-            normalizeSqlTcBranch(request);
-        } else {
-            normalizeShellTcBranch(request, buildOnly);
+        String tcBranch = sqlMode ? normalizeSqlTcBranch(request) : normalizeShellTcBranch(request, buildOnly);
+        if (!buildOnly) {
+            // tcSource / tcCommit / tcSourceByCommit: refused here, before the request queues
+            TcSelection.Spec tcSpec = TcSelection.Spec.of(request);
+            boolean anyPin = tcSpec.source == TcSelection.Source.PIN
+                || tcSpec.byCommit.containsValue(TcSelection.Source.PIN);
+            if (anyPin && !TcPinTable.pinsApplyTo(tcBranch)) {
+                throw new IllegalArgumentException("A TC pin is for the develop and feature/* testcase branches, as in CTP's "
+                    + "prepare_tc; this request's testcase branch is " + tcBranch + ". Take its head or a commit instead.");
+            }
         }
         boolean hasCommits = request.has("commits") && request.getJSONArray("commits").length() > 0;
         boolean hasPrNumber = request.has("prNumber") && (

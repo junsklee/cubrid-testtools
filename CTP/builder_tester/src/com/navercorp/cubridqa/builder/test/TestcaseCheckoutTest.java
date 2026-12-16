@@ -107,6 +107,28 @@ public class TestcaseCheckoutTest {
         Path legacy = sync.prepareRequestWorkspace(LOG, "req_legacy", "release/11.4", releaseHead);
         check("release_11.4".equals(git(legacy, "rev-parse", "--abbrev-ref", "HEAD")), "legacy detached worktree replaced");
 
+        // Builds of one request tested with different testcase commits (TcSelection): each commit a
+        // clone of its own, and taking one does not replace another under its running cases
+        Path m1 = sync.prepareRequestWorkspace(LOG, "req_multi", "release/11.4", releaseHead);
+        Path m2 = sync.prepareRequestWorkspace(LOG, "req_multi", "release/11.4", releaseOlder);
+        check(m1.getFileName().toString().equals("repo"), "first commit keeps the request's repo dir");
+        check(m2.getFileName().toString().equals("repo-" + releaseOlder.substring(0, 12)), "further commit: repo-<12 hex>: " + m2);
+        check(releaseHead.equals(git(m1, "rev-parse", "HEAD")) && releaseOlder.equals(git(m2, "rev-parse", "HEAD")),
+            "both clones at their own commit");
+        check("release_11.4".equals(git(m2, "rev-parse", "--abbrev-ref", "HEAD")), "further clone on the named branch too");
+        Files.write(m1.resolve("marker.txt"), "in use".getBytes(StandardCharsets.UTF_8));
+        check(m1.equals(sync.prepareRequestWorkspace(LOG, "req_multi", "release/11.4", releaseHead)), "first commit again: same clone");
+        check(m2.equals(sync.prepareRequestWorkspace(LOG, "req_multi", "release/11.4", releaseOlder)), "further commit again: same clone");
+        check(Files.exists(m1.resolve("marker.txt")), "the first clone was not replaced while the second was taken");
+        // A broken further clone is made again in place; the first stays
+        git(m2, "checkout", "-q", "--detach");
+        Path m2again = sync.prepareRequestWorkspace(LOG, "req_multi", "release/11.4", releaseOlder);
+        check(m2again.equals(m2) && "release_11.4".equals(git(m2, "rev-parse", "--abbrev-ref", "HEAD")),
+            "a clone off its branch is made again");
+        check(Files.exists(m1.resolve("marker.txt")), "remaking one clone leaves the other");
+        sync.cleanupRequestWorkspace(LOG, "req_multi");
+        check(!Files.exists(m1) && !Files.exists(m2), "cleanup removes every clone of the request");
+
         sync.cleanupRequestWorkspace(LOG, "req_a");
         check(!Files.exists(a), "cleanup removes the workspace");
         check(Files.isDirectory(base.resolve(".git/objects")), "cleanup leaves the base repo");

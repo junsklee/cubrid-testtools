@@ -90,6 +90,7 @@ public class BuilderConfig {
     private static final String SQL_TC_SYNC_INTERVAL_SECONDS = "sql_tc_sync_interval_seconds";
     private static final String CTP_SQL_REPO = "ctp_sql_repo";
     private static final String OFFICIAL_BUILD_STORE_URL = "official_build_store_url";
+    private static final String TC_PIN_REPO_URL = "tc_pin_repo_url";
     private static final String CI_BUILDS = "ci_builds";
     private static final String CI_BUILD_STORE_URL = "ci_build_store_url";
     private static final String CI_BUILD_NAMESPACES = "ci_build_namespaces";
@@ -853,6 +854,17 @@ public class BuilderConfig {
             value = dflt;
         }
         return Math.max(min, Math.min(max, value));
+    }
+
+    /** The repository whose tc-pin branch holds the TC pin table (CUBRID/cubrid). */
+    public String getTcPinRepoUrl() {
+        String raw = properties.getProperty(TC_PIN_REPO_URL, com.navercorp.cubridqa.builder.git.TcPinTable.DEFAULT_URL).trim();
+        return raw.isEmpty() ? com.navercorp.cubridqa.builder.git.TcPinTable.DEFAULT_URL : raw;
+    }
+
+    /** A bare repository the Builder keeps the tc-pin branch in. */
+    public String getTcPinCacheDir() {
+        return Paths.get(getWorkDir()).resolve("tc_pin.git").toString();
     }
 
     public String getOfficialBuildStoreUrl() {

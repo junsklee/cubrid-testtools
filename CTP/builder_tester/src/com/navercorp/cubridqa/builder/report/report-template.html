@@ -1208,6 +1208,7 @@
         }
     </style>
         <link rel="stylesheet" href="/css/report-theme.css">
+        <script src="/js/tc-map.js"></script>
 </head>
 <body>
     <div class="container">
@@ -1405,6 +1406,19 @@
                         </div>
 
                     </div>
+                </div>
+            </div>
+            <!-- Testcase version of each build (TcSelection): engine build -> testcase commit map -->
+            <div class="expandable-section" id="tcMapSection" style="display: none;">
+                <div class="expandable-header" onclick="toggleTcMapSection()">
+                    <div style="display: flex; align-items: center;">
+                        <span class="expandable-title">Testcase Versions</span>
+                        <div class="expandable-preview" id="tcMapPreview"></div>
+                    </div>
+                    <span class="expandable-toggle" id="tcMapToggle">▼</span>
+                </div>
+                <div class="expandable-content" id="tcMapContent">
+                    <div id="tcMapReport" style="padding: 0.25rem 0.25rem 0.5rem;"></div>
                 </div>
             </div>
         </div>
@@ -1655,7 +1669,15 @@
             document.getElementById('shellTcBranch').textContent = tcBranch || '-';
 
             const shellTcCommitLink = document.getElementById('shellTcCommitLink');
-            if (typeof tcCommit === 'string' && /^[0-9a-f]{7,40}$/.test(tcCommit)) {
+            const tcSelection = rawData.tcSelection && Array.isArray(rawData.tcSelection.entries) ? rawData.tcSelection : null;
+            const tcDistinct = tcSelection ? Array.from(new Set(tcSelection.entries.map(e => e.tcCommit).filter(Boolean))) : [];
+            if (tcDistinct.length > 1) {
+                // Builds tested with different testcase commits: the map shows which
+                shellTcCommitLink.href = '#tcMapSection';
+                shellTcCommitLink.removeAttribute('target');
+                shellTcCommitLink.textContent = `${tcDistinct.length} commits (per build)`;
+                shellTcCommitLink.onclick = () => { openTcMapSection(); };
+            } else if (typeof tcCommit === 'string' && /^[0-9a-f]{7,40}$/.test(tcCommit)) {
                 shellTcCommitLink.href = `https://github.com/CUBRID/${tcRepo}/commit/${tcCommit}`;
                 shellTcCommitLink.textContent = tcCommit.substring(0, 12);
             } else {
@@ -1674,6 +1696,11 @@
             
             // Initialize commit section without API calls
             initializeCommitSection();
+            try {
+                initializeTcMapSection();
+            } catch (error) {
+                console.warn('Failed to initialize testcase versions:', error);
+            }
             
             updateStatistics();
         }
@@ -1874,6 +1901,77 @@
         let commitDetailsLoaded = false;
         
         // Toggle commit details section
+        // The testcase commit each build was tested with (rawData.tcSelection), drawn by TcMap
+        function initializeTcMapSection() {
+            const sel = rawData.tcSelection;
+            if (!sel || !Array.isArray(sel.entries) || sel.entries.length === 0) return;
+            const order = Array.isArray(rawData.commitOrder) && rawData.commitOrder.length ? rawData.commitOrder
+                : (Array.isArray(rawData.commits) ? rawData.commits : []);
+            const pos = (key) => {
+                const i = order.findIndex(c => typeof c === 'string' && (c === key || c.startsWith(key) || key.startsWith(c)));
+                return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+            };
+            const entries = sel.entries.slice().sort((a, b) => pos(a.commit) - pos(b.commit));
+            const builds = entries.map((e) => {
+                const version = buildVersionOf(e.commit);
+                const isPr = e.engine && e.commit && e.engine !== e.commit && !version;
+                let sub = version ? `commit ${String(e.commit).substring(0, 10)}` : '';
+                if (isPr) sub = `pin of merge-base ${String(e.engine).substring(0, 10)}`;
+                else if (e.pin && e.pin.build && !version) sub = `build ${e.pin.build}`;
+                return {
+                    key: e.commit, label: version || String(e.commit).substring(0, 10), sub,
+                    href: `https://github.com/CUBRID/cubrid/commit/${e.commit}`,
+                    source: e.source, tc: e.tcCommit,
+                    pin: e.pin ? { build: e.pin.build, state: e.pin.state } : null
+                };
+            });
+            const distinct = Array.from(new Set(builds.map(b => b.tc)));
+            const preview = document.getElementById('tcMapPreview');
+            if (preview) {
+                const sources = Array.from(new Set(builds.map(b => b.source)));
+                const ratio = window.TcMap ? window.TcMap.ratioOf(builds.length, distinct.length) : '';
+                preview.innerHTML = '';
+                [ratio, sources.map(s => s === 'head' ? 'branch head' : s === 'pin' ? 'TC pin' : 'commit').join(' + '),
+                 distinct.map(c => String(c).substring(0, 7)).slice(0, 4).join(', ') + (distinct.length > 4 ? ' …' : '')]
+                    .filter(Boolean).forEach((t) => {
+                        const chip = document.createElement('span');
+                        chip.className = 'metadata-value commit-hash';
+                        chip.textContent = t;
+                        preview.appendChild(chip);
+                    });
+            }
+            document.getElementById('tcMapSection').style.display = 'block';
+            window.__tcMapModel = { repo: sel.repo, branch: sel.branch, builds };
+            // Several testcase commits are worth seeing at once; one is a single line in the summary
+            if (distinct.length > 1) openTcMapSection();
+        }
+
+        function openTcMapSection() {
+            const content = document.getElementById('tcMapContent');
+            if (content && content.style.display !== 'block') toggleTcMapSection();
+        }
+
+        function toggleTcMapSection() {
+            const content = document.getElementById('tcMapContent');
+            const toggle = document.getElementById('tcMapToggle');
+            const preview = document.getElementById('tcMapPreview');
+            if (content.style.display === 'none' || content.style.display === '') {
+                content.style.display = 'block';
+                toggle.classList.add('expanded');
+                preview.style.display = 'none';
+                if (window.TcMap && window.__tcMapModel) {
+                    window.TcMap.render(document.getElementById('tcMapReport'), window.__tcMapModel, {
+                        title: 'Engine build → testcase commit',
+                        buildsLabel: rawData.buildSource === 'official' ? 'Official builds' : 'Engine builds'
+                    });
+                }
+            } else {
+                content.style.display = 'none';
+                toggle.classList.remove('expanded');
+                preview.style.display = 'flex';
+            }
+        }
+
         function toggleCommitDetails() {
             const content = document.getElementById('commitDetailsContent');
             const toggle = document.getElementById('commitToggle');

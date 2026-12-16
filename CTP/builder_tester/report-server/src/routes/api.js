@@ -22,6 +22,8 @@ router.post('/builder/build/pr', (req, res) => builderController.submitPrBuild(r
 router.get('/builder/status', (req, res) => builderController.getBuildStatus(req, res));
 router.post('/builder/queue/remove', (req, res) => builderController.removeFromQueue(req, res));
 router.get('/builder/health', (req, res) => builderController.getHealth(req, res));
+// The testcase branch head and the TC pin rows of engine commits (testcase version per build)
+router.get('/builder/tc-pins', (req, res) => builderController.getTcPins(req, res));
 
 // Official CUBRID builds of the build store (newest first), for testing without building
 router.get('/official-builds', async (req, res) => {

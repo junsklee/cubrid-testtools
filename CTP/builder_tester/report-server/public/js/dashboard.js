@@ -696,9 +696,10 @@
 
         // The branch matters wherever the request picks it: manual commits, official builds
         // (whose release line has its own testcases branch), and the full SQL suite
+        // Every request that runs testcases picks them: branch, and testcase version per build.
+        // Custom scripts bring their own case; build-only runs none.
         function isTcBranchSectionVisible() {
-            return !isBuildOnlyActive()
-                && (isOfficialSource() || commitMode === 'manual' || isSqlFullSuiteActive());
+            return !isBuildOnlyActive() && (isOfficialSource() || !isCustomMode());
         }
 
         function applyTcBranchSectionState() {
@@ -722,6 +723,7 @@
                     `Selects the branch in the TC repository ${meta.repo}. Default: ${DEFAULT_TC_BRANCH}.\n\nRepo: ${meta.url}`);
             }
             updateTcBranchHint();
+            scheduleTcInfo();
         }
 
         function updateTcBranchHint() {
@@ -992,6 +994,7 @@
                 }
 
                 renderCommits();
+                scheduleTcInfo(0);
                 currentPage++;
                 
                 // Show Load More button if we got a full page of results (30 commits)
@@ -1068,6 +1071,8 @@
             
             div.appendChild(checkbox);
             div.appendChild(info);
+            // Testcase version of this commit (head / pin), shown once it is selected
+            div.appendChild(createTcToggle(commit.sha));
             
             div.onclick = (e) => {
                 if (e.target.type !== 'checkbox') {
@@ -1113,6 +1118,10 @@
                 selectedCountSpan.textContent = count;
             }
             updateBaselineDisplay();
+            refreshTcView();
+            if (isTcBranchSectionVisible() && currentEngineBuilds().some(b => !b.pr && TC_HEX.test(b.key) && rowOf(b.key) === undefined)) {
+                scheduleTcInfo();
+            }
         }
 
         async function refreshBuilderCommitMode() {
@@ -1521,6 +1530,7 @@
 
                 row.appendChild(checkbox);
                 row.appendChild(info);
+                row.appendChild(createTcToggle(build.commit.toLowerCase()));
                 row.addEventListener('click', (e) => {
                     if (e.target !== checkbox) toggleOfficialBuild(build.version);
                 });
@@ -1572,6 +1582,7 @@
                 });
             }
             suggestTcBranchForOfficialBuilds();
+            scheduleTcInfo();
         }
 
         function selectedOfficialSeries() {
@@ -2092,6 +2103,10 @@
                 }
                 if (manualTcBranch) {
                     payload[TC_REPOS[getSelectedTestType()].payloadKey] = manualTcBranch;
+                }
+                if (!buildOnly) {
+                    // Testcase version per build; nothing for the default (branch head for all)
+                    Object.assign(payload, tcRequestFields());
                 }
                 const executionMode = getSelectedExecutionMode();
                 if (executionMode === 'vm') {
@@ -3456,3 +3471,458 @@
 
         window.openLogLightbox = openLogLightbox;
         window.closeLogLightbox = closeLogLightbox;
+
+        // ---- Testcase version per build: branch head (default), TC pin, or one commit ----
+        //
+        // The Builder decides the testcase commit of each build (TcSelection). Here the user picks
+        // it: a request-wide source (head / pin / commit) and, for head and pin, a toggle per
+        // selected commit. GET /api/builder/tc-pins gives the branch head and each commit's TC pin
+        // row, so the toggles and the map (TcMap) show the exact commits before the request is sent.
+        let tcSource = 'head';
+        const tcChoiceByCommit = new Map(); // engine commit as listed -> 'head' | 'pin' (overrides tcSource)
+        let tcInfo = { key: '', loading: false, head: null, headError: null, pinsApply: true, rows: {}, table: null, error: null };
+        let tcInfoTimer = null;
+        let tcInfoSeq = 0;
+        const TC_HEX = /^[0-9a-f]{7,40}$/;
+
+        function currentTcBranch() {
+            const v = ((document.getElementById('tcBranchInput') || {}).value || '').trim();
+            return v || DEFAULT_TC_BRANCH;
+        }
+
+        function pinsApplyToBranch(branch) {
+            return branch === 'develop' || branch.startsWith('feature/');
+        }
+
+        function parseManualCommits() {
+            const input = document.getElementById('manualCommitInput');
+            const seen = new Set();
+            return ((input && input.value) || '').split(/[\,\n]/)
+                .map(s => s.trim().toLowerCase())
+                .filter(s => s.length > 0 && !seen.has(s) && seen.add(s));
+        }
+
+        function commitSubject(sha) {
+            const c = commits.find(x => x.sha === sha || (sha.length >= 7 && x.sha.startsWith(sha)));
+            return c ? c.commit.message.split('\n')[0] : '';
+        }
+
+        function prNumberValue() {
+            const v = ((document.getElementById('prNumberInput') || {}).value || '').trim();
+            return /^\d+$/.test(v) ? v : null;
+        }
+
+        // The builds the request would test, oldest first: {key, label, sub, href, pr}
+        function currentEngineBuilds() {
+            if (isOfficialSource()) {
+                return Array.from(selectedOfficialBuilds).sort(compareOfficialVersions).map((v) => {
+                    const b = officialBuilds.find(x => x.version === v);
+                    const commit = (b && b.commit) || v.split('-').pop();
+                    return { key: commit.toLowerCase(), label: v, sub: `commit ${commit}`,
+                        href: `https://github.com/CUBRID/cubrid/commit/${commit}` };
+                });
+            }
+            if (commitMode === 'select') {
+                return commits.filter(c => selectedCommits.has(c.sha)).reverse().map(c => ({
+                    key: c.sha, label: c.sha.substring(0, 8), sub: c.commit.message.split('\n')[0],
+                    href: `https://github.com/CUBRID/cubrid/commit/${c.sha}`
+                }));
+            }
+            if (commitMode === 'manual') {
+                return parseManualCommits().map(sha => ({
+                    key: sha, label: TC_HEX.test(sha) ? sha.substring(0, 10) : sha,
+                    sub: commitSubject(sha) || (TC_HEX.test(sha) ? '' : 'not a commit hash'),
+                    href: TC_HEX.test(sha) ? `https://github.com/CUBRID/cubrid/commit/${sha}` : null
+                }));
+            }
+            if (commitMode === 'pr') {
+                const pr = prNumberValue();
+                return pr ? [{ key: `pr${pr}`, label: `PR #${pr}`, sub: 'its head, built as is', pr: true,
+                    href: `https://github.com/CUBRID/cubrid/pull/${pr}` }] : [];
+            }
+            return [];
+        }
+
+        // The commits whose pin rows the toggles need: the selected ones first, then (Browse &
+        // Select) the newest listed ones, so a toggle is ready the moment a commit is selected.
+        // One lookup takes at most TC_LOOKUP_MAX.
+        const TC_LOOKUP_MAX = 150;
+        function tcLookupCommits() {
+            if (isOfficialSource()) return currentEngineBuilds().map(b => b.key).slice(0, TC_LOOKUP_MAX);
+            if (commitMode === 'manual') return parseManualCommits().filter(s => TC_HEX.test(s)).slice(0, TC_LOOKUP_MAX);
+            if (commitMode !== 'select') return [];
+            const out = commits.filter(c => selectedCommits.has(c.sha)).map(c => c.sha);
+            for (const c of commits) {
+                if (out.length >= TC_LOOKUP_MAX) break;
+                if (!selectedCommits.has(c.sha)) out.push(c.sha);
+            }
+            return out.slice(0, TC_LOOKUP_MAX);
+        }
+
+        function rowOf(key) {
+            const k = (key || '').toLowerCase();
+            return Object.prototype.hasOwnProperty.call(tcInfo.rows, k) ? tcInfo.rows[k] : undefined;
+        }
+
+        function tcChoiceFor(key) {
+            if (tcSource === 'commit') return 'commit';
+            return tcChoiceByCommit.get(key) || tcSource;
+        }
+
+        function scheduleTcInfo(delay = 250) {
+            clearTimeout(tcInfoTimer);
+            tcInfoTimer = setTimeout(fetchTcInfo, delay);
+        }
+
+        async function fetchTcInfo() {
+            if (!isTcBranchSectionVisible()) {
+                refreshTcView();
+                return;
+            }
+            const testType = getSelectedTestType();
+            const branch = currentTcBranch();
+            const lookup = tcLookupCommits();
+            const key = `${testType}|${branch}|${lookup.slice().sort().join(',')}`;
+            if (key === tcInfo.key && !tcInfo.error) {
+                refreshTcView();
+                return;
+            }
+            const seq = ++tcInfoSeq;
+            const sameRepo = tcInfo.key.split('|').slice(0, 2).join('|') === `${testType}|${branch}`;
+            tcInfo = Object.assign({}, tcInfo, { key, loading: true, error: null,
+                head: sameRepo ? tcInfo.head : null, rows: sameRepo ? tcInfo.rows : {} });
+            refreshTcView();
+            try {
+                const params = new URLSearchParams({ testType, branch, commits: lookup.join(',') });
+                const resp = await fetch(`/api/builder/tc-pins?${params.toString()}`);
+                const data = await resp.json().catch(() => ({}));
+                if (seq !== tcInfoSeq) return;
+                if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+                tcInfo = {
+                    key, loading: false, head: data.head || null, headError: data.headError || null,
+                    pinsApply: data.pinsApply !== false, rows: data.rows || {}, table: data.table || null,
+                    error: data.tableError ? `TC pin table: ${data.tableError}` : null, repo: data.repo
+                };
+            } catch (e) {
+                if (seq !== tcInfoSeq) return;
+                tcInfo = Object.assign({}, tcInfo, { loading: false, error: `Could not read testcase commits: ${e.message}` });
+            }
+            refreshTcView();
+        }
+
+        function developTableStart() {
+            const branches = (tcInfo.table && tcInfo.table.branches) || [];
+            const dev = branches.find(b => b.branch === 'develop');
+            return dev ? `${dev.oldestBuild} (${String(dev.oldestMerged || '').substring(0, 10)})` : '11.5.0.3320 (2026-12-09)';
+        }
+
+        function setTcSource(source) {
+            tcSource = source === 'pin' || source === 'commit' ? source : 'head';
+            tcChoiceByCommit.clear();
+            const radio = document.querySelector(`input[name="tcSource"][value="${tcSource}"]`);
+            if (radio && !radio.checked) radio.checked = true;
+            refreshTcView();
+        }
+
+        // One build's toggle: all builds the same again folds back into the request-wide source
+        function setTcChoice(key, choice) {
+            tcChoiceByCommit.set(key, choice);
+            const builds = currentEngineBuilds();
+            const choices = builds.map(b => tcChoiceFor(b.key));
+            if (builds.length > 0 && choices.every(c => c === choices[0])) {
+                tcSource = choices[0];
+                tcChoiceByCommit.clear();
+                const radio = document.querySelector(`input[name="tcSource"][value="${tcSource}"]`);
+                if (radio) radio.checked = true;
+            }
+            refreshTcView();
+        }
+
+        function keepNoRowBuildsOnHead() {
+            currentEngineBuilds().forEach((b) => {
+                if (tcChoiceFor(b.key) === 'pin' && rowOf(b.key) === null) tcChoiceByCommit.set(b.key, 'head');
+            });
+            refreshTcView();
+        }
+
+        function createTcToggle(key) {
+            const wrap = document.createElement('div');
+            wrap.className = 'tc-toggle';
+            wrap.dataset.key = key;
+            wrap.setAttribute('role', 'radiogroup');
+            wrap.setAttribute('aria-label', `Testcase version of ${key.substring(0, 10)}`);
+            // A click here picks a testcase version; it must not (de)select the commit
+            wrap.addEventListener('click', e => e.stopPropagation());
+            ['head', 'pin'].forEach((choice) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `tc-opt tc-opt-${choice}`;
+                btn.dataset.choice = choice;
+                btn.setAttribute('role', 'radio');
+                const k = document.createElement('span');
+                k.className = 'tc-opt-k';
+                k.textContent = choice === 'head' ? 'head' : 'pin';
+                const sha = document.createElement('span');
+                sha.className = 'tc-opt-sha';
+                btn.appendChild(k);
+                btn.appendChild(sha);
+                btn.addEventListener('click', () => {
+                    if (!btn.disabled) setTcChoice(key, choice);
+                });
+                wrap.appendChild(btn);
+            });
+            updateTcToggle(wrap);
+            return wrap;
+        }
+
+        function updateTcToggle(wrap) {
+            const key = wrap.dataset.key;
+            const choice = tcChoiceFor(key);
+            const row = rowOf(key);
+            const head = wrap.querySelector('.tc-opt-head');
+            const pin = wrap.querySelector('.tc-opt-pin');
+            const branch = currentTcBranch();
+            head.querySelector('.tc-opt-sha').textContent = tcInfo.head ? tcInfo.head.substring(0, 7) : (tcInfo.loading ? '…' : '—');
+            head.title = tcInfo.head
+                ? `Branch head: ${branch} at ${tcInfo.head} (the same for every build)`
+                : (tcInfo.headError || `Branch head of ${branch}`);
+            let pinSha = '—';
+            let pinTitle;
+            let pinDisabled = false;
+            if (!pinsApplyToBranch(branch)) {
+                pinDisabled = true;
+                pinSha = 'n/a';
+                pinTitle = `TC pins are for the develop and feature/* testcase branches; this request takes ${branch}`;
+            } else if (tcInfo.error && row === undefined) {
+                pinDisabled = true;
+                pinTitle = tcInfo.error;
+            } else if (row === undefined) {
+                pinSha = tcInfo.loading ? '…' : '—';
+                pinTitle = 'Reading the TC pin table…';
+            } else if (row === null) {
+                pinDisabled = choice !== 'pin';
+                pinSha = 'none';
+                pinTitle = `No TC pin row for this commit: the develop table starts at ${developTableStart()}, and commits off develop and feature/* have none`;
+            } else if (row.error) {
+                pinDisabled = true;
+                pinTitle = row.error;
+            } else {
+                pinSha = row.tc ? row.tc.substring(0, 7) : 'none';
+                pinTitle = `TC pin: row ${row.build} (${row.state}, ${row.branch}) -> ${row.tc}`;
+            }
+            pin.querySelector('.tc-opt-sha').textContent = pinSha;
+            pin.title = pinTitle;
+            pin.disabled = pinDisabled;
+            head.setAttribute('aria-checked', choice === 'head' ? 'true' : 'false');
+            pin.setAttribute('aria-checked', choice === 'pin' ? 'true' : 'false');
+            wrap.classList.toggle('is-pin', choice === 'pin');
+            wrap.classList.toggle('is-invalid', choice === 'pin' && row === null);
+        }
+
+        function renderManualTcRows() {
+            const box = document.getElementById('manualTcRows');
+            if (!box) return;
+            const show = !isOfficialSource() && commitMode === 'manual' && isTcBranchSectionVisible() && tcSource !== 'commit';
+            const builds = show ? currentEngineBuilds().filter(b => TC_HEX.test(b.key)) : [];
+            box.style.display = builds.length > 0 ? 'block' : 'none';
+            const existing = new Map(Array.from(box.querySelectorAll('.manual-tc-row')).map(r => [r.dataset.sha, r]));
+            box.innerHTML = '';
+            builds.forEach((b) => {
+                let row = existing.get(b.key);
+                if (!row) {
+                    row = document.createElement('div');
+                    row.className = 'commit-item selected manual-tc-row';
+                    row.dataset.sha = b.key;
+                    const info = document.createElement('div');
+                    info.className = 'commit-info';
+                    const sha = document.createElement('div');
+                    sha.className = 'commit-sha';
+                    const link = document.createElement('a');
+                    link.href = b.href;
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer';
+                    link.textContent = b.label;
+                    link.title = b.key;
+                    sha.appendChild(link);
+                    const msg = document.createElement('div');
+                    msg.className = 'commit-message';
+                    info.appendChild(sha);
+                    info.appendChild(msg);
+                    row.appendChild(info);
+                    row.appendChild(createTcToggle(b.key));
+                }
+                const msg = row.querySelector('.commit-message');
+                if (msg) msg.textContent = b.sub || '';
+                box.appendChild(row);
+            });
+        }
+
+        function tcMapModel() {
+            const branch = currentTcBranch();
+            const explicit = ((document.getElementById('tcCommitInput') || {}).value || '').trim().toLowerCase();
+            const builds = currentEngineBuilds().map((b) => {
+                const choice = tcChoiceFor(b.key);
+                const out = { key: b.key, label: b.label, sub: b.sub, href: b.href, source: choice, tc: null };
+                if (choice === 'head') {
+                    out.tc = tcInfo.head;
+                    if (!out.tc) {
+                        out.pending = true;
+                        out.problem = tcInfo.headError || `reading the head of ${branch}…`;
+                    }
+                } else if (choice === 'commit') {
+                    if (TC_HEX.test(explicit)) out.tc = explicit;
+                    else out.problem = 'enter a testcase commit';
+                } else if (b.pr) {
+                    out.pending = true;
+                    out.problem = 'the merge-base\'s pin row, read when the request starts';
+                } else {
+                    const row = rowOf(b.key);
+                    if (row === undefined) {
+                        out.pending = true;
+                        out.problem = tcInfo.error || 'reading the TC pin table…';
+                    } else if (row === null) {
+                        out.problem = `no TC pin row (table starts ${developTableStart()})`;
+                    } else if (row.error || !row.tc) {
+                        out.problem = row.error || 'pin row has no commit for this repository';
+                    } else {
+                        out.tc = row.tc;
+                        out.pin = { build: row.build, state: row.state };
+                    }
+                }
+                return out;
+            });
+            return { repo: tcInfo.repo || TC_REPOS[getSelectedTestType()].repo, branch, builds };
+        }
+
+        function updateTcVersionNote() {
+            const note = document.getElementById('tcVersionNote');
+            const pinRadio = document.getElementById('tcSourcePin');
+            const commitInput = document.getElementById('tcCommitInput');
+            const branch = currentTcBranch();
+            const pinsApply = pinsApplyToBranch(branch);
+            if (pinRadio) {
+                pinRadio.disabled = !pinsApply;
+                const seg = pinRadio.closest('.segment');
+                if (seg) seg.title = pinsApply ? 'Each build\'s own row of the TC pin table'
+                    : `TC pins are for the develop and feature/* testcase branches; this request takes ${branch}`;
+            }
+            if (!pinsApply && (tcSource === 'pin' || Array.from(tcChoiceByCommit.values()).includes('pin'))) {
+                setTcSource('head');
+                return;
+            }
+            if (commitInput) commitInput.style.display = tcSource === 'commit' ? 'block' : 'none';
+            if (!note) return;
+            note.innerHTML = '';
+            const builds = currentEngineBuilds();
+            const choices = builds.map(b => tcChoiceFor(b.key));
+            const head = tcInfo.head ? tcInfo.head.substring(0, 10) : null;
+            const add = (text, cls) => {
+                const span = document.createElement('span');
+                if (cls) span.className = cls;
+                span.textContent = text;
+                note.appendChild(span);
+                return span;
+            };
+            if (tcSource === 'commit') {
+                const v = ((commitInput && commitInput.value) || '').trim().toLowerCase();
+                add(TC_HEX.test(v) ? `Every build is tested with testcase commit ${v.substring(0, 10)}.`
+                    : 'Every build is tested with the commit given here.', TC_HEX.test(v) || !v ? null : 'tc-note-warn');
+                return;
+            }
+            const pins = choices.filter(c => c === 'pin').length;
+            if (pins === 0) {
+                add(head ? `Every build is tested with ${branch} at ${head}, read again when the request starts.`
+                    : (tcInfo.headError || `Every build is tested with the head of ${branch}.`));
+            } else if (pins === choices.length && choices.length > 0) {
+                add('Each build is tested with its own TC pin row, as gha-ci and daily regression test that engine commit.');
+            } else if (choices.length > 0) {
+                add(`Mixed: ${pins} build${pins === 1 ? '' : 's'} on ${pins === 1 ? 'its' : 'their'} TC pin, `
+                    + `${choices.length - pins} on the ${branch} head${head ? ` (${head})` : ''}.`);
+            } else {
+                add(tcSource === 'pin' ? 'Each selected build will take its own TC pin row.'
+                    : `Every build is tested with the head of ${branch}.`);
+            }
+            if (builds.some(b => b.pr) && tcSource === 'pin') {
+                add(' A PR takes the pin row of its merge-base with the CUBRID branch.');
+            }
+            const noRow = builds.filter(b => !b.pr && tcChoiceFor(b.key) === 'pin' && rowOf(b.key) === null);
+            if (noRow.length > 0) {
+                const warn = add(` ${noRow.length} of them ${noRow.length === 1 ? 'has' : 'have'} no TC pin row `
+                    + `(the develop table starts at ${developTableStart()}). `, 'tc-note-warn');
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'link-btn';
+                btn.textContent = `Keep ${noRow.length === 1 ? 'it' : 'them'} on the branch head`;
+                btn.addEventListener('click', keepNoRowBuildsOnHead);
+                warn.appendChild(btn);
+            }
+            if (tcInfo.error && pins > 0) add(` ${tcInfo.error}`, 'tc-note-warn');
+        }
+
+        function refreshTcView() {
+            const visible = isTcBranchSectionVisible();
+            document.body.classList.toggle('tc-versions-on', visible && tcSource !== 'commit');
+            document.querySelectorAll('.tc-toggle').forEach(updateTcToggle);
+            updateTcVersionNote();
+            renderManualTcRows();
+            const panel = document.getElementById('tcMapPanel');
+            if (!panel) return;
+            const builds = visible ? currentEngineBuilds() : [];
+            if (!visible || builds.length === 0) {
+                panel.style.display = 'none';
+                return;
+            }
+            panel.style.display = 'block';
+            if (window.TcMap) {
+                window.TcMap.render(panel, tcMapModel(), {
+                    title: 'Testcase version per build',
+                    buildsLabel: isOfficialSource() ? 'Official builds' : (commitMode === 'pr' ? 'Pull request' : 'Engine commits')
+                });
+            }
+        }
+
+        // The request fields: nothing for the default (every build on the branch head)
+        function tcRequestFields() {
+            if (!isTcBranchSectionVisible()) return {};
+            const branch = currentTcBranch();
+            if (tcSource === 'commit') {
+                const v = ((document.getElementById('tcCommitInput') || {}).value || '').trim().toLowerCase();
+                if (!TC_HEX.test(v)) throw new Error('Enter the testcase commit to test with (7 to 40 hex)');
+                return { tcSource: 'commit', tcCommit: v };
+            }
+            const builds = currentEngineBuilds();
+            if (builds.some(b => b.pr)) {
+                if (tcSource === 'pin' && !pinsApplyToBranch(branch)) throw new Error(`TC pins are for the develop and feature/* testcase branches, not ${branch}`);
+                return tcSource === 'pin' ? { tcSource: 'pin' } : {};
+            }
+            const chosen = builds.filter(b => TC_HEX.test(b.key)).map(b => [b.key, tcChoiceFor(b.key)]);
+            const pins = chosen.filter(([, c]) => c === 'pin');
+            if (pins.length === 0) return {};
+            if (!pinsApplyToBranch(branch)) throw new Error(`TC pins are for the develop and feature/* testcase branches, not ${branch}`);
+            const noRow = pins.filter(([k]) => rowOf(k) === null).map(([k]) => k.substring(0, 10));
+            if (noRow.length > 0) {
+                throw new Error(`No TC pin row for ${noRow.join(', ')} (the develop table starts at ${developTableStart()}). `
+                    + 'Switch them to the branch head, or test with a commit.');
+            }
+            if (pins.length === chosen.length && chosen.length === builds.length) return { tcSource: 'pin' };
+            const byCommit = {};
+            pins.forEach(([k]) => { byCommit[k] = 'pin'; });
+            return { tcSource: 'head', tcSourceByCommit: byCommit };
+        }
+
+        function setupTcVersionControls() {
+            document.querySelectorAll('input[name="tcSource"]').forEach((radio) => {
+                radio.addEventListener('change', () => {
+                    if (radio.checked) setTcSource(radio.value);
+                });
+            });
+            const commitInput = document.getElementById('tcCommitInput');
+            if (commitInput) commitInput.addEventListener('input', refreshTcView);
+            const branchInput = document.getElementById('tcBranchInput');
+            if (branchInput) branchInput.addEventListener('input', () => scheduleTcInfo(400));
+            const manual = document.getElementById('manualCommitInput');
+            if (manual) manual.addEventListener('input', () => scheduleTcInfo(400));
+            const pr = document.getElementById('prNumberInput');
+            if (pr) pr.addEventListener('input', refreshTcView);
+        }
+        document.addEventListener('DOMContentLoaded', setupTcVersionControls);

@@ -58,6 +58,33 @@ class BuilderController {
     }
 
     /**
+     * The testcase branch head and each engine commit's TC pin row (Builder GET /tc-pins)
+     */
+    async getTcPins(req, res) {
+        try {
+            const params = new URLSearchParams();
+            const testType = req.query.testType === 'sql' ? 'sql' : 'shell';
+            params.set('testType', testType);
+            if (typeof req.query.branch === 'string' && req.query.branch.trim()) {
+                params.set('branch', req.query.branch.trim());
+            }
+            if (typeof req.query.commits === 'string') {
+                const commits = req.query.commits.split(',')
+                    .map(c => c.trim().toLowerCase())
+                    .filter(c => /^[0-9a-f]{7,40}$/.test(c))
+                    .slice(0, 200);
+                params.set('commits', commits.join(','));
+            }
+            const builderUrl = `${config.builder.protocol}://${config.builder.host}:${config.builder.port}/tc-pins?${params.toString()}`;
+            const result = await proxyService.requestJson(builderUrl);
+            res.status(result.statusCode).json(result.json);
+        } catch (err) {
+            console.error('Error reading TC pins:', err);
+            res.status(502).json({ error: err.message });
+        }
+    }
+
+    /**
      * Get build status from Builder
      */
     async getBuildStatus(req, res) {

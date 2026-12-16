@@ -106,6 +106,8 @@
                     </label>
                     <textarea class="form-textarea" id="manualCommitInput"
                         placeholder="Enter commit SHAs (one per line or comma-separated)&#10;Leave empty to build the latest commit on the selected CUBRID branch&#10;Example:&#10;568fbb5370f4f1b6149218221d7fe4f9daa59168&#10;b534d0a4f28921c8e590f68f606049e1b643e252"></textarea>
+                    <!-- The commits as typed, each with its testcase version (head / pin) -->
+                    <div class="commit-list manual-tc-rows" id="manualTcRows" style="display: none;" aria-label="Commits to test"></div>
                 </div>
 
                 <div id="prCommits" class="commit-section" style="display: none;">
@@ -208,6 +210,9 @@
                     </p>
                 </div>
 
+                <!-- Engine build -> testcase commit map (TcMap): which testcase commit each build is tested with -->
+                <div class="tc-map-panel" id="tcMapPanel" style="display: none;" aria-live="polite"></div>
+
             </div>
 
             <!-- Build-only Upload -->
@@ -288,6 +293,35 @@
                     autocomplete="off"
                     placeholder="develop">
                 <p class="help-text" id="tcBranchHint" style="display: none;"></p>
+
+                <div class="tc-version" id="tcVersionGroup">
+                    <div class="section-head tc-version-head">
+                        <span class="form-label" id="tcVersionLabel">
+                            Testcase Version
+                            <span class="info-icon" title="Which commit of the testcase branch each build is tested with.&#10;&#10;Branch head (default): the branch head when the request starts, the same for every build, so a regression shows up as the commit where a case starts failing.&#10;&#10;TC pin: each build's own row of the TC pin table (tc-pin branch of CUBRID/cubrid), the testcases gha-ci, Jenkins and daily regression take for that engine commit. develop and feature/* only; the table starts at 11.5.0.3320 (2026-12-09).&#10;&#10;Commit: one testcase commit, by hash, for every build.&#10;&#10;A selected commit's toggle sets it alone."><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="6.6"/><path d="M8 7.3v4.2" stroke-linecap="round"/><circle cx="8" cy="4.5" r="0.95" fill="currentColor" stroke="none"/></svg></span>
+                        </span>
+                        <div class="segmented" role="radiogroup" aria-labelledby="tcVersionLabel" style="--seg-count: 3;" id="tcSourceSegmented">
+                            <label class="segment" for="tcSourceHead" title="The branch head, one testcase version for every build (default)">
+                                <input type="radio" name="tcSource" id="tcSourceHead" value="head" autocomplete="off" checked>
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.4"/><circle cx="6" cy="18" r="2.4"/><circle cx="18" cy="12" r="2.4"/><path d="M8.4 6.6 15.6 11M8.4 17.4l7.2-4.4"/></svg>
+                                <span>Branch head</span>
+                            </label>
+                            <label class="segment" for="tcSourcePin" title="Each build's own row of the TC pin table">
+                                <input type="radio" name="tcSource" id="tcSourcePin" value="pin" autocomplete="off">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.4"/><circle cx="6" cy="18" r="2.4"/><circle cx="18" cy="6" r="2.4"/><circle cx="18" cy="18" r="2.4"/><path d="M8.4 6h7.2M8.4 18h7.2"/></svg>
+                                <span>TC pin</span>
+                            </label>
+                            <label class="segment" for="tcSourceCommit" title="One testcase commit, by hash, for every build">
+                                <input type="radio" name="tcSource" id="tcSourceCommit" value="commit" autocomplete="off">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg>
+                                <span>Commit</span>
+                            </label>
+                        </div>
+                    </div>
+                    <input type="text" class="form-input tc-commit-input" id="tcCommitInput" style="display: none;"
+                        autocomplete="off" spellcheck="false" placeholder="Testcase commit (7 to 40 hex; 40 when it is not on the branch)">
+                    <p class="segment-note tc-version-note" id="tcVersionNote"></p>
+                </div>
             </div>
 
             <!-- Test Cases Section -->
@@ -587,6 +621,7 @@
     <!-- Toast Container -->
     <div class="toast-container" id="toastContainer"></div>
 
+    <script src="/js/tc-map.js?v=<%= assetVersion %>"></script>
     <script src="/js/dashboard.js?v=<%= assetVersion %>"></script>
 </body>
 </html>
