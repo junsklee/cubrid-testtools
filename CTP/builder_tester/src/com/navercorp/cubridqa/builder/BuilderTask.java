@@ -60,8 +60,14 @@ public class BuilderTask {
     private String ciBuildsMode = CiBuilds.OFF;
     /** commit -> where its package came from: a CI package or a Builder build (callback buildSources). */
     private final JSONObject buildSources = new JSONObject();
+    /** commit|case of the cases a full-suite shard failed, while they run again alone (runFullSuiteInBatches). */
+    private final Set<String> batchRerunCases = ConcurrentHashMap.newKeySet();
     /** The full SQL suite's shards by label, while it runs in CTP batches (runFullSuiteInBatches). */
     private final Map<String, SqlFullSuite.Shard> batchShards = new ConcurrentHashMap<>();
+    /** What this build's SQL shards declare to the tester's admission (SqlShardCount.shardDemand). */
+    private volatile SqlShardCount.ShardDemand sqlShardDemand;
+    /** The memory peaks of this run's full-suite shards (MiB), for the typical shard peak. */
+    private final java.util.Queue<Long> shardPeaksOfRun = new java.util.concurrent.ConcurrentLinkedQueue<>();
     /** What the batch phase did, for the callback: shards, cases re-run one by one. */
     private JSONObject sqlBatchSummary;
     // Live batch progress for /status: shards a build, shard runs to do and done, cases re-run alone
@@ -123,6 +129,7 @@ public class BuilderTask {
     private volatile Set<String> duplicateShellBasenames = Collections.emptySet();
     // Packages this request tests with; build-directory rotation keeps them while it runs
     private final Set<String> packagesInUse = ConcurrentHashMap.newKeySet();
+
     private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
     private final AtomicBoolean deleteLogsOnCancel = new AtomicBoolean(false);
     private final Set<HttpURLConnection> inflightConnections = ConcurrentHashMap.newKeySet();
@@ -486,6 +493,11 @@ public class BuilderTask {
                 distributeTestsLegacy(builtPackages, tests, workerCapacities, dispatchCounts, finalBuildType, testRequestId, totalTestExecutions, testersUsed);
             }
             
+            // Failed shell cases once more, alone (off unless shell_rerun_failed_alone_max > 0)
+            if (!consumerMode && !(sqlFullSuite && config.isSqlFullSuiteBatch())) {
+                rerunFailedShellCasesAlone(builtPackages, workerIps, finalBuildType, testRequestId, testersUsed);
+            }
+
             // Send finalize requests to all testers that received tests for this requestId
             if (testRequestId != null && !testRequestId.isEmpty() && !testersUsed.isEmpty()) {
                 checkCancelled("before_finalize_requests");
@@ -1411,6 +1423,12 @@ public class BuilderTask {
                 builtPackages.put(commit, "");
                 progress.put(commit, -1);
             } finally {
+                // In use from here on: a package found in the cache is otherwise unprotected from
+                // the clean-up every new request triggers until this request's tests start
+                String ready = builtPackages.get(commit);
+                if (ready != null && !ready.isEmpty()) {
+                    packagesInUse.add(ready);
+                }
                 RequestContext.clear();
             }
         }
@@ -1472,6 +1490,58 @@ public class BuilderTask {
             this.heavyCap = heavyCap;
             this.peakCap = peakCap;
         }
+    }
+
+    /**
+     * The tester's free slots and free memory now, for the full SQL suite's shard count
+     * (SqlShardCount): slots = slotLimit less /health's running; memory = /health's
+     * host.memAvailMb (or hostPressure's), -1 when it reports neither; admission = how many shards of
+     * this demand its admission bookkeeping takes now (/health?fitMemMb=...: admission.fits), -1 when
+     * it does not answer that (older tester). An unreachable tester counts with all its slots free
+     * and unknown memory and admission.
+     */
+    private SqlShardCount.Tester fetchTesterLoad(String workerIp, int slotLimit, SqlShardCount.ShardDemand demand) {
+        int running = 0;
+        long memAvail = -1;
+        int admitFits = -1;
+        try {
+            String host = workerIp;
+            int port = config.getTesterPort();
+            if (workerIp.contains(":")) {
+                String[] parts = workerIp.split(":");
+                host = parts[0];
+                try { port = Integer.parseInt(parts[1]); } catch (NumberFormatException ignore) { port = config.getTesterPort(); }
+            }
+            String query = demand != null ? "?" + demand.fitQuery(Math.max(1, slotLimit)) : "";
+            HttpURLConnection conn = (HttpURLConnection) new URL("http://" + host + ":" + port + "/health" + query).openConnection();
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(3000);
+            if (conn.getResponseCode() / 100 == 2) {
+                StringBuilder body = new StringBuilder();
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) body.append(line);
+                }
+                JSONObject json = new JSONObject(body.toString());
+                JSONObject admission = json.optJSONObject("admission");
+                if (admission != null) {
+                    admitFits = admission.optInt("fits", -1);
+                }
+                JSONObject conc = json.optJSONObject("concurrency");
+                if (conc != null) {
+                    running = conc.optInt("running", 0);
+                    JSONObject hp = conc.optJSONObject("hostPressure");
+                    if (hp != null) memAvail = hp.optLong("memAvailMb", -1);
+                }
+                JSONObject hostInfo = json.optJSONObject("host");
+                if (hostInfo != null && hostInfo.optLong("memAvailMb", -1) >= 0) {
+                    memAvail = hostInfo.optLong("memAvailMb", -1);
+                }
+            }
+        } catch (Exception e) {
+            taskLogger.warning("Tester " + workerIp + " /health not read for the SQL shard count: " + e.getMessage());
+        }
+        return new SqlShardCount.Tester(workerIp, slotLimit, running, memAvail, admitFits);
     }
 
     private TesterCaps fetchTesterCaps(String workerIp) {
@@ -2222,9 +2292,14 @@ public class BuilderTask {
         return name.length() > 0 ? name.toString() : p.replaceAll("[^a-zA-Z0-9_.-]", "_");
     }
 
+    /** Internal marker on an error result: the tester never answered, so its slot state is unknown. */
+    private static final String RESPONSE_UNCERTAIN = "_responseUncertain";
+
     private JSONObject runTest(String commit, String buildPackage, String testPath,
                                String workerIp, String baselineKey, String buildType, TestInstance testInstance) {
         HttpURLConnection conn = null;
+        // True once the tester answered with a status line: it releases the slot before responding.
+        boolean responded = false;
         try {
             checkCancelled("before_run_test");
             String baselineToken = (baselineKey == null || baselineKey.trim().isEmpty()) ? "unknown" : baselineKey;
@@ -2370,9 +2445,14 @@ public class BuilderTask {
                 .put("expectedBuildVersion", shortSha(commit))
                 .put("buildType", buildType != null ? buildType : "release")  // Add build type for container naming
                 .put("keepAlive", false)
+                .put("shellStorage", request.optString("shellStorage", "disk"))
                 .put("runMode", runModeOverride)
                 .put("minRuns", minRunsOverride)
                 .put("maxRuns", maxRunsOverride);
+            // The tester reads this from each test it is sent, not from the user's request
+            if (request.has("attemptParallelism")) {
+                testRequest.put("attemptParallelism", request.optInt("attemptParallelism", 1));
+            }
 
             // Optional time budget
             if (timeBudgetOverride != null) {
@@ -2455,6 +2535,14 @@ public class BuilderTask {
                 }
             }
 
+            if (sqlTest && batchShard == null && batchRerunCases.contains(commit + "|" + testPath)) {
+                // Its shard's run was the first: sql_batch_rerun_runs more, alone, in fresh containers
+                int runs = config.getSqlBatchRerunRuns();
+                testRequest.put("runMode", runs == 1 ? "fixed-runs" : "until-pass").put("minRuns", 1).put("maxRuns", runs)
+                    .put("sqlFreshContainer", true);
+                testRequest.remove("timeBudgetMs");
+            }
+
             // Persist test request for diagnostics
             try {
                 if (requestId != null && config.isRequestGroupingEnabled()) {
@@ -2491,10 +2579,18 @@ public class BuilderTask {
                 testRequest.put("runMode", "fixed-runs").put("minRuns", 1).put("maxRuns", 1);
                 testRequest.remove("timeBudgetMs");
                 if (!consumerWorker) {
-                    testRequest.put("predicted", new JSONObject()
-                        .put("memMb", config.getSqlBatchShardMemMb())
-                        .put("cpuPct", 200.0)
-                        .put("confidence", 0.0));
+                    // as the shard count asked the testers (SqlShardCount.shardDemand)
+                    SqlShardCount.ShardDemand sd = sqlShardDemand != null ? sqlShardDemand
+                        : SqlShardCount.shardDemand(-1, config.getSqlBatchShardMemMb(), false);
+                    JSONObject predicted = new JSONObject()
+                        .put("memMb", sd.memMb)
+                        .put("cpuPct", sd.cpuPct)
+                        .put("confidence", sd.confidence);
+                    if (batchShard.predictedMs > 0) {
+                        // the tester's queue takes the longest waiting test first
+                        predicted.put("durationMs", batchShard.predictedMs);
+                    }
+                    testRequest.put("predicted", predicted);
                 }
                 readTimeoutMsLong = (config.getSqlBatchTimeoutMinutes() + 60L) * 60_000L;
             }
@@ -2553,6 +2649,7 @@ public class BuilderTask {
                 }
 
                 httpStatus = conn.getResponseCode();
+                responded = true;
                 contentType = conn.getHeaderField("Content-Type");
                 ByteArrayOutputStream bodyBuffer = new ByteArrayOutputStream();
                 try (InputStream is = (httpStatus >= 200 && httpStatus < 300) ? conn.getInputStream() : conn.getErrorStream()) {
@@ -2647,6 +2744,10 @@ public class BuilderTask {
                 .put("status", responseJson.optString("status", "unknown"))
                 .put("message", responseJson.optString("message", ""));
 
+            if (responseJson.has("storageRuns")) {
+                result.put("shellStorage", request.optString("shellStorage", "disk"));
+                result.put("storageRuns", responseJson.getJSONArray("storageRuns"));
+            }
             // Copy flaky and attempts information if present
             if (responseJson.has("flaky")) {
                 result.put("flaky", responseJson.getBoolean("flaky"));
@@ -2654,7 +2755,17 @@ public class BuilderTask {
             if (responseJson.has("attempts")) {
                 result.put("attempts", responseJson.getInt("attempts"));
             }
-            
+            if (batchShard != null && responseJson.has("memMbPeak")) {
+                result.put("memMbPeak", responseJson.optLong("memMbPeak"));
+            }
+            // shell_evict_mem_avail_floor_mb on the tester: runs stopped under memory pressure and run again
+            if (responseJson.has("memoryEvictions")) {
+                result.put("memoryEvictions", responseJson.optInt("memoryEvictions"));
+                if (responseJson.has("memoryEvictionLog")) {
+                    result.put("memoryEvictionLog", responseJson.getJSONArray("memoryEvictionLog"));
+                }
+            }
+
             // Save log files received via multipart
             if (!logFiles.isEmpty()) {
                 try {
@@ -2943,7 +3054,9 @@ public class BuilderTask {
                 .put("commit", commit)
                 .put("test", testPath)
                 .put("status", "error")
-                .put("message", e.getMessage());
+                .put("message", e.getMessage())
+                // No response: the tester may still hold the slot (read by the smart-scheduling caller)
+                .put(RESPONSE_UNCERTAIN, !responded);
         } finally {
             if (conn != null) {
                 inflightConnections.remove(conn);
@@ -4251,15 +4364,100 @@ public class BuilderTask {
         for (int i = 0; i < tests.length(); i++) {
             cases.add(tests.getString(i));
         }
-        List<SqlFullSuite.Shard> plan = SqlFullSuite.planShards(cases, config.getSqlBatchShards());
+        boolean dockerSuite = "docker".equals(request.optString("executionMode", "docker"));
+        boolean byTime = dockerSuite && "time".equals(config.getSqlBatchPlan());
+        Path timesFile = SqlCaseTimes.fileFor(config.getSqlCaseTimesFile(), buildType);
+        // Shards each tester runs at once: a consumer's or a VM's capacity as before; a Docker tester's
+        // from its free slots and memory now (SqlShardCount), at most sql_batch_per_tester when set
+        int perTesterCap = config.getSqlBatchPerTester();
+        Map<String, Integer> slotsPer = new LinkedHashMap<>();
+        for (String worker : workerIps) {
+            int capacity = Math.max(1, workerCapacities.getOrDefault(worker, 1));
+            slotsPer.put(worker, consumerMode || !dockerSuite || perTesterCap <= 0 ? capacity : Math.min(capacity, perTesterCap));
+        }
+        Map<String, Long> history = new HashMap<>();
+        long shardPeakMb = -1, shardTypicalMb = -1;
+        if (dockerSuite) {
+            try {
+                history.putAll(SqlCaseTimes.load(timesFile));
+                shardPeakMb = SqlCaseTimes.loadShardPeakMb(timesFile);
+                shardTypicalMb = SqlCaseTimes.loadShardTypicalMb(timesFile);
+                if (history.isEmpty() && !"release".equalsIgnoreCase(buildType)) {
+                    // relative times still balance the shards: a debug build's from the release history
+                    history.putAll(SqlCaseTimes.load(config.getSqlCaseTimesFile()));
+                }
+            } catch (IOException e) {
+                taskLogger.warning("SQL case times not readable (" + e.getMessage() + "); balancing by case count");
+            }
+        }
+        SqlShardCount.Decision decision = null;
+        sqlShardDemand = SqlShardCount.shardDemand(shardPeakMb, config.getSqlBatchShardMemMb(), config.isSqlBatchBookMeasuredPeak());
+        if (dockerSuite && !consumerMode) {
+            List<SqlShardCount.Tester> loads = new ArrayList<>();
+            for (String worker : workerIps) {
+                loads.add(fetchTesterLoad(worker, workerPeakCaps.getOrDefault(worker, workerCapacities.getOrDefault(worker, 1)),
+                    sqlShardDemand));
+            }
+            long fallback = SqlFullSuite.DEFAULT_CASE_MS;
+            if (!history.isEmpty()) {
+                long sum = 0;
+                for (long v : history.values()) sum += v;
+                fallback = Math.max(1, sum / history.size());
+            }
+            long caseMs = 0;
+            Set<String> units = new HashSet<>();
+            for (String c : cases) {
+                caseMs += history.getOrDefault(c, fallback);
+                units.add(SqlFullSuite.unitOf(c));
+            }
+            long firstMb = SqlShardCount.shardMemMb(shardPeakMb, config.getSqlBatchShardMemMb());
+            long restMb = config.isSqlBatchCountTypicalPeak() ? SqlShardCount.typicalMemMb(shardTypicalMb, firstMb) : firstMb;
+            decision = SqlShardCount.decide(loads, firstMb, restMb,
+                caseMs, byTime ? units.size() : Integer.MAX_VALUE, byTime ? config.getSqlBatchMaxShards() : Integer.MAX_VALUE,
+                byTime ? config.getSqlBatchShards() : 0, perTesterCap);
+            for (int i = 0; i < workerIps.size(); i++) {
+                slotsPer.put(workerIps.get(i), decision.perTester.get(i));
+            }
+            taskLogger.info("SQL suite " + (byTime ? "" : "(dirs plan: shards at once only) ") + decision.why
+                + "; a shard declares " + sqlShardDemand);
+        }
+        List<SqlFullSuite.Shard> plan;
+        if (byTime) {
+            int atOnce = 0;
+            for (int n : slotsPer.values()) atOnce += n;
+            int wanted = decision != null ? decision.shards
+                : (config.getSqlBatchShards() > 0 ? config.getSqlBatchShards() : Math.max(1, atOnce));
+            plan = SqlFullSuite.planShardsByTime(cases, wanted, history);
+            int known = 0;
+            for (String c : cases) {
+                if (history.containsKey(c)) known++;
+            }
+            taskLogger.info(String.format("SQL shards planned by time: %d case time(s) known of %d (%s); %d shard(s),"
+                + " predicted %.1f to %.1f min each", known, cases.size(), timesFile, plan.size(),
+                plan.get(plan.size() - 1).predictedMs / 60000.0, plan.get(0).predictedMs / 60000.0));
+        } else {
+            plan = SqlFullSuite.planShards(cases, config.getSqlBatchShards() > 0 ? config.getSqlBatchShards() : 10);
+            Path timingsDir = config.getSqlBatchTimingsDir();
+            if (timingsDir != null && dockerSuite) {
+                try {
+                    int known = SqlFullSuite.orderByHistory(plan, timingsDir);
+                    taskLogger.info("SQL duration history matched " + known + " of " + cases.size() + " cases");
+                } catch (IOException | IllegalArgumentException e) {
+                    taskLogger.warning("Keeping default SQL shard order: " + e.getMessage());
+                }
+            }
+        }
         batchShards.clear();
         for (SqlFullSuite.Shard shard : plan) {
             batchShards.put(shard.label(), shard);
         }
-        taskLogger.info(String.format("Full SQL suite: %d cases in %d CTP batch(es) of whole sql/ directories per build,"
-            + " then the failed cases one by one", cases.size(), plan.size()));
+        taskLogger.info(String.format("Full SQL suite: %d cases in %d CTP batch(es) of %s per build,"
+            + " then the failed cases one by one", cases.size(), plan.size(),
+            byTime ? "sql/ directories balanced by time" : "whole sql/ directories"));
         for (SqlFullSuite.Shard shard : plan) {
-            taskLogger.info(String.format("  shard %s: %d cases in %s", shard.label(), shard.cases.size(), String.join(", ", shard.dirs)));
+            taskLogger.info(String.format("  shard %s: %d cases%s in %s", shard.label(), shard.cases.size(),
+                shard.predictedMs >= 0 ? String.format(", predicted %.1f min", shard.predictedMs / 60000.0) : "",
+                String.join(", ", shard.dirs)));
         }
 
         // Phase 1
@@ -4279,16 +4477,18 @@ public class BuilderTask {
         }
         Map<String, List<String>> rerun = new ConcurrentHashMap<>();
         Map<String, String> rerunWhy = new ConcurrentHashMap<>();
+        Map<String, Long> observedMs = new ConcurrentHashMap<>();
+        java.util.concurrent.atomic.AtomicLong shardPeakSeen = new java.util.concurrent.atomic.AtomicLong(-1);
+        shardPeaksOfRun.clear();
         AtomicInteger outstanding = new AtomicInteger(queue.size());
         this.batchShardRunsTotal = queue.size();
         AtomicInteger shardsRun = new AtomicInteger();
         List<Runnable> slots = new ArrayList<>();
         for (String worker : workerIps) {
-            int capacity = Math.max(1, workerCapacities.getOrDefault(worker, 1));
-            int slotsHere = consumerMode ? capacity : Math.min(capacity, config.getSqlBatchPerTester());
+            int slotsHere = slotsPer.getOrDefault(worker, 1);
             for (int s = 0; s < slotsHere; s++) {
-                slots.add(() -> runBatchSlot(worker, queue, outstanding, shardsRun, rerun, rerunWhy, buildType,
-                    testRequestId, testersUsed));
+                slots.add(() -> runBatchSlot(worker, queue, outstanding, shardsRun, rerun, rerunWhy, observedMs, shardPeakSeen,
+                    buildType, testRequestId, testersUsed));
             }
         }
         taskLogger.info(String.format("Running %d shard(s) on %d slot(s) across %d tester(s)",
@@ -4308,6 +4508,21 @@ public class BuilderTask {
             }
         } finally {
             pool.shutdownNow();
+        }
+        if (dockerSuite && timesFile != null && (!observedMs.isEmpty() || shardPeakSeen.get() > 0) && !isCancelRequested()) {
+            try {
+                long typical = -1;
+                if (!shardPeaksOfRun.isEmpty()) {
+                    long sum = 0;
+                    for (long p : shardPeaksOfRun) sum += p;
+                    typical = Math.round((double) sum / shardPeaksOfRun.size());
+                }
+                int kept = SqlCaseTimes.update(timesFile, observedMs, shardPeakSeen.get(), typical);
+                taskLogger.info(String.format("SQL case times: %d measured in this run folded into %s (%d cases); largest shard memory %d MiB, mean of %d shard peaks %d MiB",
+                    observedMs.size(), timesFile, kept, shardPeakSeen.get(), shardPeaksOfRun.size(), typical));
+            } catch (IOException e) {
+                taskLogger.warning("Could not save SQL case times to " + timesFile + ": " + e.getMessage());
+            }
         }
 
         // Phase 2: each build's failed cases, one by one
@@ -4349,6 +4564,9 @@ public class BuilderTask {
                 sorted.size(), shortSha(build.getKey())));
             Map<String, String> one = new LinkedHashMap<>();
             one.put(build.getKey(), build.getValue());
+            for (String c : sorted) {
+                batchRerunCases.add(build.getKey() + "|" + c);
+            }
             JSONArray failedTests = new JSONArray(sorted);
             if (consumerMode || !config.isSmartSchedulingEnabled()) {
                 distributeTestsLegacy(one, failedTests, workerCapacities, dispatchCounts, buildType, testRequestId,
@@ -4370,6 +4588,7 @@ public class BuilderTask {
     /** One slot on worker: takes shards until none are left, and records their verdicts. */
     private void runBatchSlot(String worker, LinkedBlockingDeque<BatchJob> queue, AtomicInteger outstanding,
                               AtomicInteger shardsRun, Map<String, List<String>> rerun, Map<String, String> rerunWhy,
+                              Map<String, Long> observedMs, java.util.concurrent.atomic.AtomicLong shardPeakSeen,
                               String buildType, String testRequestId, Set<String> testersUsed) {
         if (testRequestId != null) {
             RequestContext.setRequestId(testRequestId);
@@ -4411,6 +4630,11 @@ public class BuilderTask {
                     }
                     testersUsed.add(worker);
                     shardsRun.incrementAndGet();
+                    long peak = res.optLong("memMbPeak", -1);
+                    if (peak > 0) {
+                        shardPeakSeen.accumulateAndGet(peak, Math::max);
+                        shardPeaksOfRun.add(peak);
+                    }
                     String tsv = res.optString("batchVerdicts", null);
                     if (tsv == null || tsv.trim().isEmpty()) {
                         if (job.attempt == 1 && !isCancelRequested()) {
@@ -4437,6 +4661,9 @@ public class BuilderTask {
                     int unrun = 0;
                     for (String c : job.shard.cases) {
                         SqlBatch.Verdict v = verdicts.get(c);
+                        if (v != null && v.ms >= 0) {
+                            observedMs.put(c, v.ms);   // ok or nok, the case ran this long: the next plan's history
+                        }
                         if (v != null && v.ok) {
                             JSONObject pass = new JSONObject().put("commit", job.commit).put("test", c).put("testType", "sql")
                                 .put("status", "pass").put("message", "").put("attempts", 1)
@@ -4474,6 +4701,132 @@ public class BuilderTask {
      * Notes on a re-run case's result what its batch said: a pass alone after a batch nok is a
      * case whose outcome depends on what ran before it (marked flaky, as mixed attempts are).
      */
+    /**
+     * GHA safety item 1 (ShellRerun): after the request's other cases, its failed shell cases run
+     * once more, alone, at most shell_rerun_failed_alone_parallel at a time; the suite run's logs
+     * are kept under tests/suite-run/ and its verdict in the result's suiteRun.
+     */
+    private void rerunFailedShellCasesAlone(Map<String, String> builtPackages, List<String> workerIps,
+                                            String buildType, String testRequestId, Set<String> testersUsed) {
+        int max = config.getShellRerunFailedAloneMax();
+        if (max <= 0 || isCancelRequested() || workerIps == null || workerIps.isEmpty()) {
+            return;
+        }
+        int candidates = 0;
+        synchronized (results) {
+            for (JSONObject r : results) {
+                if (ShellRerun.isCandidate(r)) {
+                    candidates++;
+                }
+            }
+        }
+        List<JSONObject> chosen = ShellRerun.select(results, max);
+        if (chosen.isEmpty()) {
+            if (candidates > max) {
+                taskLogger.warning(String.format("%d shell case(s) failed, over shell_rerun_failed_alone_max (%d):"
+                    + " none is re-run alone", candidates, max));
+            }
+            return;
+        }
+        Path testsDir = null;
+        if (testRequestId != null && config.isRequestGroupingEnabled()) {
+            try {
+                testsDir = Paths.get(RequestLogManager.getInstance().createRequestSubdir(testRequestId, "tests"));
+            } catch (Exception e) {
+                taskLogger.warning("Shell re-run: no tests dir (" + e.getMessage() + "); suite-run logs may be overwritten");
+            }
+        }
+        int parallel = Math.min(chosen.size(), config.getShellRerunFailedAloneParallel());
+        taskLogger.info(String.format("Re-running %d failed shell case(s) alone, %d at a time", chosen.size(), parallel));
+        final Path dir = testsDir;
+        AtomicInteger next = new AtomicInteger();
+        AtomicInteger passedAlone = new AtomicInteger();
+        AtomicInteger skippedCore = new AtomicInteger();
+        ExecutorService pool = Executors.newFixedThreadPool(parallel);
+        try {
+            List<Future<?>> running = new ArrayList<>();
+            for (int i = 0; i < chosen.size(); i++) {
+                final JSONObject r = chosen.get(i);
+                running.add(pool.submit(() -> {
+                    if (testRequestId != null) {
+                        RequestContext.setRequestId(testRequestId);
+                    }
+                    try {
+                        if (isCancelRequested()) {
+                            return;
+                        }
+                        String commit = r.optString("commit");
+                        String test = r.getString("test");
+                        String buildPackage = null;
+                        for (Map.Entry<String, String> b : builtPackages.entrySet()) {
+                            if (b.getKey().equals(commit) || b.getKey().startsWith(commit) || commit.startsWith(b.getKey())) {
+                                buildPackage = b.getValue();
+                                break;
+                            }
+                        }
+                        if (buildPackage == null || buildPackage.isEmpty()) {
+                            return;
+                        }
+                        String name = buildShellTestName(test, duplicateShellBasenames).replaceAll("[^a-zA-Z0-9_.-]", "_");
+                        List<Path> moved;
+                        try {
+                            moved = ShellRerun.moveSuiteRunFiles(dir, shortSha(commit), name);
+                        } catch (IOException e) {
+                            taskLogger.warning("Shell re-run of " + test + " skipped: suite-run logs not kept (" + e.getMessage() + ")");
+                            return;
+                        }
+                        JSONObject suite = ShellRerun.suiteRecord(r, dir);
+                        if (ShellRerun.mentionsCore(moved)) {
+                            skippedCore.incrementAndGet();
+                            synchronized (results) {
+                                r.put("suiteRun", suite);
+                                if (r.has("logPath") && suite.has("logPath")) {
+                                    r.put("logPath", suite.getString("logPath"));
+                                }
+                                r.put("rerunAlone", "skipped: " + ShellRerun.CORE_MARK);
+                            }
+                            return;
+                        }
+                        String worker = workerIps.get(next.getAndIncrement() % workerIps.size());
+                        testersUsed.add(worker);
+                        this.currentTest = "re-run alone: " + test;
+                        JSONObject alone;
+                        try {
+                            alone = runTest(commit, buildPackage, test, worker, this.baselineKey, buildType, null);
+                            alone.remove(RESPONSE_UNCERTAIN);
+                        } catch (CancelledException e) {
+                            return;
+                        } catch (Exception e) {
+                            alone = new JSONObject().put("status", "execution_error").put("message", String.valueOf(e.getMessage()));
+                        }
+                        synchronized (results) {
+                            ShellRerun.merge(r, suite, alone);
+                        }
+                        if ("pass".equals(alone.optString("status"))) {
+                            passedAlone.incrementAndGet();
+                        }
+                        taskLogger.info(String.format("Shell re-run alone: %s on %s: %s", test, worker, alone.optString("status")));
+                    } finally {
+                        RequestContext.clear();
+                    }
+                }));
+            }
+            for (Future<?> f : running) {
+                try {
+                    f.get();
+                } catch (ExecutionException e) {
+                    taskLogger.log(Level.WARNING, "A shell re-run failed", e.getCause());
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            pool.shutdownNow();
+        }
+        taskLogger.info(String.format("Shell re-run alone: %d case(s), %d passed alone, %d not re-run (core file)",
+            chosen.size(), passedAlone.get(), skippedCore.get()));
+    }
+
     private void markRerunResults(String commit, Set<String> rerunCases, Map<String, String> rerunWhy) {
         synchronized (results) {
             for (JSONObject r : results) {
@@ -4570,6 +4923,7 @@ public class BuilderTask {
                                 this.currentTest = job.testPath;
                                 JSONObject testResult = runTest(job.commit, job.buildPackage, job.testPath,
                                     finalWorker, this.baselineKey, buildType);
+                                testResult.remove(RESPONSE_UNCERTAIN);  // the smart-scheduling caller's only
                                 results.add(testResult);
                             } catch (CancelledException e) {
                                 taskLogger.warning("Cancellation requested; stopping legacy test dispatch");
@@ -4876,6 +5230,7 @@ public class BuilderTask {
                 // Keep the port: two testers can share a host (e.g. Docker on 8090 and a VM-mode
                 // tester published on another port), and runTest/finalize parse "host:port".
                 String workerIp = extractWorkerKey(a.getTargetNodeId());
+                boolean released = false;  // the tester confirmed the slot free by responding
                 try {
                     if (testRequestId != null) {
                         RequestContext.setRequestId(testRequestId);
@@ -4889,6 +5244,8 @@ public class BuilderTask {
                     this.currentTest = a.getTestKey();
                     JSONObject testResult = runTest(a.getCommit(), a.getTest().getBuildPackage(),
                         a.getTestKey(), workerIp, this.baselineKey, buildType, a.getTest());
+                    released = !testResult.optBoolean(RESPONSE_UNCERTAIN, false);
+                    testResult.remove(RESPONSE_UNCERTAIN);
                     results.add(testResult);
                 } catch (CancelledException e) {
                     taskLogger.warning("Cancellation requested; stopping smart scheduling test");
@@ -4902,6 +5259,8 @@ public class BuilderTask {
                 } finally {
                     testsCompleted.incrementAndGet();
                     RequestContext.clear();
+                    // scheduling_slot_accounting=exact: its reservation is free from now on
+                    nodeDirectory.recordCompletion(a.getTargetNodeId(), a.getTest(), released);
                 }
             }, (unplaced, reason) -> {
                 for (TestInstance t : unplaced) {

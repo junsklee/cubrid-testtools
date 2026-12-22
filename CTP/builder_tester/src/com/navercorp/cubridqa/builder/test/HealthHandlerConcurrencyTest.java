@@ -29,7 +29,15 @@ public class HealthHandlerConcurrencyTest {
                 + "shell_tc_dir=" + tmpDir + "\n"
                 + "work_dir=" + tmpDir + "\n"
                 + "max_concurrent_tests_heavy_queue=2\n"
-                + "max_concurrent_tests_post_heavy=5\n";
+                + "max_concurrent_tests_post_heavy=5\n"
+                // func45's capacity (16 cores, 31,884 MiB) and overcommit, for the admission answer
+                + "node_cpu_capacity=16000\n"
+                + "node_mem_mb_capacity=31884\n"
+                + "node_io_mb_capacity=5000.0\n"
+                + "node_iops_capacity=50000\n"
+                + "node_net_mb_capacity=1000.0\n"
+                + "scheduling_overcommit_cpu=1.5\n"
+                + "scheduling_overcommit_mem=0.80\n";
         Files.write(configFile, cfg.getBytes());
 
         Config config = new Config(configFile.toString());
@@ -83,6 +91,26 @@ public class HealthHandlerConcurrencyTest {
         }
         if (postMax != 5) {
             throw new IllegalStateException("Expected concurrency.max post-heavy cap 5, got " + postMax);
+        }
+
+        // /health?fitMemMb=...: how many shards the admission bookkeeping takes now (work list 3a)
+        Method fit = HealthHandler.class.getDeclaredMethod("admissionFit", String.class);
+        fit.setAccessible(true);
+        if (fit.invoke(handler, (Object) null) != null || fit.invoke(handler, "foo=1") != null) {
+            throw new IllegalStateException("No fitMemMb: no admission field");
+        }
+        JSONObject a0 = (JSONObject) fit.invoke(handler, "fitMemMb=4096&fitCpuPct=200.0&fitConfidence=0.00&fitMax=28");
+        if (a0.getInt("fits") != 5 || a0.getInt("freeSlots") != 5 || a0.getLong("requiredMemMb") != 6963
+                || a0.getLong("demandMemMb") != 4096 || a0.getInt("demandCpuMillicores") != 2000) {
+            throw new IllegalStateException("Expected 5 shards of 4,096 MiB at confidence 0 on func45's capacity: " + a0);
+        }
+        JSONObject a1 = (JSONObject) fit.invoke(handler, "fitMemMb=4096&fitCpuPct=200.0&fitConfidence=1.00&fitMax=28");
+        if (a1.getInt("fits") != 6) {
+            throw new IllegalStateException("Expected 6 at confidence 1: " + a1);
+        }
+        JSONObject a2 = (JSONObject) fit.invoke(handler, "fitMemMb=4096&fitCpuPct=200.0&fitConfidence=1.00&fitMax=3");
+        if (a2.getInt("fits") != 3) {
+            throw new IllegalStateException("Expected at most fitMax: " + a2);
         }
 
         System.out.println("HealthHandlerConcurrencyTest passed");

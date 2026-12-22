@@ -68,6 +68,15 @@ public class SchedulerService {
         this.readyQueue = readyQueue;
         this.elephantWeight = Math.max(0.0, Math.min(1.0, elephantWeight));  // Clamp to [0, 1]
         this.config = config;
+        this.longestFirst = config != null && config.isLongestFirstOrder();
+    }
+
+    // scheduling_order=longest
+    private volatile boolean longestFirst;
+
+    /** For tests and diagnostics; normally set from scheduling_order. */
+    public void setLongestFirst(boolean longestFirst) {
+        this.longestFirst = longestFirst;
     }
 
     /**
@@ -152,6 +161,20 @@ public class SchedulerService {
         // Weighted selection: decide priority order
         // 80% chance to prefer Elephant (LPT), 20% chance to prefer Mouse (SJF)
         // If one queue is empty, we naturally prioritize the other by skipping the empty one.
+        if (longestFirst) {
+            // Longest predicted feasible case first over every pending test; shorter ones backfill
+            // when it fits no node. No lookahead window (review: a 33rd feasible case behind 32
+            // infeasible ones must not be hidden).
+            if (!nodeDirectory.anyFreeSlot()) {
+                return Optional.empty();  // every slot taken: skip the O(pending) scan
+            }
+            Optional<Assignment> assignment = readyQueue.takeLongestFitting(this::assignTest);
+            if (assignment.isPresent()) {
+                nodeDirectory.recordDispatch(assignment.get().getTargetNodeId(), assignment.get().getTest());
+                logger.info(String.format("Assigned %s (%s): %s", "longest", "longest predicted first", assignment.get()));
+            }
+            return assignment;
+        }
         boolean preferElephant = (Math.random() < elephantWeight);
 
         if (preferElephant) {

@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BiPredicate;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
@@ -47,6 +48,14 @@ public class NodeDirectory {
     // grace period for the tester to admit them) are not in its usage figures yet.
     private final ConcurrentHashMap<String, Deque<Dispatch>> recentDispatches = new ConcurrentHashMap<>();
     private static final long DISPATCH_GRACE_MS = 10_000L;
+    // scheduling_slot_accounting=exact: this Builder's own tests in flight per node (incremented on
+    // dispatch, decremented when the tester's response returns), returned tests not yet reflected
+    // in a snapshot, and when each node's last snapshot was requested.
+    private final ConcurrentHashMap<String, AtomicInteger> ownInflight = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Deque<Dispatch>> recentCompletions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> requestedAtMillis = new ConcurrentHashMap<>();
+    private static final long EXACT_DISPATCH_GRACE_MS = 1_000L;
+    private volatile boolean exactAccounting;
 
     private static final class Dispatch {
         final long atMillis;
@@ -74,6 +83,7 @@ public class NodeDirectory {
         this.pollIntervalSeconds = pollIntervalSeconds;
         this.staleThresholdSeconds = staleThresholdSeconds;
         this.config = config;
+        this.exactAccounting = config != null && config.isExactSlotAccounting();
         this.nodeMap = new ConcurrentHashMap<>();
         this.pollScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "NodeDirectory-Poller");
@@ -184,8 +194,49 @@ public class NodeDirectory {
      * snapshot cannot be filled many times over between polls.
      */
     public void recordDispatch(String nodeId, TestInstance test) {
+        ownInflight.computeIfAbsent(nodeId, k -> new AtomicInteger()).incrementAndGet();
         recentDispatches.computeIfAbsent(nodeId, k -> new ConcurrentLinkedDeque<>())
             .addLast(new Dispatch(System.currentTimeMillis(), test.getPredictedCpuPct(), test.getPredictedMemMb()));
+    }
+
+    /**
+     * A test this Builder dispatched to the node has returned (passed, failed or errored). The tester
+     * releases its slot and reservation before it responds, so with exact accounting the slot and
+     * the test's predicted CPU/memory are free from now until a snapshot requested later arrives.
+     */
+    public void recordCompletion(String nodeId, TestInstance test) {
+        recordCompletion(nodeId, test, true);
+    }
+
+    /**
+     * As {@link #recordCompletion(String, TestInstance)}; {@code released} is false when the tester
+     * never answered (transport error, cancellation): the test may still run there, so no completion
+     * credit is given and the tester's own snapshot stays authoritative for its slot and reservation.
+     */
+    public void recordCompletion(String nodeId, TestInstance test, boolean released) {
+        AtomicInteger n = ownInflight.get(nodeId);
+        if (n != null) {
+            n.updateAndGet(v -> Math.max(0, v - 1));
+        }
+        if (exactAccounting && released) {
+            recentCompletions.computeIfAbsent(nodeId, k -> new ConcurrentLinkedDeque<>())
+                .addLast(new Dispatch(System.currentTimeMillis(), test.getPredictedCpuPct(), test.getPredictedMemMb()));
+        }
+    }
+
+    /** For tests and diagnostics; normally set from scheduling_slot_accounting. */
+    public void setExactAccounting(boolean exactAccounting) {
+        this.exactAccounting = exactAccounting;
+    }
+
+    public boolean isExactAccounting() {
+        return exactAccounting;
+    }
+
+    /** Snapshot injection for tests, with the time the snapshot was requested. */
+    public void updateSnapshot(String nodeId, NodeSnapshot snapshot, long requestedAt) {
+        updateSnapshot(nodeId, snapshot);
+        requestedAtMillis.put(nodeId, requestedAt);
     }
 
     /** Dispatches not yet reflected in the node's latest snapshot: {count, cpuPct, memMb}. */
@@ -194,7 +245,9 @@ public class NodeDirectory {
         if (dispatches == null) {
             return new double[] {0, 0, 0};
         }
-        long reflectedBefore = receivedAtMillis.getOrDefault(nodeId, 0L) - DISPATCH_GRACE_MS;
+        long reflectedBefore = exactAccounting
+            ? requestedAtMillis.getOrDefault(nodeId, 0L) - EXACT_DISPATCH_GRACE_MS
+            : receivedAtMillis.getOrDefault(nodeId, 0L) - DISPATCH_GRACE_MS;
         while (!dispatches.isEmpty() && dispatches.peekFirst().atMillis < reflectedBefore) {
             dispatches.pollFirst();
         }
@@ -203,6 +256,21 @@ public class NodeDirectory {
             count++;
             cpu += Math.max(0, d.cpuPct);
             mem += Math.max(0, d.memMb);
+        }
+        if (exactAccounting) {
+            // Returned tests the snapshot still shows: credit their slot and reservation.
+            Deque<Dispatch> done = recentCompletions.get(nodeId);
+            if (done != null) {
+                long requested = requestedAtMillis.getOrDefault(nodeId, 0L);
+                while (!done.isEmpty() && done.peekFirst().atMillis < requested) {
+                    done.pollFirst();
+                }
+                for (Dispatch d : done) {
+                    count--;
+                    cpu -= Math.max(0, d.cpuPct);
+                    mem -= Math.max(0, d.memMb);
+                }
+            }
         }
         return new double[] {count, cpu, mem};
     }
@@ -252,12 +320,37 @@ public class NodeDirectory {
         List<NodeSnapshot> eligible = new ArrayList<>();
         for (NodeSnapshot s : getHealthyNodes()) {
             double[] pending = pendingDispatches(s.getNodeId());
-            if ((!checkConcurrency || s.getAvailableConcurrency() - pending[0] > 0)
+            if ((!checkConcurrency || freeSlots(s, pending) > 0)
                     && hasResourceHeadroom(s, test, pending[1], pending[2])) {
                 eligible.add(s);
             }
         }
         return eligible;
+    }
+
+    private double freeSlots(NodeSnapshot s, double[] pending) {
+        double free = s.getAvailableConcurrency() - pending[0];
+        if (exactAccounting) {
+            // Credits may lift the snapshot's count, never above the node's limit less this
+            // Builder's own tests in flight (some may still wait in the tester's queue).
+            AtomicInteger own = ownInflight.get(s.getNodeId());
+            free = Math.min(s.getMaxConcurrentTests() - s.getRunningTests() - pending[0],
+                s.getMaxConcurrentTests() - (own == null ? 0 : own.get()));
+        }
+        return free;
+    }
+
+    /**
+     * True if some healthy node has a free slot, whatever the test: when false no test is eligible,
+     * so a scheduler may skip scanning its queue.
+     */
+    public boolean anyFreeSlot() {
+        for (NodeSnapshot s : getHealthyNodes()) {
+            if (freeSlots(s, pendingDispatches(s.getNodeId())) > 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -364,8 +457,10 @@ public class NodeDirectory {
     private void pollAllNodes() {
         for (String nodeAddr : testerNodes) {
             try {
+                long requested = System.currentTimeMillis();
                 NodeSnapshot snapshot = pollNode(nodeAddr);
                 if (snapshot != null) {
+                    requestedAtMillis.put(nodeAddr, requested);
                     // Keyed by the polled address (what the Builder reaches the tester on), not the
                     // tester's self-reported nodeId, which may be a container address, 127.0.1.1,
                     // or the same for several testers.
@@ -482,6 +577,44 @@ public class NodeDirectory {
         @Override
         public void recordDispatch(String nodeId, TestInstance test) {
             parent.recordDispatch(nodeId, test);
+        }
+
+        // scheduling_slot_accounting=exact keeps its counts in the shared directory, like dispatches
+        @Override
+        public void recordCompletion(String nodeId, TestInstance test, boolean released) {
+            parent.recordCompletion(nodeId, test, released);
+        }
+
+        @Override
+        public void setExactAccounting(boolean exactAccounting) {
+            parent.setExactAccounting(exactAccounting);
+        }
+
+        @Override
+        public boolean isExactAccounting() {
+            return parent.isExactAccounting();
+        }
+
+        @Override
+        public void updateSnapshot(String nodeId, NodeSnapshot snapshot, long requestedAt) {
+            parent.updateSnapshot(nodeId, snapshot, requestedAt);
+        }
+
+        /**
+         * With admits, free slots are the slot ledger's, and a request asks for a test only once
+         * the ledger gave it a turn with a free slot (SmartDispatch): never skip that scan.
+         */
+        @Override
+        public boolean anyFreeSlot() {
+            if (admits != null) {
+                return true;
+            }
+            for (NodeSnapshot s : getHealthyNodes()) {
+                if (parent.freeSlots(s, parent.pendingDispatches(s.getNodeId())) > 0) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         @Override

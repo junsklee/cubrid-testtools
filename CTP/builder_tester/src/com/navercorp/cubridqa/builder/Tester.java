@@ -276,7 +276,7 @@ public class Tester {
         // /cancel-request, or the builder sees a busy node as stale and a cancel cannot get through.
         // One Builder keeps its calls within the limit (its slot ledger), but a Builder's requests
         // now run concurrently, and other Builders or calls left from a restarted Builder add theirs.
-        int maxThreads = Math.max(1, config.getMaxConcurrentTests()) * 3 + 16;
+        int maxThreads = Math.max(1, config.getMaxConcurrentTests()) * 3 + 32;
         this.server.setExecutor(Executors.newFixedThreadPool(maxThreads));
     }
     

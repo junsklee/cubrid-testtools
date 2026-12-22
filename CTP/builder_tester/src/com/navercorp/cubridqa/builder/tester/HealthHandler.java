@@ -49,12 +49,55 @@ public class HealthHandler implements HttpHandler {
     public void handle(HttpExchange exchange) throws IOException {
         try {
             JSONObject healthStatus = buildHealthResponse();
+            JSONObject fit = admissionFit(exchange.getRequestURI().getRawQuery());
+            if (fit != null) healthStatus.put("admission", fit);
             responseWriter.sendJson(exchange, 200, healthStatus);
         } catch (Exception e) {
             logger.log(Level.SEVERE, "Error in health check: " + e.getMessage(), e);
             responseWriter.sendJson(exchange, 500,
                 new JSONObject().put("status", "error").put("message", e.getMessage()));
         }
+    }
+
+    /**
+     * With ?fitMemMb=M[&amp;fitCpuPct=C][&amp;fitConfidence=F][&amp;fitMax=N]: how many more tests of that
+     * predicted demand this tester would admit now (TestOrchestrator.admissibleCount: the admission
+     * bookkeeping, as AdmissionFit computes it), and its free slots. The demand is read exactly as a
+     * test request's "predicted" object is (PredictedDemand.fromRequest), so the builder's full-SQL-suite
+     * shard count asks with what it will send. Without fitMemMb: null (the field is left out).
+     */
+    JSONObject admissionFit(String rawQuery) {
+        if (rawQuery == null || testOrchestrator == null) return null;
+        double memMb = -1, cpuPct = -1, confidence = 0.0;
+        int max = 64;
+        for (String kv : rawQuery.split("&")) {
+            int eq = kv.indexOf('=');
+            if (eq <= 0) continue;
+            String k = kv.substring(0, eq), v = kv.substring(eq + 1);
+            try {
+                if ("fitMemMb".equals(k)) memMb = Double.parseDouble(v);
+                else if ("fitCpuPct".equals(k)) cpuPct = Double.parseDouble(v);
+                else if ("fitConfidence".equals(k)) confidence = Double.parseDouble(v);
+                else if ("fitMax".equals(k)) max = Math.max(1, Math.min(1024, Integer.parseInt(v)));
+            } catch (NumberFormatException ignore) {
+                // a malformed value is left at its default
+            }
+        }
+        if (!(memMb > 0)) return null;
+        JSONObject predicted = new JSONObject().put("memMb", memMb).put("confidence", confidence);
+        if (cpuPct >= 0) predicted.put("cpuPct", cpuPct);
+        com.navercorp.cubridqa.builder.tester.demand.PredictedDemand pd =
+            com.navercorp.cubridqa.builder.tester.demand.PredictedDemand.fromRequest(new JSONObject().put("predicted", predicted), null);
+        int running = testOrchestrator.getRunningTestCount();
+        int limit = Math.max(1, testOrchestrator.getActiveConcurrencyLimit());
+        return new JSONObject()
+            .put("fits", testOrchestrator.admissibleCount(pd, max))
+            .put("freeSlots", Math.max(0, limit - running))
+            .put("running", running)
+            .put("requiredMemMb", Math.round(AdmissionFit.requiredMemMb(pd)))
+            .put("demandMemMb", pd.getMemBytes() / (1024 * 1024))
+            .put("demandCpuMillicores", pd.getCpuMillicores())
+            .put("confidence", pd.getConfidence());
     }
 
     private JSONObject buildHealthResponse() {
@@ -89,7 +132,44 @@ public class HealthHandler implements HttpHandler {
         }
         concurrency.put("running", runningTests);
         concurrency.put("queued", testOrchestrator != null ? testOrchestrator.getQueuedTestCount() : 0);
+        DevicePressure gate = testOrchestrator != null ? testOrchestrator.getDevicePressure() : null;
+        if (gate != null) {
+            JSONObject io = new JSONObject();
+            io.put("floor", gate.floor());
+            io.put("pauses", gate.pauses());
+            io.put("pausedMs", gate.pausedMs());
+            concurrency.put("devicePressure", io);
+        }
+        HostPressure host = testOrchestrator != null ? testOrchestrator.getHostPressure() : null;
+        if (host != null) {
+            JSONObject hp = new JSONObject();
+            hp.put("floor", host.floor());
+            hp.put("logOnly", host.logOnly());
+            hp.put("paused", host.paused());
+            hp.put("pauses", host.pauses());
+            hp.put("pausedMs", host.pausedMs());
+            HostPressure.Reading r = host.lastReading();
+            if (r != null) {
+                hp.put("memAvailMb", r.memAvailMb).put("swapFreeMb", r.swapFreeMb)
+                  .put("ramDevicePct", r.ramDevicePct).put("diskFreeMb", r.diskFreeMb);
+            }
+            concurrency.put("hostPressure", hp);
+        }
+        com.navercorp.cubridqa.builder.exec.MemoryEviction ev = testOrchestrator != null ? testOrchestrator.getMemoryEviction() : null;
+        if (ev != null) {
+            concurrency.put("memoryEviction", new JSONObject()
+                .put("floorMb", ev.floorMb()).put("resumeBaseMb", ev.resumeBaseMb())
+                .put("logOnly", ev.logOnly()).put("evictions", ev.evictions())
+                .put("logOnlyChoices", ev.logOnlyChoices()).put("restarts", ev.restarts())
+                .put("waiting", ev.waiting()).put("memAvailMb", ev.lastAvailMb())
+                .put("restartFirstAfterS", ev.restartFirstAfterMs() / 1000)
+                .put("admissionHolds", ev.admissionHolds()).put("admissionHeldMs", ev.admissionHeldMs()));
+        }
         response.put("concurrency", concurrency);
+        // The host's free memory, for the builder's full-SQL-suite shard count (always, not only with the pause)
+        response.put("host", new JSONObject()
+            .put("memAvailMb", com.navercorp.cubridqa.builder.exec.MemoryEviction.systemMemAvailMb())
+            .put("cpus", Runtime.getRuntime().availableProcessors()));
 
         // Back-compat: expose current limit at top level for legacy builders
         response.put("maxConcurrentTests", activeLimit);

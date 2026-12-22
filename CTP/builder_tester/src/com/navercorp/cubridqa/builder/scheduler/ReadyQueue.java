@@ -39,6 +39,14 @@ public class ReadyQueue {
     // Elephants: Priority queue sorted by predicted duration (descending - longest first)
     private final PriorityQueue<TestInstance> elephantsQueue;
 
+    // Every pending test (both queues) in LONGEST_FIRST order, kept in step with the queues so
+    // longest-first selection neither copies nor sorts per pick. The arrival sequence breaks ties
+    // between equal keys so no pending test is ever collapsed out of the set.
+    private final java.util.IdentityHashMap<TestInstance, Long> arrival = new java.util.IdentityHashMap<>();
+    private long nextArrival;
+    private final java.util.TreeSet<TestInstance> byLength = new java.util.TreeSet<>(
+        LONGEST_FIRST.thenComparingLong(t -> arrival.getOrDefault(t, Long.MAX_VALUE)));
+
     public ReadyQueue() {
         this(DEFAULT_MICE_THRESHOLD_MS);
     }
@@ -75,6 +83,18 @@ public class ReadyQueue {
         } else {
             miceQueue.offer(test);
         }
+        if (!arrival.containsKey(test)) {
+            arrival.put(test, nextArrival++);
+            byLength.add(test);
+        }
+    }
+
+    private TestInstance forget(TestInstance test) {
+        if (test != null && arrival.containsKey(test)) {
+            byLength.remove(test);
+            arrival.remove(test);
+        }
+        return test;
     }
 
     /**
@@ -82,7 +102,7 @@ public class ReadyQueue {
      * or null if mice queue is empty.
      */
     public TestInstance pollMouse() {
-        return miceQueue.poll();
+        return forget(miceQueue.poll());
     }
 
     /**
@@ -90,7 +110,7 @@ public class ReadyQueue {
      * or null if elephants queue is empty.
      */
     public TestInstance pollElephant() {
-        return elephantsQueue.poll();
+        return forget(elephantsQueue.poll());
     }
 
     /**
@@ -109,19 +129,42 @@ public class ReadyQueue {
         return pollUpTo(miceQueue, limit);
     }
 
+    /**
+     * Longest-first selection over every pending test, mice and elephants alike: tries each in
+     * LONGEST_FIRST order and removes and returns the first that {@code place} accepts. No lookahead
+     * window, so a feasible test is never hidden behind any number of infeasible longer ones.
+     */
+    public <R> java.util.Optional<R> takeLongestFitting(java.util.function.Function<TestInstance, java.util.Optional<R>> place) {
+        for (TestInstance t : byLength) {
+            java.util.Optional<R> r = place.apply(t);
+            if (r.isPresent()) {
+                remove(t);
+                return r;
+            }
+        }
+        return java.util.Optional.empty();
+    }
+
+    /** Longest predicted duration first, then test key: a deterministic total order. */
+    public static final Comparator<TestInstance> LONGEST_FIRST =
+        Comparator.comparingLong(TestInstance::getPredictedDurationMs).reversed()
+            .thenComparing(TestInstance::getTestKey);
+
     /** Removes and returns every pending test. */
     public java.util.List<TestInstance> drainAll() {
         java.util.List<TestInstance> all = new java.util.ArrayList<>(miceQueue);
         all.addAll(elephantsQueue);
         miceQueue.clear();
         elephantsQueue.clear();
+        byLength.clear();
+        arrival.clear();
         return all;
     }
 
-    private static java.util.List<TestInstance> pollUpTo(PriorityQueue<TestInstance> queue, int limit) {
+    private java.util.List<TestInstance> pollUpTo(PriorityQueue<TestInstance> queue, int limit) {
         java.util.List<TestInstance> polled = new java.util.ArrayList<>();
         while (polled.size() < limit && !queue.isEmpty()) {
-            polled.add(queue.poll());
+            polled.add(forget(queue.poll()));
         }
         return polled;
     }
@@ -130,7 +173,11 @@ public class ReadyQueue {
      * Removes the given test from either queue.
      */
     public boolean remove(TestInstance test) {
-        return miceQueue.remove(test) || elephantsQueue.remove(test);
+        boolean removed = miceQueue.remove(test) || elephantsQueue.remove(test);
+        if (removed) {
+            forget(test);
+        }
+        return removed;
     }
 
     /**
