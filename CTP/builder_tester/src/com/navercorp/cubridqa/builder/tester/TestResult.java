@@ -76,6 +76,7 @@ public class TestResult {
     public String getExecutionTime() { return executionTime; }
     public String getExecutionMode() { return executionMode; }
     public boolean isFlaky() { return flaky; }
+    public boolean isPassWithoutOk() { return passWithoutOk; }
     public int getAttempts() { return attempts; }
     public List<Path> getAttemptLogFiles() { return attemptLogFiles; }
     public JSONArray getAttemptLogMetadata() { return attemptLogMetadata; }

@@ -947,10 +947,14 @@ public class TestOrchestrator {
         return directExecutor.execute(request, workDir, testLogger);
     }
 
-    private JSONObject convertToJSONObject(TestResult result) {
+    /** The Tester's reply for one run; a field the Builder needs must be copied here. */
+    public static JSONObject convertToJSONObject(TestResult result) {
         JSONObject json = new JSONObject();
         json.put("test", result.getTestName());
         json.put("status", result.getStatus());
+        if (result.isPassWithoutOk()) {
+            json.put("passWithoutOk", true);
+        }
         // A full-suite shard's memory peak: the builder sizes later suites by it
         if (result.getExecutionMetrics() != null && result.getExecutionMetrics().getMemMbPeak() > 0
                 && "docker_sql_batch".equals(result.getExecutionMode())) {

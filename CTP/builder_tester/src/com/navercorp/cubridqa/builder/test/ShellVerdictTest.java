@@ -42,10 +42,12 @@ public class ShellVerdictTest {
         is(ShellVerdict.BLANK, " \n\n");
         is(ShellVerdict.BLANK, null);
         is(ShellVerdict.PASS_WITHOUT_OK, "07:12:17----/x/cases--- time=19\n");
-        org.json.JSONObject marked = com.navercorp.cubridqa.builder.tester.TestResult.builder().testName("t").status("pass")
-            .passWithoutOk(true).build().toJson();
-        check("pass".equals(marked.getString("status")) && marked.getBoolean("passWithoutOk"), "a pass, marked for PASS*");
-        check(!com.navercorp.cubridqa.builder.tester.TestResult.builder().testName("t").status("pass").build().toJson()
+        // The reply the Tester really sends, not TestResult.toJson(), which it does not use
+        org.json.JSONObject marked = com.navercorp.cubridqa.builder.tester.TestOrchestrator.convertToJSONObject(
+            com.navercorp.cubridqa.builder.tester.TestResult.builder().testName("t").status("pass").passWithoutOk(true).build());
+        check("pass".equals(marked.getString("status")) && marked.optBoolean("passWithoutOk"), "a pass, marked for PASS*");
+        check(!com.navercorp.cubridqa.builder.tester.TestOrchestrator.convertToJSONObject(
+            com.navercorp.cubridqa.builder.tester.TestResult.builder().testName("t").status("pass").build())
             .has("passWithoutOk"), "an ordinary pass has no mark");
     }
 
