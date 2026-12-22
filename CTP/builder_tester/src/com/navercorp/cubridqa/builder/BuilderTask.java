@@ -2752,6 +2752,10 @@ public class BuilderTask {
             if (responseJson.has("flaky")) {
                 result.put("flaky", responseJson.getBoolean("flaky"));
             }
+            // A pass without an OK line in the .result, as CTP counts it: shown as PASS*
+            if (responseJson.optBoolean("passWithoutOk") && "pass".equals(result.getString("status"))) {
+                result.put("passWithoutOk", true);
+            }
             if (responseJson.has("attempts")) {
                 result.put("attempts", responseJson.getInt("attempts"));
             }

@@ -24,7 +24,7 @@ public class EnvScriptFactory {
      * ctltool sources that cases build with make (bug_bts_14441/14506/22449) and the runner that
      * cases calling `ctp.sh isolation` use (cbrd_23039); without it those cases pass on nothing.
      */
-    public static final String[] CTP_STAGED_DIRS = {"shell", "bin", "common", "conf", "isolation"};
+    public static final String[] CTP_STAGED_DIRS = {"shell", "bin", "common", "conf", "isolation", "sql"};
 
     /**
      * docker run volumes for the shell testcase checkout at {@link #TESTCASE_MOUNT}. A request
@@ -90,6 +90,28 @@ public class EnvScriptFactory {
         } catch (Exception e) {
             logger.warning("Could not save the timed-out case's output: " + e.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * Why the core-file half of the final check cannot see a crash on this host, or null when it can: a core_pattern
+     * that starts with "|" hands core dumps to a host program (systemd-coredump), so none appears in the container.
+     */
+    public static String coreFilesHiddenReason(String corePattern) {
+        if (corePattern == null || !corePattern.startsWith("|")) return null;
+        return "kernel.core_pattern sends core dumps to " + corePattern.substring(1).trim().split("\\s+")[0]
+            + ", outside the containers: a case that crashes is failed only by its own checks or a FATAL ERROR in the"
+            + " server log, not by a core file as under CTP";
+    }
+
+    /** Logs {@link #coreFilesHiddenReason} for this host, once at start. */
+    public static void warnIfCoreFilesHidden(Logger logger) {
+        try {
+            String reason = coreFilesHiddenReason(new String(Files.readAllBytes(Paths.get("/proc/sys/kernel/core_pattern")),
+                java.nio.charset.StandardCharsets.UTF_8).trim());
+            if (reason != null) logger.warning(reason);
+        } catch (IOException e) {
+            logger.fine("core_pattern not readable: " + e.getMessage());
         }
     }
 
@@ -693,6 +715,7 @@ public class EnvScriptFactory {
         script.append("sh ").append(testScript).append("\n");
         script.append("TEST_EXIT=$?\n");
         script.append("rm -f ").append(VmScriptFactory.RESULT_FILE_BEFORE_INIT).append("\n");
+        appendFinalCheck(script, testScript);
         script.append("set -e\n\n");
 
         script.append("# Copy result file if generated (persist across overlay/fallback)\n");
@@ -711,6 +734,32 @@ public class EnvScriptFactory {
         script.append("fi\n\n");
         
         script.append("exit $TEST_EXIT\n");
+    }
+
+    /**
+     * CTP's check after every case (Test.doFinalCheck), run by CTP's own do_check_more_errors: a core file, or a
+     * "FATAL ERROR" in $CUBRID/log that the case did not announce with SKIP_CHECK_FATAL_ERROR, adds a NOK to the
+     * case's .result. The VM executor already does this. cp and tar are stubbed because they only make a backup
+     * of $CUBRID (over 1 GB), which would go away with the container; the lines that matter go to the log.
+     */
+    static void appendFinalCheck(StringBuilder script, String testScript) {
+        script.append("(\n");
+        script.append("  { set +x; } 2>/dev/null\n");
+        script.append("  case \"$TESTCASE_DIR\" in */cases) ;; *) echo \"[final check] skipped: $TESTCASE_DIR is not a cases directory\"; exit 0 ;; esac\n");
+        script.append("  cd\n");
+        script.append("  source /dev/stdin <<EOF\n");
+        script.append("`grep -E \"SKIP_CHECK_FATAL_ERROR\" \"$TESTCASE_DIR/").append(testScript).append("\"`\n");
+        script.append("EOF\n");
+        script.append("  export TEST_SSH_HOST=`hostname -i` TEST_SSH_PORT=22 TEST_SSH_USER=root\n");
+        script.append("  source $init_path/shell_utils.sh || { echo '[final check] CTP shell_utils.sh not found'; exit 0; }\n");
+        script.append("  cp() { :; }\n");
+        script.append("  tar() { :; }\n");
+        script.append("  found=$(do_check_more_errors \"$TESTCASE_DIR\" 2>/dev/null | grep ': NOK ')\n");
+        script.append("  if [ -n \"$found\" ]; then\n");
+        script.append("    echo \"[final check] $found\"\n");
+        script.append("    grep -r -n 'FATAL ERROR' $CUBRID/log | head -20\n");
+        script.append("  fi\n");
+        script.append(")\n");
     }
 
     private static void appendCustomAttachments(StringBuilder script, String baseDirExpr, List<CustomAttachment> attachments) {

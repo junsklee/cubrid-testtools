@@ -14,6 +14,13 @@ public class HostPressureTest {
         check(!HostPressure.anyLimit(0, 0, 0, 0), "all limits 0: no gate");
         check(HostPressure.anyLimit(6144, 0, 0, 0), "memory floor alone: a gate");
 
+        check(HostPressure.floorTooHigh("k", 11264, 31884) == null, "a floor of a third of the host's memory: no warning");
+        String small = HostPressure.floorTooHigh("admission_mem_avail_floor_mb", 11264, 15800);
+        check(small != null && small.contains("admission_mem_avail_floor_mb=11264 MiB is 71%"), "the same floor on a 16 GiB host warns: " + small);
+        check(HostPressure.floorTooHigh("k", 0, 15800) == null, "no floor: no warning");
+        check(HostPressure.floorTooHigh("k", 11264, -1) == null, "memory size unknown: no warning");
+        check(HostPressure.memTotalMb() > 0, "this host's memory is read");
+
         AtomicReference<HostPressure.Reading> now = new AtomicReference<>(new HostPressure.Reading(8000, 10000, 10, 500_000));
         AtomicLong clock = new AtomicLong(1_000_000);
         HostPressure g = new HostPressure(6144, 80, 20, 0, 1, false, now::get, clock::get);

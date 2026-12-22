@@ -229,7 +229,8 @@ public class VmShellExecutor implements ExecutorStrategy {
 
         TestResult.Builder result = base(request).executionMode("vm").addAttemptLogFile(logFile);
         if (pass) {
-            result.status(TestStatus.PASS);
+            result.status(TestStatus.PASS)
+                .passWithoutOk(ShellVerdict.of(resultContent) == ShellVerdict.PASS_WITHOUT_OK);
         } else {
             result.status(TestStatus.FAIL);
             if (timedOut) {

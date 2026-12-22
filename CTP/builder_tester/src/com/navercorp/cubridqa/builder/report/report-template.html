@@ -1721,6 +1721,7 @@
                         testGroups[test][commit] = {
                             status: status,
                             flaky: flaky,
+                            passWithoutOk: !!result.passWithoutOk,
                             attempts: attempts,
                             storageRuns: result.storageRuns || [],
                             attemptLogMetadata: attemptLogMetadata
@@ -2481,7 +2482,7 @@
                 switch(status) {
                     case 'pass': 
                         statusClass = isFlaky ? 'result-flaky' : 'result-pass';
-                        statusText = isFlaky ? 'FLAKY(' + attempts + ')' : 'PASS';
+                        statusText = isFlaky ? 'FLAKY(' + attempts + ')' : (resultData.passWithoutOk ? 'PASS*' : 'PASS');
                         break;
                     case 'flaky':
                         statusClass = 'result-flaky';
@@ -2565,6 +2566,7 @@
                     if (typeof resultData === 'object' && resultData.status) {
                         status = resultData.status;
                         if (resultData.flaky) status = 'flaky';
+                        else if (status === 'pass' && resultData.passWithoutOk) status = 'pass*';
                     } else {
                         status = resultData || 'error';
                     }
@@ -2683,7 +2685,7 @@
                 switch(status) {
                     case 'pass': 
                         statusClass = isFlaky ? 'result-flaky' : 'result-pass';
-                        statusText = isFlaky ? 'FLAKY(' + attempts + ')' : 'PASS';
+                        statusText = isFlaky ? 'FLAKY(' + attempts + ')' : (resultData.passWithoutOk ? 'PASS*' : 'PASS');
                         break;
                     case 'flaky':
                         statusClass = 'result-flaky';

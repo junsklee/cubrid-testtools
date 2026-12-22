@@ -32,6 +32,7 @@ public class TestResult {
     private final String executionTime;
     private final String executionMode;
     private final boolean flaky;
+    private final boolean passWithoutOk;
     private final int attempts;
     private final List<Path> attemptLogFiles;
     private final JSONArray attemptLogMetadata;
@@ -53,6 +54,7 @@ public class TestResult {
         this.executionTime = builder.executionTime;
         this.executionMode = builder.executionMode;
         this.flaky = builder.flaky;
+        this.passWithoutOk = builder.passWithoutOk;
         this.attempts = builder.attempts;
         this.attemptLogFiles = new ArrayList<>(builder.attemptLogFiles);
         this.attemptLogMetadata = builder.attemptLogMetadata;
@@ -102,6 +104,9 @@ public class TestResult {
         if (flaky) {
             json.put("flaky", flaky);
         }
+        if (passWithoutOk) {
+            json.put("passWithoutOk", true);
+        }
         if (attemptLogMetadata != null && attemptLogMetadata.length() > 0) {
             json.put("attemptLogMetadata", attemptLogMetadata);
         }
@@ -147,6 +152,7 @@ public class TestResult {
         private String executionTime;
         private String executionMode;
         private boolean flaky = false;
+        private boolean passWithoutOk = false;
         private int attempts = 1;
         private List<Path> attemptLogFiles = new ArrayList<>();
         private JSONArray attemptLogMetadata = new JSONArray();
@@ -196,6 +202,12 @@ public class TestResult {
             return this;
         }
         
+        /** A passed shell case whose .result has no OK line; reports mark it with an asterisk. */
+        public Builder passWithoutOk(boolean passWithoutOk) {
+            this.passWithoutOk = passWithoutOk;
+            return this;
+        }
+
         public Builder flaky(boolean flaky) {
             this.flaky = flaky;
             return this;

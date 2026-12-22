@@ -104,6 +104,7 @@ public class TestOrchestrator {
         long floor = config.getShellEvictMemAvailFloorMb();
         if (floor <= 0 || config.isVmMode() || !useDocker) return null;
         final Logger log = Logger.getLogger(TestOrchestrator.class.getName());
+        warnFloorTooHigh("shell_evict_mem_avail_floor_mb", floor);
         com.navercorp.cubridqa.builder.exec.MemoryEviction eviction = new com.navercorp.cubridqa.builder.exec.MemoryEviction(
             floor, config.getAdmissionMemAvailFloorMb(), config.getShellEvictMaxPerCase(),
             config.getShellEvictGapSeconds() * 1000L, config.getShellEvictWaitMaxMinutes() * 60_000L, 2000,
@@ -147,12 +148,18 @@ public class TestOrchestrator {
         return gate;
     }
 
+    private static void warnFloorTooHigh(String key, long floorMb) {
+        String warning = HostPressure.floorTooHigh(key, floorMb, HostPressure.memTotalMb());
+        if (warning != null) Logger.getLogger(TestOrchestrator.class.getName()).warning(warning);
+    }
+
     private static HostPressure createHostPressure(Config config) {
         long mem = config.getAdmissionMemAvailFloorMb();
         int dev = config.getAdmissionRamDeviceMaxPct();
         long disk = config.getAdmissionDiskFreeMinGb();
         long swap = config.getAdmissionSwapFreeMinMb();
         if (config.isVmMode() || !HostPressure.anyLimit(mem, dev, disk, swap)) return null;
+        warnFloorTooHigh("admission_mem_avail_floor_mb", mem);
         String scratch = config.getShellScratchDir();
         java.util.function.Supplier<String> mmStat = scratch.isEmpty() ? () -> null
             : () -> com.navercorp.cubridqa.builder.exec.ShellScratch.deviceMemoryStat(Paths.get(scratch));

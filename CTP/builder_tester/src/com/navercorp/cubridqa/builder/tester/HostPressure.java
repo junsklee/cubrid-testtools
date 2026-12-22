@@ -67,6 +67,30 @@ public final class HostPressure {
     }
 
     /** True when at least one limit is set. */
+    /**
+     * A warning when a MemAvailable floor (MiB) is over half of this host's memory, else null. The floors are
+     * absolute, so a value tuned on a larger host leaves a smaller one paused nearly all the time: it then runs
+     * one case at a time, with nothing else to show why.
+     */
+    public static String floorTooHigh(String key, long floorMb, long memTotalMb) {
+        if (floorMb <= 0 || memTotalMb <= 0 || floorMb * 2 <= memTotalMb) return null;
+        return String.format("%s=%d MiB is %d%% of this host's %d MiB of memory: the tester will rarely run more than one case at"
+            + " a time. Set it for this host (func45: 11264 of 31884 MiB for admission, 7168 for eviction)",
+            key, floorMb, floorMb * 100 / memTotalMb, memTotalMb);
+    }
+
+    /** MemTotal of this host in MiB, or -1 when unreadable. */
+    public static long memTotalMb() {
+        try {
+            for (String line : Files.readAllLines(Paths.get("/proc/meminfo"))) {
+                if (line.startsWith("MemTotal:")) return kbToMb(line);
+            }
+        } catch (IOException | RuntimeException e) {
+            // unknown
+        }
+        return -1;
+    }
+
     public static boolean anyLimit(long memFloorMb, int devicePct, long diskFloorGb, long swapFloorMb) {
         return memFloorMb > 0 || devicePct > 0 || diskFloorGb > 0 || swapFloorMb > 0;
     }

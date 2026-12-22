@@ -527,26 +527,17 @@ public class StandardDockerExecutor implements ExecutorStrategy {
                  resultBuilder.executionTime(executionTime);
              }
              
-            // Robust status parsing: only treat tokens after ':' as verdicts, ignore words like 'broker_start_fail'
-            boolean isFailed = java.util.regex.Pattern
-                .compile("(?mi)^.*:\\s*(NOK|FAIL)\\b|Internal\\s+Error")
-                .matcher(resultContent)
-                .find();
-            boolean isPassed = java.util.regex.Pattern
-                .compile("(?mi)^.*:\\s*(OK|PASS)\\b")
-                .matcher(resultContent)
-                .find();
+            ShellVerdict verdict = ShellVerdict.of(resultContent);
 
-            if (isPassed && !isFailed) {
+            if (verdict == ShellVerdict.PASS) {
                 resultBuilder.status(TestStatus.PASS);
-            } else if (isFailed) {
+            } else if (verdict == ShellVerdict.FAIL) {
                 resultBuilder.status(TestStatus.FAIL);
-            } else if (resultContent.trim().isEmpty()) {
+            } else if (verdict == ShellVerdict.BLANK) {
                 // CTP: a blank result is a failure
                 resultBuilder.status(TestStatus.FAIL).message("Case produced a blank result");
             } else {
-                resultBuilder.status(TestStatus.EXECUTION_ERROR)
-                       .message("Could not determine test result");
+                resultBuilder.status(TestStatus.PASS).passWithoutOk(true);
             }
              
              return finalizeResult(resultBuilder, metricsBuilder, startNs, "docker", statsSummary);

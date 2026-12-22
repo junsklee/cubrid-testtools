@@ -96,6 +96,7 @@ async function normalizePayload(data) {
             message: item.message || '',
             attempts: item.attempts || 0,
             flaky: !!item.flaky,
+            passWithoutOk: !!item.passWithoutOk,
             logPath: item.logPath || ''
         };
     });
@@ -301,7 +302,7 @@ function createResultsTable(data, buildOnlyMode = false) {
             const result = data.results[test][commit];
             if (result) {
                 const statusClass = `result-${result.status}`;
-                const statusText = result.status.toUpperCase();
+                const statusText = result.status.toUpperCase() + (result.passWithoutOk ? '*' : '');
                 const attempts = result.attempts ? `(${result.attempts})` : '';
                 const logLink = result.logPath ? `<br><a href="/api/log-root/${encodeURIComponent(getRequestId())}/${encodeURIComponent(result.logPath.split('/').pop())}" target="_blank" class="log-link">view log</a>` : '';
                 html += `<td><span class="${statusClass}">${statusText}${attempts}</span>${logLink}</td>`;
