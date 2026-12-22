@@ -100,6 +100,11 @@ public final class SmartDispatch {
         int assigned = 0;
         int unplacedCount = 0;
         long idleSinceMs = -1L;
+        scheduler.setGroupCap(threads);
+        String groups = scheduler.describeGroups();
+        if (groups != null) {
+            log.info("[Smart Scheduling] " + groups);
+        }
         try {
             while (scheduler.hasPending()) {
                 if (cancelled.getAsBoolean()) {
@@ -178,12 +183,14 @@ public final class SmartDispatch {
                         } catch (Exception e) {
                             log.log(Level.WARNING, "[Smart Scheduling] Test execution error", e);
                         } finally {
+                            scheduler.finished(a.getTest());
                             running.decrementAndGet();
                             taken.remove(lease);
                             releaser.accept(lease);
                         }
                     }));
                 } catch (RuntimeException rejected) {
+                    scheduler.finished(a.getTest());
                     running.decrementAndGet();
                     taken.remove(lease);
                     releaser.accept(lease);

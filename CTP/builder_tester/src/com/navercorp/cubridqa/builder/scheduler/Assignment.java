@@ -13,6 +13,7 @@ public class Assignment {
     private final TestInstance test;
     private final String targetNodeId;
     private final double score;  // Lower is better
+    private volatile String note;  // scheduling_groups_file: group, prediction and deficits at the pick
 
     public Assignment(TestInstance test, String targetNodeId, double score) {
         this.test = Objects.requireNonNull(test, "test");
@@ -30,6 +31,15 @@ public class Assignment {
 
     public double getScore() {
         return score;
+    }
+
+    /** Why the scheduler picked this test (group and deficits), or null. */
+    public String getNote() {
+        return note;
+    }
+
+    public void setNote(String note) {
+        this.note = note;
     }
 
     /**
@@ -55,6 +65,7 @@ public class Assignment {
 
     @Override
     public String toString() {
-        return "Assignment{test=" + test.getTestKey() + ", node=" + targetNodeId + ", score=" + String.format("%.3f", score) + "}";
+        return "Assignment{test=" + test.getTestKey() + ", node=" + targetNodeId + ", score=" + String.format("%.3f", score)
+            + (note != null ? ", " + note : "") + "}";
     }
 }

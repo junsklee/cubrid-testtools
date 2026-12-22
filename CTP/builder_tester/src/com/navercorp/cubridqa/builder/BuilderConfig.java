@@ -2111,6 +2111,25 @@ public class BuilderConfig {
         return "longest".equalsIgnoreCase(properties.getProperty("scheduling_order", "weighted").trim());
     }
 
+    /**
+     * {@code scheduling_order=groups}: each pick goes to the work group (scheduling_groups_file) furthest
+     * below its share of the request's remaining predicted test-seconds times the request's cap, less
+     * its tests in flight; the longest fitting test inside it; other groups when none of it fits.
+     * Without a readable groups file it falls back to {@code longest}.
+     */
+    public boolean isGroupsOrder() {
+        return "groups".equalsIgnoreCase(properties.getProperty("scheduling_order", "weighted").trim());
+    }
+
+    /**
+     * CSV with the columns {@code case} (exact test path) and {@code group}; empty (default) = off. When
+     * set, every smart-scheduling assignment logs its test's group, prediction and the group deficits,
+     * whatever scheduling_order is; scheduling_order=groups also orders by them.
+     */
+    public String getSchedulingGroupsFile() {
+        return properties.getProperty("scheduling_groups_file", "").trim();
+    }
+
     public boolean isExactSlotAccounting() {
         return "exact".equalsIgnoreCase(properties.getProperty("scheduling_slot_accounting", "grace").trim());
     }

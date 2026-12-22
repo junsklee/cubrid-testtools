@@ -69,14 +69,87 @@ public class SchedulerService {
         this.elephantWeight = Math.max(0.0, Math.min(1.0, elephantWeight));  // Clamp to [0, 1]
         this.config = config;
         this.longestFirst = config != null && config.isLongestFirstOrder();
+        String groupsFile = config != null ? config.getSchedulingGroupsFile() : "";
+        if (!groupsFile.isEmpty()) {
+            try {
+                this.groupMix = GroupMix.load(groupsFile);
+            } catch (java.io.IOException | RuntimeException e) {
+                groupMixProblem = "scheduling_groups_file " + groupsFile + " not read: " + e.getMessage();
+                logger.warning(groupMixProblem);
+            }
+        }
+        if (config != null && config.isGroupsOrder()) {
+            if (groupMix != null) {
+                groupsOrder = true;
+            } else {
+                // Without groups every test is "unknown": one group, which is longest-first
+                longestFirst = true;
+                groupMixProblem = (groupMixProblem != null ? groupMixProblem + "; " : "")
+                    + "scheduling_order=groups without a readable scheduling_groups_file: longest-first instead";
+            }
+        }
     }
 
     // scheduling_order=longest
     private volatile boolean longestFirst;
 
+    // scheduling_groups_file (null: off); scheduling_order=groups
+    private GroupMix groupMix;
+    private boolean groupsOrder;
+    private String groupMixProblem;
+    private int groupCap = 1;
+
     /** For tests and diagnostics; normally set from scheduling_order. */
     public void setLongestFirst(boolean longestFirst) {
         this.longestFirst = longestFirst;
+    }
+
+    /**
+     * For tests and diagnostics; normally set from scheduling_groups_file and scheduling_order.
+     * A non-null mix logs each assignment's group; {@code order} also picks by group deficit.
+     */
+    public synchronized void setGroupMix(GroupMix mix, boolean order) {
+        this.groupMix = mix;
+        this.groupsOrder = order && mix != null;
+        if (mix != null) {
+            for (TestInstance t : readyQueue.snapshot()) {
+                mix.pending(t);
+            }
+        }
+    }
+
+    /** The cap the group shares are taken of: most tests of this request in flight at once. */
+    public synchronized void setGroupCap(int cap) {
+        this.groupCap = Math.max(1, cap);
+    }
+
+    /**
+     * One line for the request log, or null when scheduling_groups_file is not set: the file (with
+     * its sha256), the order, and pending tests and predicted seconds per group.
+     */
+    public synchronized String describeGroups() {
+        if (groupMix == null) {
+            return groupMixProblem;
+        }
+        return "Groups: " + groupMix.getSource() + "; order " + (groupsOrder ? "groups" : longestFirst ? "longest" : "weighted")
+            + " (cap " + groupCap + "); " + groupMix.summary()
+            + (groupMixProblem != null ? "; " + groupMixProblem : "");
+    }
+
+    /** A dispatched test ended (any outcome): it no longer counts in its group's flight. */
+    public synchronized void finished(TestInstance test) {
+        if (groupMix != null && test != null) {
+            groupMix.finished(test);
+        }
+    }
+
+    private void noteGroup(Assignment a, String order, java.util.Map<String, Double> deficits) {
+        String g = groupMix.groupOf(a.getTest());
+        Double d = deficits.get(g);
+        a.setNote(String.format("group=%s, pred=%.0fs, deficit=%s, order=%s, deficits[%s]", g,
+            a.getTest().getPredictedDurationMs() / 1000.0, d == null ? "-" : String.format("%.2f", d), order,
+            GroupMix.format(deficits)));
+        groupMix.dispatched(a.getTest());
     }
 
     /**
@@ -85,6 +158,9 @@ public class SchedulerService {
     public synchronized void offer(List<TestInstance> tests) {
         for (TestInstance test : tests) {
             readyQueue.offer(test);
+            if (groupMix != null) {
+                groupMix.pending(test);
+            }
         }
         logger.info("Offered " + tests.size() + " tests to scheduler. Queue: " + readyQueue);
     }
@@ -120,8 +196,13 @@ public class SchedulerService {
             return Optional.empty();
         }
 
+        java.util.Map<String, Double> deficits = groupMix != null ? groupMix.deficits(groupCap) : null;
         readyQueue.remove(bestTest);
-        return Optional.of(new Assignment(bestTest, nodeView.getNodeId(), bestPriority));
+        Assignment pulled = new Assignment(bestTest, nodeView.getNodeId(), bestPriority);
+        if (deficits != null) {
+            noteGroup(pulled, "pull", deficits);
+        }
+        return Optional.of(pulled);
     }
 
     /**
@@ -161,6 +242,26 @@ public class SchedulerService {
         // Weighted selection: decide priority order
         // 80% chance to prefer Elephant (LPT), 20% chance to prefer Mouse (SJF)
         // If one queue is empty, we naturally prioritize the other by skipping the empty one.
+        if (groupsOrder) {
+            // scheduling_order=groups: the group furthest below its share of the remaining predicted
+            // work (x cap, less its tests in flight) that has a fitting test; longest fitting inside
+            // it; recomputed at every pick. No test leaves the queue unless it is placed.
+            if (!nodeDirectory.anyFreeSlot()) {
+                return Optional.empty();
+            }
+            java.util.Map<String, Double> deficits = groupMix.deficits(groupCap);
+            for (String group : groupMix.order(deficits)) {
+                Optional<Assignment> assignment = readyQueue.takeLongestFitting(
+                    t -> group.equals(groupMix.groupOf(t)) ? assignTest(t) : Optional.<Assignment>empty());
+                if (assignment.isPresent()) {
+                    nodeDirectory.recordDispatch(assignment.get().getTargetNodeId(), assignment.get().getTest());
+                    noteGroup(assignment.get(), "groups", deficits);
+                    logger.info(String.format("Assigned %s (%s): %s", "groups", "largest group deficit, longest fitting", assignment.get()));
+                    return assignment;
+                }
+            }
+            return Optional.empty();
+        }
         if (longestFirst) {
             // Longest predicted feasible case first over every pending test; shorter ones backfill
             // when it fits no node. No lookahead window (review: a 33rd feasible case behind 32
@@ -168,13 +269,26 @@ public class SchedulerService {
             if (!nodeDirectory.anyFreeSlot()) {
                 return Optional.empty();  // every slot taken: skip the O(pending) scan
             }
+            java.util.Map<String, Double> deficits = groupMix != null ? groupMix.deficits(groupCap) : null;
             Optional<Assignment> assignment = readyQueue.takeLongestFitting(this::assignTest);
             if (assignment.isPresent()) {
                 nodeDirectory.recordDispatch(assignment.get().getTargetNodeId(), assignment.get().getTest());
+                if (deficits != null) {
+                    noteGroup(assignment.get(), "longest", deficits);
+                }
                 logger.info(String.format("Assigned %s (%s): %s", "longest", "longest predicted first", assignment.get()));
             }
             return assignment;
         }
+        java.util.Map<String, Double> deficits = groupMix != null ? groupMix.deficits(groupCap) : null;
+        Optional<Assignment> result = assignWeighted();
+        if (result.isPresent() && deficits != null) {
+            noteGroup(result.get(), "weighted", deficits);
+        }
+        return result;
+    }
+
+    private Optional<Assignment> assignWeighted() {
         boolean preferElephant = (Math.random() < elephantWeight);
 
         if (preferElephant) {
@@ -231,6 +345,9 @@ public class SchedulerService {
      * Removes and returns every pending test (used when the remaining tests cannot be placed).
      */
     public synchronized List<TestInstance> drainPending() {
+        if (groupMix != null) {
+            groupMix.clearPending();
+        }
         return readyQueue.drainAll();
     }
 
