@@ -109,11 +109,17 @@ public class CtpProvisioner {
     }
 
     /**
-     * Prepare (or reuse) the CTP payload.
+     * Prepare (or reuse) the CTP payload: ctp_sql_pin's when it is set.
      *
      * @param requestedBaseSha exact base SHA to use, or null to resolve the configured ref's head
      */
     public CtpPayload preparePayload(String requestedBaseSha, Logger log) throws IOException, InterruptedException {
+        String pinned = config.getCtpSqlPin();
+        return payloadOf(pinned != null ? pinned : requestedBaseSha, log);
+    }
+
+    /** The same whatever ctp_sql_pin says: all cases of a regression run get the CTP its request names. */
+    public CtpPayload payloadOf(String requestedBaseSha, Logger log) throws IOException, InterruptedException {
         synchronized (lock) {
             Path root = Paths.get(config.getWorkDir()).resolve("ctp_sql");
             Files.createDirectories(root);
@@ -123,12 +129,8 @@ public class CtpProvisioner {
             ProcessBuilder pb = new ProcessBuilder();
             pb.directory(repoDir.toFile());
 
-            String pinned = config.getCtpSqlPin();
             String baseSha;
-            if (pinned != null) {
-                baseSha = pinned;
-                ensureCommit(pb, baseSha, log);
-            } else if (requestedBaseSha != null && !requestedBaseSha.trim().isEmpty()) {
+            if (requestedBaseSha != null && !requestedBaseSha.trim().isEmpty()) {
                 baseSha = requestedBaseSha.trim();
                 ensureCommit(pb, baseSha, log);
             } else {

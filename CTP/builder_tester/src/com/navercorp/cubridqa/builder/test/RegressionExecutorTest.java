@@ -3,6 +3,7 @@ package com.navercorp.cubridqa.builder.test;
 import com.navercorp.cubridqa.builder.Tester;
 import com.navercorp.cubridqa.builder.cache.BuildCache;
 import com.navercorp.cubridqa.builder.config.Config;
+import com.navercorp.cubridqa.builder.ctp.CtpProvisioner;
 import com.navercorp.cubridqa.builder.exec.DockerCtl;
 import com.navercorp.cubridqa.builder.exec.MemoryEviction;
 import com.navercorp.cubridqa.builder.exec.RegressionExecutor;
@@ -45,6 +46,7 @@ public class RegressionExecutorTest {
             secondTester(root.resolve("second"));
             evictedOnlyWhileItRuns(root.resolve("evicted"));
             noCheckout(root.resolve("checkout"));
+            ctpOfTheRun(root.resolve("ctp"));
             noDocker(root.resolve("nodocker"));
             clientGone(root.resolve("client"));
             unreadable(root.resolve("unreadable"));
@@ -127,13 +129,16 @@ public class RegressionExecutorTest {
 
     private static RegressionExecutor executor(Path dir, Runnable build) throws Exception {
         Config config = new Config(dir.resolve("tester.conf").toString());
-        ShellTcSync cases = new ShellTcSync(config) {
+        return new RegressionExecutor(config, new BuildCache(dir.resolve("work")), cases(config, dir), new Images(build), null);
+    }
+
+    private static ShellTcSync cases(Config config, Path dir) {
+        return new ShellTcSync(config) {
             @Override
             public Path prepareSharedCheckout(Logger l, String r, String b, String c) {
                 return dir.resolve("cases");
             }
         };
-        return new RegressionExecutor(config, new BuildCache(dir.resolve("work")), cases, new Images(build), null);
     }
 
     private static JSONObject request() {
@@ -258,6 +263,24 @@ public class RegressionExecutorTest {
         check(!Files.exists(dir.resolve("name")), "no container ran");
     }
 
+    /** The run names its CTP commit; a commit the tester's own configuration pins would judge its cases by other rules. */
+    private static void ctpOfTheRun(Path dir) throws Exception {
+        stage(dir, "cp $W/CTP/shell/init_path/version .; say START; echo 'x-1 : OK' > $W/regression/result; say END 0; say DONE\n");
+        Path repo = Files.createDirectories(dir.resolve("ctp-repo"));
+        String[] commits = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String sh = (i > 0 ? "" : "git init -q . && mkdir -p CTP/bin CTP/common CTP/conf CTP/sql CTP/isolation CTP/shell/init_path && touch CTP/bin/f "
+                + "CTP/common/f CTP/conf/f CTP/sql/f CTP/isolation/f && echo true > CTP/shell/init_path/shell_utils.sh && ")
+                + "echo " + i + " > CTP/shell/init_path/version && git add -A && git -c user.name=t -c user.email=t@localhost commit -q -m c && git rev-parse HEAD > ../head";
+            check(new ProcessBuilder("bash", "-c", sh).directory(repo.toFile()).inheritIO().start().waitFor() == 0, "a CTP repository, commit " + i);
+            commits[i] = text(dir.resolve("head")).trim();
+        }
+        write(dir.resolve("tester.conf"), text(dir.resolve("tester.conf")) + "ctp_sql_repo=" + repo + "\nctp_sql_ref=master\nctp_sql_pin=" + commits[0] + "\n");
+        write(dir.resolve("run-ctp"), commits[1]);
+        check(run("ctp", dir) == 0, "the answer");
+        check(text(dir.resolve("version")).equals("1\n"), "the run's CTP is in the container: " + text(dir.resolve("version")));
+    }
+
     // ------------------------------------------------------------------ docker fails
 
     /** Docker cannot even be started: a system fault, and nothing goes on or stays behind. */
@@ -371,6 +394,16 @@ public class RegressionExecutorTest {
                 JSONObject r = request().put("shellTcBranch", "develop").put("shellTcCommit", "0123456789012345678901234567890123456789");
                 TestResult answer = e.execute(new TestRequest(r), Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
                 write(dir.resolve("answer"), TestOrchestrator.convertToJSONObject(answer).toString());
+                break;
+            }
+            case "ctp": {
+                Config config = new Config(dir.resolve("tester.conf").toString());
+                CtpProvisioner ctp = new CtpProvisioner(config);
+                RegressionExecutor e = new RegressionExecutor(config, new BuildCache(dir.resolve("work")), cases(config, dir), new Images(() -> { }), ctp);
+                e.execute(new TestRequest(request().put("ctpSqlBaseSha", text(dir.resolve("run-ctp")))),
+                    Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
+                String others = ctp.preparePayload(text(dir.resolve("run-ctp")), LOG).baseSha;
+                check(others.equals(config.getCtpSqlPin()), "other requests keep to the pin: " + others);
                 break;
             }
             case "case": {

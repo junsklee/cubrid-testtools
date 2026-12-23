@@ -395,7 +395,7 @@ public final class RegressionExecutor {
         try {
             Path ctp = dockerWorkDir.resolve("CTP");
             EnvScriptFactory.stageCtpResources(ctpProvisioner != null && config.isShellCtpFromRepo()
-                ? ctpProvisioner.preparePayload(request.getCtpSqlBaseSha(), log).ctpDir
+                ? ctpProvisioner.payloadOf(request.getCtpSqlBaseSha(), log).ctpDir
                 : EnvScriptFactory.shellCtpSource(config, null, request, log), ctp, log);
             CaseCrashes.install(ctp.resolve("shell/init_path"), out, RegressionScript.OUT, a.sshHost, a.sshPort, a.sshUser,
                 crashes.home().toString(), opts.optString("coreExcludes", ""));
