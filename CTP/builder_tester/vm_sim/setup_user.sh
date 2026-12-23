@@ -6,11 +6,11 @@ cd ~
 
 # CTP (the VM's own copy, as regression VMs have) and the testcase checkouts
 rm -rf ~/CTP && cp -r /mnt/ctp ~/CTP && rm -rf ~/CTP/builder_tester ~/CTP/.git
-git clone -q --shared --no-checkout /mnt/tc ~/cubrid-testcases-private-ex
+[ -d ~/cubrid-testcases-private-ex/.git ] || git clone -q --shared --no-checkout /mnt/tc ~/cubrid-testcases-private-ex
 git -C ~/cubrid-testcases-private-ex checkout -q develop 2>/dev/null \
   || git -C ~/cubrid-testcases-private-ex checkout -q -b develop origin/develop
 if [ -d /mnt/sqltc/.git ]; then
-  git clone -q --shared --no-checkout /mnt/sqltc ~/cubrid-testcases
+  [ -d ~/cubrid-testcases/.git ] || git clone -q --shared --no-checkout /mnt/sqltc ~/cubrid-testcases
   git -C ~/cubrid-testcases remote set-url origin https://github.com/CUBRID/cubrid-testcases.git
   git -C ~/cubrid-testcases checkout -q develop
 fi
