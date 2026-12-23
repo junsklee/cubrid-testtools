@@ -146,7 +146,7 @@ public class RegressionExecutorTest {
     }
 
     private static JSONObject request() {
-        return new JSONObject().put("testName", CASE).put("testPath", CASE).put("testScript", "x.sh").put("requestId", "r1")
+        return new JSONObject().put("testName", "x").put("testPath", CASE).put("testScript", "x.sh").put("requestId", "r1")
             .put("commit", "unknown").put("commitShort", "unknown").put("buildType", "release")
             .put("buildPackage", "http://localhost/CUBRID-1-Linux.x86_64.tar.gz")
             .put("regression", new JSONObject().put("run", "run1").put("build", "1").put("caseTimeoutMinutes", 1));

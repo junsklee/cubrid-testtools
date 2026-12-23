@@ -434,7 +434,7 @@ public final class RegressionExecutor {
         }
         metrics.durationMs(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs));
         b.executionMetrics(metrics.build());
-        log.info("Regression case " + request.getTestName() + ": " + (fault != null ? "fault: " + fault
+        log.info("Regression case " + request.getTestPath() + ": " + (fault != null ? "fault: " + fault
             : "ran, timedOut=" + a.timedOut + ", " + a.elapseMs + " ms"));
         return b.build();
     }
@@ -448,7 +448,7 @@ public final class RegressionExecutor {
             a.fault = "request cancelled";
             return "cancelled";
         }
-        own(workDir, request.getTestName(), "", null);
+        own(workDir, request.getTestPath(), "", null);
         Path dockerWorkDir = Files.createTempDirectory(workDir, "regression_");
         Path out = dockerWorkDir.resolve("regression");
         Files.createDirectories(out);
@@ -538,7 +538,7 @@ public final class RegressionExecutor {
             ? ShellScratch.create(config.getShellScratchDir(), dockerWorkDir.getFileName().toString(),
                 config.getShellScratchMaxUsedPercent(), log)
             : null;
-        own(workDir, request.getTestName(), image, scratch);
+        own(workDir, request.getTestPath(), image, scratch);
         List<String> cmd = new ArrayList<>(Arrays.asList("docker", "run", "--rm"));
         OptimizedDockerExecutor.addRuntimeLimits(config, request, cmd, log, false);
         if (config.getRegressionMemoryLimitMb() > 0) {
@@ -574,7 +574,7 @@ public final class RegressionExecutor {
         int timeoutMinutes = opts.optInt("caseTimeoutMinutes", 90);
         long finishMs = TimeUnit.MINUTES.toMillis(config.getRegressionFinishMinutes());
         long crashMs = Math.max(finishMs, TimeUnit.MINUTES.toMillis(config.getRegressionCrashMinutes()));
-        CaseCrashes caseCrashes = new CaseCrashes(crashes, runId, opts.optInt("crashFullArchives", 3), request.getTestName(), out, log);
+        CaseCrashes caseCrashes = new CaseCrashes(crashes, runId, opts.optInt("crashFullArchives", 3), request.getTestPath(), out, log);
         DockerStatsCollector stats = config.isStatsEnabled() ? new DockerStatsCollector(container, log, config.getDockerStatsIntervalMs()) : null;
         String status = null;
         boolean removed = true;
@@ -616,7 +616,7 @@ public final class RegressionExecutor {
                 } else if (!console.ended()) {
                     if (!a.timedOut && now - console.startedNanos() > TimeUnit.MINUTES.toNanos(timeoutMinutes)) {
                         a.timedOut = true;
-                        log.warning("Regression case " + request.getTestName() + " timed out after " + timeoutMinutes
+                        log.warning("Regression case " + request.getTestPath() + " timed out after " + timeoutMinutes
                             + " min; ending it as CTP does");
                         endCase(container, log);
                         endedAt = now;
