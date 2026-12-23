@@ -393,8 +393,10 @@ libraries and are in the archive. To open a core by hand with these libraries: `
 
 **Retention** (`CrashStore`; every 10 minutes, and before a new archive). Archives older than
 `regression_crash_keep_days` (15, as CTP's old cleanup) go. When free disk falls below
-`regression_crash_disk_free_min_gb` (20) the oldest go first, but never one of a run that had a case on this
-tester in the last 3 hours; if that is not enough, a new crash keeps only its stacks. A tester deletes only
+`regression_crash_disk_free_min_gb` (20) the oldest go, as many as it takes to be above it again; when all of them would
+not be enough, none goes. Never one of a run that had a case on this tester in the last 3 hours, and in the first 3 hours
+after its start a tester takes none, because it does not know which runs go on. Without room a new crash keeps only its
+stacks. A tester deletes only
 what its own index names (`ERROR_BACKUP/.regression/`), together with the directory that QAHome's analysis
 unpacked next to it.
 
