@@ -70,6 +70,32 @@ new `regression` object behaves exactly as before.
 11. **Import.** The import URL is called once.
 12. The runner returns, and only now: `start_consumer.sh` marks the message `FINISHED` when it does.
 
+### The runner as built
+
+| Part | What it is |
+|---|---|
+| `common/ext/run_shell_docker.sh` | Called like `run_shell.sh` (`YES` in continue mode; both modes do the same). Starts `qahome_runner.jar` with `conf/shell_docker.conf`, logs to `result/shell_docker/current_runtime_logs/runtime.log`, mails the report to `owner_email` through CTP's `run_mail_send` when the run did not end clean |
+| `qahome/build_runner.sh` | Builds `qahome_runner.jar`: package `builder.qahome` and org.json, nothing else. The controller's CTP (`develop`) has no `builder_tester` |
+| `qahome/conf/shell_docker.conf` | The settings: Builder, testers, CTP's `feedback_db_*` and import URL, the case set, the rules of section 4, what each request says |
+| `QahomeRunner` | The run. `RunnerConfig` (configuration and message), `BuilderClient` (the Builder's calls), `Judge`, `RunState`, `RunLedger` (section 4 and the ledger), `QahomeWriter`, `WriteQueue` (section 7) |
+
+The run's directory holds `run.jsonl` (the ledger), `lock` and `report.txt`. Every fact goes to the ledger
+before the runner acts on it, so a runner killed at any moment and started again for the same message goes
+on with the same `shell_main` and the same Builder requests. The rules it adds:
+
+- **One request per phase at a time.** Cases that a fault reopened wait until the suite request ends;
+  the alone request starts when no case is left in the suite.
+- **Progress** is a result, an accepted request, or the Builder holding a request (running or queued).
+  Without any for `infra_wait_minutes` the open cases are "not tested" (section 5). A case that a request
+  ends without a result (not placed, refused, cut short) counts no try, but after `3 x infra_max_tries`
+  such requests it is "not tested" too.
+- **Budget.** When the alone time is up, the alone request is cancelled; its cases are recorded from their
+  first run (`shell_retry_log` keeps that run as well, D16).
+- **Exit status** of the script: 0 imported, 1 not started (nothing in QAHome), 2 nothing tested (no
+  import), 3 stopped with work left (database away, another runner; run again), 4 import not through.
+- A crash between the Builder taking a request and the ledger noting it leaves that request without a
+  follower: the lease ends it after `lease_minutes` (D18).
+
 ## 4. What a result means
 
 The tester never says "failed because of the system" by guessing from text. It reports facts, and the
@@ -307,5 +333,8 @@ stays, QAHome gets `ERROR` with the reason, never `FAIL`.
 |---|---|---|
 | Unit tests (`*Test.java`) | Rules of sections 4, 5, 8 and 9, result text, writer against a fake connection, journal, lease, quarantine | Nothing |
 | Writer against CTP (`qahome/tests`) | Section 7 | A local CUBRID and, for the replay, real rows (not in this repository) |
+| Builder over HTTP (`check_builder.sh`) | Section 6: plan, journal, maxPerTester, rest, lease, restart | Nothing |
+| Tester in containers (`check_tester.sh`) | Section 6: real cases through the tester's executor, stand-ins for faults | Docker, an image |
+| Runner (`QahomeRunnerTest`, `check_runner.sh`) | Sections 3 to 5: a crash before every ledger event; the script, a real Builder, fake testers, SIGKILL and continue mode, QAHome's import and failure page | `check_runner.sh`: a local CUBRID and QAHome |
 | End to end | A message in a local broker to imported results in a local QAHome, through `start_consumer.sh` | Docker, broker, QAHome |
 | Faults | Every line of section 10 | The same, two testers |
