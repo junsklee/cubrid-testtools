@@ -62,8 +62,13 @@ public final class RegressionExecutor {
     public static final String INSTANCE_LABEL = "builder_tester.regression_tester";
     /** Label naming the process of that tester: the containers of a process that is gone are left behind. */
     static final String PROCESS_LABEL = "builder_tester.regression_process";
-    /** In a case's work directory: whose it is, for a tester that starts after it was killed. */
+    /**
+     * In a case's attempt directory, beside the directory with everything else: whose it is, for a tester that starts after it
+     * was killed. It is there first and goes last, so that no moment to be killed leaves something nobody knows.
+     */
     static final String OWNER_FILE = ".regression_owner";
+    /** The orchestrator leaves an attempt directory with this file alone. */
+    private static final String KEEP_FILE = "KEEP_WORKSPACE";
     static final int CONSOLE_MAX_BYTES = 4 * 1024 * 1024;
     private static final long HEALTH_INTERVAL_MS = 500L;
     private static final long SETUP_LIMIT_MS = TimeUnit.MINUTES.toMillis(20);
@@ -87,7 +92,7 @@ public final class RegressionExecutor {
     private final DiskProbe disk;
     /** The housekeeping looks it up, for a name server can be slow and /health must not wait for it. */
     private volatile Address address;
-    /** What Docker did not remove of cases that are over. */
+    /** What could not be removed of cases that are over. */
     private final Queue<Stuck> stuck = new ConcurrentLinkedQueue<>();
 
     /** The host in QAHome's crash links, and why it may not lead there (or empty). */
@@ -118,16 +123,13 @@ public final class RegressionExecutor {
     }
 
     private static final class Stuck {
+        /** null: it is gone, only files are left. */
         final String container;
-        final String image;
-        final Path scratch;
-        final Path dir;
+        final Path attempt;
 
-        Stuck(String container, String image, Path scratch, Path dir) {
+        Stuck(String container, Path attempt) {
             this.container = container;
-            this.image = image;
-            this.scratch = scratch;
-            this.dir = dir;
+            this.attempt = attempt;
         }
     }
 
@@ -206,7 +208,7 @@ public final class RegressionExecutor {
      * their work directories, which can hold many GB. Only its own: instances on one host share the Docker
      * daemon and may share the work directory. A case this process started meanwhile is not touched.
      *
-     * @return false when Docker did not answer, so that it is tried again
+     * @return false when Docker did not answer or a directory could not be removed, so that it is tried again
      */
     public boolean removeLeftovers(Logger log) {
         try {
@@ -229,42 +231,71 @@ public final class RegressionExecutor {
             return false;
         }
         List<String> cases = new ArrayList<>();
+        boolean all = true;
         for (Path attempt : list(Paths.get(config.getWorkDir()), "test_*")) {
-            for (Path dir : list(attempt, "regression_*")) {
-                String owner = readText(dir.resolve(OWNER_FILE), 10_000);
-                JSONObject o;
-                try {
-                    o = new JSONObject(owner == null ? "{}" : owner);
-                } catch (org.json.JSONException e) {
-                    continue;   // the sweep of old attempts takes it after a day
-                }
-                if (!instance.equals(o.optString("tester")) || process.equals(o.optString("process"))) {
-                    continue;
-                }
-                String image = o.optString("image");
-                if (!o.optString("scratch").isEmpty()) ShellScratch.remove(Paths.get(o.getString("scratch")), image, log);
-                ShellScratch.remove(dir, image, log);
+            JSONObject owner = owner(attempt);
+            if (!instance.equals(owner.optString("tester")) || process.equals(owner.optString("process"))) {
+                continue;
+            }
+            if (clear(attempt, log)) {
                 SafeIo.deleteDirectory(attempt.toFile());
-                cases.add(o.optString("case", "?"));
+                cases.add(owner.optString("case", "?"));
+            } else {
+                all = false;
             }
         }
         if (!cases.isEmpty()) {
             // when the host went down, this is what ran then: its containers are gone, but not the directories
             log.warning("Removed the work directories of " + cases.size() + " case(s) an earlier run of this tester left behind: " + String.join(", ", cases));
         }
-        return true;
+        return all;
+    }
+
+    /** Whether this attempt directory is a regression case's of the configured tester: {@link #removeLeftovers} takes it, however old. */
+    public static boolean owns(Config config, Path attempt) {
+        return instanceId(config).equals(owner(attempt).optString("tester"));
     }
 
     private void removeStuck(Logger log) {
         for (int i = stuck.size(); i > 0; i--) {
             Stuck s = stuck.poll();
-            if (!DockerCtl.remove(REMOVE_LIMIT_SECONDS, s.container, log)) {
+            if (s.container != null && !DockerCtl.remove(REMOVE_LIMIT_SECONDS, s.container, log)) {
                 stuck.add(s);
                 return;   // a Docker that hangs does so for the others too; next time they come first
             }
-            ShellScratch.remove(s.scratch, s.image, log);
-            ShellScratch.remove(s.dir, s.image, log);
-            SafeIo.deleteDirectory(s.dir.getParent().toFile());
+            if (clear(s.attempt, log)) {
+                SafeIo.deleteDirectory(s.attempt.toFile());
+            } else {
+                stuck.add(s);
+            }
+        }
+    }
+
+    /**
+     * Removes what a case, whose container is gone, left on the disk, root's files too. The attempt directory stays, with the
+     * file that says whose it is: that goes when nothing else is left.
+     *
+     * @return whether nothing else is left
+     */
+    private static boolean clear(Path attempt, Logger log) {
+        JSONObject owner = owner(attempt);
+        List<Path> dirs = list(attempt, "regression_*");
+        if (!owner.optString("scratch").isEmpty()) dirs.add(Paths.get(owner.optString("scratch")));
+        boolean gone = true;
+        for (Path dir : dirs) {
+            ShellScratch.remove(dir, owner.optString("image"), log);
+            gone &= !Files.exists(dir);
+        }
+        return gone;
+    }
+
+    /** What the attempt directory's OWNER_FILE says; empty without one. The sweep of old attempts takes such a directory after a day. */
+    private static JSONObject owner(Path attempt) {
+        String text = readText(attempt.resolve(OWNER_FILE), 10_000);
+        try {
+            return new JSONObject(text == null ? "{}" : text);
+        } catch (org.json.JSONException e) {
+            return new JSONObject();
         }
     }
 
@@ -349,7 +380,7 @@ public final class RegressionExecutor {
             .buildPackageName(request.getBuildPackage())
             .metricsComplete(false);
         String status;
-        List<Stuck> left = new ArrayList<>();
+        List<String> left = new ArrayList<>();
         try {
             status = run(request, workDir, log, a, metrics, left);
         } catch (InterruptedException e) {
@@ -361,7 +392,11 @@ public final class RegressionExecutor {
             a.fault = "the tester could not run the case: " + (e.getMessage() != null ? e.getMessage() : e.toString());
             status = TestStatus.EXECUTION_ERROR.getValue();
         }
-        stuck.addAll(left);
+        if (!left.isEmpty() || !clear(workDir, log)) {
+            // the housekeeping goes on trying, or the next process of this tester
+            try { Files.createFile(workDir.resolve(KEEP_FILE)); } catch (IOException ignore) { }
+            stuck.add(new Stuck(left.isEmpty() ? null : left.get(0), workDir));
+        }
         ShellVerdict verdict = ShellVerdict.of(a.result);
         a.passed = !a.timedOut && (verdict == ShellVerdict.PASS || verdict == ShellVerdict.PASS_WITHOUT_OK);
         String fault = a.fault();
@@ -397,17 +432,17 @@ public final class RegressionExecutor {
         return b.build();
     }
 
-    /** Returns null when the case ran (its verdict decides), else the status to answer. */
+    /** Returns null when the case ran (its verdict decides), else the status to answer. left: its container, when Docker did not remove it. */
     private String run(TestRequest request, Path workDir, Logger log, RegressionAnswer a,
-                       TestExecutionMetrics.Builder metrics, List<Stuck> left) throws Exception {
+                       TestExecutionMetrics.Builder metrics, List<String> left) throws Exception {
         JSONObject opts = request.getRegression();
         String requestId = request.getRequestId();
         if (CancelledRequests.isCancelled(requestId)) {
             a.fault = "request cancelled";
             return "cancelled";
         }
+        own(workDir, request.getTestName(), "", null);
         Path dockerWorkDir = Files.createTempDirectory(workDir, "regression_");
-        own(dockerWorkDir, request.getTestName(), "", null);
         Path out = dockerWorkDir.resolve("regression");
         Files.createDirectories(out);
         String runId = opts.optString("run", "unknown");
@@ -496,7 +531,7 @@ public final class RegressionExecutor {
             ? ShellScratch.create(config.getShellScratchDir(), dockerWorkDir.getFileName().toString(),
                 config.getShellScratchMaxUsedPercent(), log)
             : null;
-        own(dockerWorkDir, request.getTestName(), image, scratch);
+        own(workDir, request.getTestName(), image, scratch);
         List<String> cmd = new ArrayList<>(Arrays.asList("docker", "run", "--rm"));
         OptimizedDockerExecutor.addRuntimeLimits(config, request, cmd, log, false);
         if (config.getRegressionMemoryLimitMb() > 0) {
@@ -606,7 +641,7 @@ public final class RegressionExecutor {
                 removed = DockerCtl.remove(REMOVE_LIMIT_SECONDS, container, log);
                 client.destroyForcibly();
             }
-            if (!removed) left.add(new Stuck(container, image, scratch, dockerWorkDir));
+            if (!removed) left.add(container);
             health.stop();
             if (stats != null) {
                 DockerStatsCollector.StatsSummary used = stats.stopAndSummarize();
@@ -614,7 +649,6 @@ public final class RegressionExecutor {
                     (console.endedNanos() != 0 ? console.endedNanos() : System.nanoTime()) - console.startedNanos()) : 0);
                 metrics.metricsComplete(used.hasSamples());
             }
-            ShellScratch.remove(scratch, image, log);
             caseCrashes.close();
             a.crashes = caseCrashes.toJson();
         }
@@ -645,10 +679,6 @@ public final class RegressionExecutor {
         if (a.result == null && console.done()) {
             a.result = "";   // the case removed its .result: blank, as CTP reads it
         }
-        if (!console.done()) {
-            ShellScratch.remove(dockerWorkDir, image, log);   // the script did not give root's files back
-            if (removed && Files.exists(dockerWorkDir)) left.add(new Stuck(container, image, scratch, dockerWorkDir));
-        }
         return status;
     }
 
@@ -667,12 +697,12 @@ public final class RegressionExecutor {
         }
     }
 
-    /** Writes whose the case's directory is. image: what can delete root's files in it, empty before a container ran there. */
-    private void own(Path dir, String test, String image, Path scratch) throws IOException {
-        Path part = dir.resolve(OWNER_FILE + ".part");
+    /** Writes whose the attempt directory is. image: what can delete root's files in it, empty before a container ran there. */
+    private void own(Path attempt, String test, String image, Path scratch) throws IOException {
+        Path part = attempt.resolve(OWNER_FILE + ".part");
         Files.write(part, new JSONObject().put("tester", instance).put("process", process)
             .put("case", test).put("image", image).put("scratch", scratch == null ? "" : scratch.toString()).toString().getBytes(StandardCharsets.UTF_8));
-        Files.move(part, dir.resolve(OWNER_FILE), StandardCopyOption.ATOMIC_MOVE);
+        Files.move(part, attempt.resolve(OWNER_FILE), StandardCopyOption.ATOMIC_MOVE);
     }
 
     private static int coresFound(Path out) {

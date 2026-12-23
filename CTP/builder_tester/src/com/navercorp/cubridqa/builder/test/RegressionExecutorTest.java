@@ -53,6 +53,7 @@ public class RegressionExecutorTest {
             unreadable(root.resolve("unreadable"));
             dockerHangs(root.resolve("hangs"));
             notRemoved(root.resolve("notremoved"));
+            notCleaned(root.resolve("notcleaned"));
             housekeepingPauses(root.resolve("pauses"));
         } finally {
             SafeIo.deleteDirectory(root.toFile());
@@ -85,7 +86,7 @@ public class RegressionExecutorTest {
             + "rm) [ ! -f stuck ] || { echo 'Error response from daemon: could not kill container'; exit 1; };;\n"
             + "run)\n"
             + "  S=$(printf '%s\\n' \"$@\" | sed -n 's|:/scratch$||p')\n"   // ShellScratch: root removes what the case's root left
-            + "  if [ -n \"$S\" ]; then [ -f stuck ] || { chmod -R u+w \"$S\"; find \"$S\" -mindepth 1 -delete; }; exit; fi\n"
+            + "  if [ -n \"$S\" ]; then ls -A $S/.. >> beside; [ -f stuck ] || { chmod -R u+w \"$S\"; find \"$S\" -mindepth 1 -delete; }; exit; fi\n"
             + "  W=$(printf '%s\\n' \"$@\" | sed -n 's|:/workspace$||p'); T=$(sed -n \"s/^printf '@@QDR-START.* '\\(.*\\)'$/\\1/p\" $W/run_test.sh)\n"
             + "  printf '%s\\n' \"$@\" | grep -A 1 -x -- --name | tail -n 1 > name\n"
             + "  say() { [ $1 != DONE ] || echo 0 > $W/regression/final_check.exit; printf '\\n@@QDR-%s@@\\n' \"$1 $T${2:+ $2}\"; }\n"
@@ -175,14 +176,14 @@ public class RegressionExecutorTest {
         stage(dir, "");
         check(run("killed", dir) == 9, "the tester is killed while it builds the image");
         List<Path> left = caseDirectories(dir);
-        JSONObject owner = new JSONObject(text(left.get(0).resolve(".regression_owner")));
+        JSONObject owner = new JSONObject(text(left.get(0).resolveSibling(".regression_owner")));
         check(left.size() == 1 && owner.getString("tester").equals("executor-test:18990") && !owner.getString("process").isEmpty()
             && owner.getString("case").equals(CASE)
             && owner.getString("image").isEmpty() && owner.getString("scratch").isEmpty(), "its case's directory says whose it is: " + owner);
         // another tester's, and one that is not known to be anybody's
         for (String[] other : new String[][] {{"other", new JSONObject(owner.toString()).put("tester", "executor-test:18991").toString()}, {"nobody", "{\"tes"}}) {
             Path d = Files.createDirectories(dir.resolve("work/test_" + other[0] + "/regression_1"));
-            write(d.resolve(".regression_owner"), other[1]);
+            write(d.resolveSibling(".regression_owner"), other[1]);
         }
         check(run("next", dir) == 0, "the next tester starts");
         check(!Files.exists(left.get(0).getParent()), "it removes the directory");
@@ -197,19 +198,35 @@ public class RegressionExecutorTest {
         return all;
     }
 
-    /** A tester started by mistake while another one has its port leaves that one's cases alone. */
+    /**
+     * A tester started by mistake while another one has its port leaves that one's cases alone. And what was left days ago, as by
+     * a host that was off over a weekend, goes with root's files and the scratch directory, not only in part with the daily sweep.
+     */
     private static void secondTester(Path dir) throws Exception {
         stage(dir, "");
         write(dir.resolve("ps"), "cafe01 another-process\n");
         Path work = Files.createDirectories(dir.resolve("work/test_1/regression_1"));
+        Path scratch = Files.createDirectories(dir.resolve("scratch/regression_1"));
+        rootsFile(work);
+        rootsFile(scratch);
         try (ServerSocket first = new ServerSocket(0)) {
             write(dir.resolve("tester.conf"), text(dir.resolve("tester.conf")) + "tester_port=" + first.getLocalPort() + "\n");
-            write(work.resolve(".regression_owner"), new JSONObject().put("tester", "executor-test:18990").put("process", "another").toString());
+            write(work.resolveSibling(".regression_owner"), new JSONObject().put("tester", "executor-test:18990").put("process", "another")
+                .put("image", "img").put("scratch", scratch.toString()).toString());
+            check(work.getParent().toFile().setLastModified(System.currentTimeMillis() - 3 * 86_400_000L), "three days old");
             check(run("start", dir) == 3, "the port is taken");
         }
-        check(!text(dir.resolve("docker.log")).contains("rm -f") && Files.exists(work), "it ends no case: " + text(dir.resolve("docker.log")));
+        check(!text(dir.resolve("docker.log")).contains("rm -f") && Files.exists(work.resolve("roots/file")) && Files.exists(scratch), "it ends no case: "
+            + text(dir.resolve("docker.log")));
         check(run("start", dir) == 0, "the port is free");
-        check(text(dir.resolve("docker.log")).contains("rm -f cafe01\n") && !Files.exists(work), "now they are left behind, and go");
+        check(text(dir.resolve("docker.log")).contains("rm -f cafe01\n") && !Files.exists(work.getParent()) && !Files.exists(scratch),
+            "now they are left behind, and go");
+    }
+
+    /** What the tester's account cannot delete. */
+    private static void rootsFile(Path dir) throws Exception {
+        write(Files.createDirectories(dir.resolve("roots")).resolve("file"), "");
+        check(dir.resolve("roots").toFile().setWritable(false), "a directory of another");
     }
 
     // ------------------------------------------------------------------ memory eviction
@@ -358,6 +375,14 @@ public class RegressionExecutorTest {
         check(run("stuck", dir) == 0, "removed later");
         String fault = new JSONObject(text(dir.resolve("answer"))).getJSONObject("regression").getString("fault");
         check(fault.equals("the container ended while the case ran"), "its answer: " + fault);
+        // or by the next process of the tester: Docker hung, and both were restarted
+        write(dir.resolve("stuck"), "");
+        check(run("left", dir) == 0 && caseDirectories(dir).size() == 1, "left again");
+        Files.delete(dir.resolve("stuck"));
+        Files.delete(dir.resolve("beside"));
+        check(run("next", dir) == 0 && caseDirectories(dir).isEmpty() && dir.resolve("work").toFile().list((d, n) -> n.startsWith("test_")).length == 0,
+            "the next process removes them");
+        check(text(dir.resolve("beside")).contains(".regression_owner\n"), "root's files go before the word whose they are: " + text(dir.resolve("beside")));
         for (String[] rm : new String[][] {{"exec sleep 10", "false"}, {"echo Error: No such container: c; exit 1", "true"}, {"echo busy; exit 1", "false"}}) {
             write(dir.resolve("bin/docker"), "#!/bin/bash\n" + rm[0] + "\n");
             check(run("remove", dir) == 0 && text(dir.resolve("remove.out")).endsWith("removed: " + rm[1] + "\n"), rm[0]);
@@ -372,11 +397,21 @@ public class RegressionExecutorTest {
         }
     }
 
+    /** A case that ended well can leave files that only root can delete, and that may not work at once: nothing is forgotten. */
+    private static void notCleaned(Path dir) throws Exception {
+        stage(dir, "say START; mkdir $W/roots; touch $W/roots/file; chmod 555 $W/roots; echo 'x-1 : OK' > $W/regression/result; say END 0; say DONE\n");
+        check(run("case", dir) == 0 && new JSONObject(text(dir.resolve("answer"))).getString("status").equals("pass"), "it passes");
+        check(caseDirectories(dir).isEmpty() && text(dir.resolve("beside")).contains(".regression_owner\n"), "as root");
+        write(dir.resolve("stuck"), "");
+        check(run("stuck", dir) == 0, "removed later");
+        check(new JSONObject(text(dir.resolve("answer"))).getString("status").equals("pass"), "it passes all the same");
+    }
+
     /** What fails at every try is tried every ten minutes, not all the time. */
     private static void housekeepingPauses(Path dir) throws Exception {
         stage(dir, "");
         Path work = Files.createDirectories(dir.resolve("work/test_1/regression_1"));
-        write(work.resolve(".regression_owner"), "{\"tester\":\"executor-test:18990\",\"process\":\"another\",\"scratch\":5}");
+        write(work.resolveSibling(".regression_owner"), "{\"tester\":\"executor-test:18990\",\"process\":\"another\",\"scratch\":\"no\\u0000path\"}");
         check(run("housekeeping", dir) == 0, "it runs");
         int failed = text(dir.resolve("housekeeping.out")).split("Cleaning up crash archives failed", -1).length - 1;
         check(failed == 1, "failed once: " + failed);
@@ -439,18 +474,22 @@ public class RegressionExecutorTest {
                 }
                 break;
             }
-            case "stuck": {
+            case "stuck":
+            case "left": {
                 RegressionExecutor e = executor(dir, () -> { });
                 Path work = Files.createTempDirectory(dir.resolve("work"), "test_");
                 TestResult answer = e.execute(new TestRequest(request()), work, LOG);
                 write(dir.resolve("answer"), TestOrchestrator.convertToJSONObject(answer).toString());
+                boolean container = !answer.getStatus().equals("pass");   // it hangs, too
                 String rm = "rm -f " + text(dir.resolve("name"));
-                check(text(dir.resolve("docker.log")).contains(rm) && caseDirectories(dir).size() == 1, "both are left");
+                check(text(dir.resolve("docker.log")).contains(rm) == container && caseDirectories(dir).size() == 1, "they are left");
+                check(Files.exists(work.resolve(".regression_owner")) && Files.exists(work.resolve("KEEP_WORKSPACE")), "the caller does not delete the rest");
+                if (step.equals("left")) break;
                 Files.delete(dir.resolve("stuck"));
                 Files.delete(dir.resolve("docker.log"));
                 e.startHousekeeping(LOG);
                 for (int i = 0; i < 200 && Files.exists(work); i++) Thread.sleep(50);
-                check(text(dir.resolve("docker.log")).contains(rm) && !Files.exists(work), "the housekeeping removes them");
+                check(text(dir.resolve("docker.log")).contains(rm) == container && !Files.exists(work), "the housekeeping removes them");
                 break;
             }
             case "remove":

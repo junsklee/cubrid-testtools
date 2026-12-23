@@ -265,9 +265,10 @@ fault** in the answer, and the runner sends the case elsewhere.
   `scratch: disk` keeps the case's scratch layer in the work directory.
 - **What is left behind.** A tester that starts, once it has its port, removes the containers and work directories
   that an earlier process of the same instance left (instances share Docker, so only its own). Its log names their
-  cases: after a crash of the host, what ran then. A container that Docker
-  does not remove within 5 minutes no longer holds its case's slot: the tester answers, and tries again every 10
-  minutes.
+  cases: after a crash of the host, what ran then. Whose a directory is stands in a file beside the case's files, written
+  first and deleted last: whenever a tester is killed, the next one knows what is left. A container that Docker
+  does not remove within 5 minutes, or a directory that cannot be removed, no longer holds its case's slot: the tester
+  answers, and tries again every 10 minutes.
 - **CTP** comes from the repository at the commit the Builder fixed for the request (`shell_ctp_from_repo`), whatever
   the tester's own `ctp_sql_pin` says. When it cannot be had, that is a system fault: another CTP could change a verdict.
 - **The checkout** is in the container where the CTP nodes have it, `/home/shell/cubrid-testcases-private-ex`:

@@ -298,8 +298,9 @@ public class Tester {
      */
     private void sweepStaleAttemptWorkDirs(Path workRoot) {
         long cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000;
+        // A regression case's stays for the regression executor: only a container can delete root's files in it
         File[] stale = workRoot.toFile().listFiles(f -> f.isDirectory() && f.getName().startsWith("test_")
-            && f.lastModified() < cutoff);
+            && f.lastModified() < cutoff && !com.navercorp.cubridqa.builder.exec.RegressionExecutor.owns(config, f.toPath()));
         if (stale == null || stale.length == 0) {
             return;
         }
