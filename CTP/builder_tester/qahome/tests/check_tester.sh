@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs cases through the real RegressionExecutor (the tester side of a regression run) in real containers.
 #
-#   check_tester.sh standins IMAGE                     two stand-in cases: a fatal error, a hang past a 1-minute timeout
+#   check_tester.sh standins IMAGE                     stand-in cases: what a case finds (configuration files, var, log, umask), a
+#                                                      fatal error, a hang past a 1-minute timeout
 #   check_tester.sh crash IMAGE                        two crashes with one SUMMARY (gcore of a server): the first is kept in
 #                                                      full, the second keeps its stacks and opens the first; then a tester
 #                                                      killed while a case runs, and what the next one cleans up
@@ -55,13 +56,16 @@ CONF
 }
 case "$mode" in
     standins)
-        tc=$work/tc/shell/_qdr; mkdir -p "$tc/qdr_fatal/cases" "$tc/qdr_sleepy/cases"
+        tc=$work/tc/shell/_qdr; mkdir -p "$tc/qdr_conf/cases" "$tc/qdr_fatal/cases" "$tc/qdr_sleepy/cases"
+        printf '%s\n' 'left=$(cd $CUBRID && ls -A var && find log -type f && ls conf | grep org)' '. $init_path/init.sh' 'init test' \
+            '[ -z "$left" ] && write_ok || write_nok "left: $left"' '[ "$(umask)" = 0002 ] && write_ok || write_nok "umask $(umask)"' \
+            'cd $CUBRID/conf && grep -v "^#" cubrid.conf cubrid_ha.conf cubrid_broker.conf' > "$tc/qdr_conf/cases/qdr_conf.sh"
         printf '%s\n' '. $init_path/init.sh' 'init test' 'mkdir -p $CUBRID/log' \
             'echo "Time: 12/23/26 20:40:00.000 - FATAL ERROR *** file x.c, line 1 stand-in" >> $CUBRID/log/standin.err' \
             'echo "the case passes; CTP'"'"'s check finds the fatal error"' 'write_ok' > "$tc/qdr_fatal/cases/qdr_fatal.sh"
         printf '%s\n' '. $init_path/init.sh' 'init test' 'cubrid_createdb qdrdb >/dev/null 2>&1' 'cubrid server start qdrdb' \
             'echo "server started, now hanging"' 'sleep 600' 'echo "never printed"' 'write_ok' > "$tc/qdr_sleepy/cases/qdr_sleepy.sh"
-        run 18990 "$work/tc" "$image" 1 standins shell/_qdr/qdr_fatal/cases/qdr_fatal.sh shell/_qdr/qdr_sleepy/cases/qdr_sleepy.sh;;
+        run 18990 "$work/tc" "$image" 1 standins shell/_qdr/qdr_conf/cases/qdr_conf.sh shell/_qdr/qdr_fatal/cases/qdr_fatal.sh shell/_qdr/qdr_sleepy/cases/qdr_sleepy.sh;;
     crash)
         tc=$work/tc/shell/_qdr
         for n in qdr_core1 qdr_core2; do
@@ -70,7 +74,7 @@ case "$mode" in
             # QDR_CORE_OF=cub_server one of 2.7 GB, which takes minutes. The first one is found inside the case, by the
             # check of CTP's cubrid wrapper before deletedb, the second one after the case
             printf '%s\n' '. $init_path/init.sh' 'init test' \
-                'sed -i "s/^data_buffer_size=.*/data_buffer_size=32M/" $CUBRID/conf/cubrid.conf' \
+                'sed -i "s/^data_buffer_size *=.*/data_buffer_size=32M/" $CUBRID/conf/cubrid.conf' \
                 'cubrid createdb --db-volume-size=20M --log-volume-size=20M qdrdb en_US.utf8 >/dev/null 2>&1' \
                 'cubrid server start qdrdb' "pid=\$(pgrep -x ${QDR_CORE_OF:-cub_master} | head -n 1)" \
                 'gcore -o $CUBRID/core $pid > /dev/null 2>&1; ls -s $CUBRID/core.*' \

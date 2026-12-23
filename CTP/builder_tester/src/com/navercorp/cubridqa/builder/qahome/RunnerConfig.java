@@ -69,6 +69,8 @@ public final class RunnerConfig {
     /** The patterns of core_exclude_file (CTP_CORE_EXCLUDE_FILE on the nodes); empty: none. */
     public final String coreExcludes;
     public final Map<String, String> caseEnv;
+    /** CTP's keys default.GROUP.KEY for CUBRID's configuration files, by group; the testers write them as CTP does. */
+    public final Map<String, Map<String, String>> cubridConf;
     /** shell_main.os and .version, as CTP's context gives them. */
     public final String os;
     public final String version;
@@ -126,13 +128,21 @@ public final class RunnerConfig {
         coreExcludes = coreExcludes(get(p, "core_exclude_file", ""), n);
         notes = Collections.unmodifiableList(n);
         Map<String, String> ce = new TreeMap<>();
+        Map<String, Map<String, String>> settings = new TreeMap<>();
         for (String k : p.stringPropertyNames()) {
+            String value = p.getProperty(k).trim();
+            if (k.matches("default\\.(cubrid|ha|cm|broker1|broker2|brokercommon)\\..*") && !value.isEmpty()) {   // CTP skips empty ones
+                String[] w = k.split("\\.", 3);
+                settings.computeIfAbsent(w[1], x -> new TreeMap<>()).put(check(k, w[2], "[A-Za-z][A-Za-z0-9_]{0,63}"),
+                    check(k, value, "[A-Za-z0-9_.,:/%@+*() -]{1,200}"));
+            }
             if (k.startsWith("case_env.")) {
                 String name = check(k, k.substring("case_env.".length()), "[A-Z][A-Z0-9_]{0,63}");
                 ce.put(name, check(k, p.getProperty(k).trim(), "[\\x20-\\x7e]{0,1000}"));
             }
         }
         caseEnv = Collections.unmodifiableMap(ce);
+        cubridConf = Collections.unmodifiableMap(settings);
         os = get(p, "qahome_os", "linux");
         version = get(p, "qahome_version", "64bits");
         importUrl = get(p, "feedback_notice_qahome_url", "");
@@ -233,6 +243,7 @@ public final class RunnerConfig {
         JSONObject regression = new JSONObject().put("run", msgId).put("key", key).put("packageUrl", packageUrl)
             .put("caseTimeoutMinutes", caseTimeoutMinutes).put("scratch", scratch).put("leaseMinutes", leaseMinutes)
             .put("crashFullArchives", crashFullArchives).put("caseEnv", new JSONObject(caseEnv));
+        if (!cubridConf.isEmpty()) regression.put("cubridConf", new JSONObject(cubridConf));
         if (!coreExcludes.isEmpty()) regression.put("coreExcludes", coreExcludes);
         if (maxPer > 0) regression.put("maxPerTester", maxPer);
         if (testerMax > 0) regression.put("testerMaxTests", testerMax);
@@ -265,7 +276,7 @@ public final class RunnerConfig {
     @Override
     public String toString() {
         return "build " + build + " (" + category + ", " + buildType() + "), message " + msgId + ", testcases " + tcBranch + "@"
-            + tcCommit.substring(0, 10) + ", Builder " + builderUrl + ", testers " + testers;
+            + tcCommit.substring(0, 10) + ", Builder " + builderUrl + ", testers " + testers + ", CUBRID's settings " + cubridConf;
     }
 
     // ------------------------------------------------------------------ plumbing

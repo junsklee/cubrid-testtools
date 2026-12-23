@@ -74,6 +74,16 @@ public class RegressionRequestTest {
         r.getJSONObject("regression").put("caseEnv", new JSONObject().put("A;rm", "x"));
         check(refused(r), "a bad variable name is refused");
         r = request();
+        check(!RegressionOptions.of(r).forTester().has("cubridConf"), "without settings the cases get the build's configuration files");
+        r.getJSONObject("regression").put("cubridConf", new JSONObject("{'cubrid':{'cubrid_port_id':'1568'}}"));
+        check(RegressionOptions.of(r).forTester().getJSONObject("cubridConf").getJSONObject("cubrid").getString("cubrid_port_id").equals("1568"),
+            "CUBRID's settings reach the tester");
+        for (String conf : new String[] {"'x'", "{'broker3':{'A':'1'}}", "{'cubrid':'1568'}", "{'cubrid':{'a b':'1'}}", "{'cubrid':{'a':1568}}",
+                "{'cubrid':{'a':''}}", "{'cubrid':{'a':'1||b=2'}}", "{'cubrid':{'a':'$(id)'}}", "{'cubrid':{'a':'\\'; id'}}"}) {
+            r.getJSONObject("regression").put("cubridConf", new JSONObject("{'v':" + conf + "}").get("v"));
+            check(refused(r), "refused: " + conf);
+        }
+        r = request();
         r.put("officialBuilds", new JSONArray().put("11.5.0.3390-d0cfb4d").put("11.5.0.3391-d0cfb4e"));
         check(refused(r), "two builds are refused");
     }

@@ -221,7 +221,8 @@ A request carries an object `regression`:
     "scratch": "disk",
     "leaseMinutes": 30,
     "crashFullArchives": 3, "coreExcludes": "",
-    "caseEnv": {"TEST_BIG_SPACE": "/home/qa/big_space"}
+    "caseEnv": {"TEST_BIG_SPACE": "/home/qa/big_space"},
+    "cubridConf": {"cubrid": {"cubrid_port_id": "1568"}, "ha": {"ha_port_id": "19909"}, "broker1": {...}, ...}
   }
 }
 ```
@@ -272,9 +273,15 @@ fault** in the answer, and the runner sends the case elsewhere.
   section 13 have it, each container writes to a layer of its own, and the tester's checkout is mounted read-only. A
   re-run with a fix needs that mode.
 - **The case as CTP runs it** (`RegressionScript`, after CTP's `Test.runTestCase_linux`): `caseEnv`,
-  `ulimit -c`, `JAVA_HOME_64BITS`, `TEST_BIG_SPACE` emptied, `.result` emptied, then `sh <case>.sh 2>&1`
-  in the foreground between a start and an end marker with a random token, so the console text is
-  exactly what CTP would have read and nothing a case prints can fake a marker.
+  `ulimit -c`, `JAVA_HOME_64BITS`, `TEST_BIG_SPACE` emptied, `.result` emptied, `$CUBRID/var` and the files in
+  `$CUBRID/log` removed, `umask 0002`, then `sh <case>.sh 2>&1` in the foreground between a start and an end marker
+  with a random token, so the console text is exactly what CTP would have read and nothing a case prints can fake a
+  marker.
+- **CUBRID's configuration files** (`CubridConf`). CTP's deployment writes the controller's `default.cubrid.*`,
+  `default.ha.*`, `default.broker1.*` … into the build's files with its `ini.sh`: ports 1568, 10090, 13091 and 19909,
+  and every line as `name = value`. Some cases depend on both. A tester does the same with `cubridConf` (the lines are
+  in `shell_docker.conf`), once per build, in a container of its own; each case gets the files before it starts. The
+  results are the same, byte for byte, as those of a deployment by CTP. When they cannot be made, that is a system fault.
 - **CTP's crash checks** run inside the case and after it, with an environment that names the account on
   the tester host (`regression_ssh_host`, `regression_ssh_port`, `regression_ssh_user`): section 8. When the check
   after the case does not end, or ends with another exit code than 0, that is a system fault, unless a crash is in
@@ -507,7 +514,7 @@ The scripts are in `qahome/tests`; each says what it needs in its first lines.
 | Unit tests (`*Test.java`) | Rules of sections 4, 5, 8 and 9, result text, writer against a fake connection, journal, lease, rest, submission keys, patience, the runner with a crash before every ledger event and in random trouble (`RunnerRandomTest`) | Nothing |
 | `check_writer.sh` | Section 7: the writer against CTP's `FeedbackDB`, lost connections, finished runs replayed, their import, QAHome's pages | A local CUBRID and QAHome; for the replay real rows (not in this repository) |
 | `check_builder.sh` | Section 6 over HTTP, a real Builder and fake testers: plan, journal, keys, `maxPerTester`, `testerMaxTests`, rest, lease, restart, a tester that stops half-way through an answer | Nothing |
-| `check_tester.sh` | Sections 6, 8 and 11 in containers, through the tester's executor: a fatal error, a timeout, crashes and repeats, a tester killed while a case runs, crash checks that are cut off, a re-run's fix files and log capture, real cases | Docker, an image |
+| `check_tester.sh` | Sections 6, 8 and 11 in containers, through the tester's executor: what a case finds before it starts, a fatal error, a timeout, crashes and repeats, a tester killed while a case runs, crash checks that are cut off, a re-run's fix files and log capture, real cases | Docker, an image |
 | `check_root_setup.sh` | Section 13: `tester_root_setup.sh` in a container of its own: check, apply, undo | Docker |
 | `check_analysis.sh` | Section 8: CTP's `analyze_failure.sh`, as QAHome calls it, on the archives of `check_tester.sh crash` | The same |
 | `check_scripts.sh` | The controller's scripts with a stand-in for the runner: when it is started again, the mails, the testcase commit in continue mode; what `apply.sh` changes in CTP | CTP `develop` |

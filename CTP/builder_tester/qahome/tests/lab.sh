@@ -20,7 +20,7 @@
 #                                    machine (one case at a time), then the lines given
 #   lab.sh tester stop|kill N        kill: SIGKILL, its containers go on running
 #   lab.sh tester freeze|thaw N      the process stands still, its connections stay open: as a host that lost its power
-#                                    testerN/docker.fail: "docker run" of a case fails as often as the number in it says
+#                                    testerN/docker.fail: the tester's "docker run" fails as often as the number in it says
 #
 # The test cases' containers reach $QDR_COUNTER_PORT (31618) of the Docker bridge: "GET /NAME" answers how often NAME was
 # asked for, and log/hub.log has the time of each. So a case can tell its first run from its second, and a test how
@@ -239,7 +239,7 @@ tester() {
             mkdir -p "$d/home" "$d/work" "$d/bin"
             cat > "$d/bin/docker" <<SH
 #!/bin/bash
-# lab.sh: "docker run" of a test case fails while $d/docker.fail has a number above 0
+# lab.sh: the tester's "docker run" fails while $d/docker.fail has a number above 0
 if [ "\$1" = run ] && [ -s "$d/docker.fail" ] && [[ " \$* " == *" --name qdr-lab${n}_"* ]]; then
     exec 9>> "$d/docker.fail.lock"; flock 9
     left=\$(cat "$d/docker.fail")

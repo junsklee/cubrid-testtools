@@ -47,6 +47,8 @@ public final class RegressionOptions {
     public final int crashFullArchives;
     /** What CTP's configuration sets for every case (TEST_BIG_SPACE and the like). */
     public final Map<String, String> caseEnv;
+    /** Settings that CTP writes into CUBRID's configuration files ({@link CubridConf}); empty: the build's own files. */
+    public final JSONObject cubridConf;
     /** The text of CTP's CTP_CORE_EXCLUDE_FILE: crashes whose stack matches it are not reported; empty: none. */
     public final String coreExcludes;
     /** Written over the testcase commit's files in every container of the request. */
@@ -109,6 +111,9 @@ public final class RegressionOptions {
         crashFullArchives = intIn(o, "crashFullArchives", 3, 1, 1000);
         coreExcludes = o.optString("coreExcludes", "");
         require(coreExcludes.length() <= 64 * 1024, "coreExcludes is longer than 64 KB");
+        cubridConf = o.has(CubridConf.FIELD) ? o.optJSONObject(CubridConf.FIELD) : new JSONObject();
+        require(cubridConf != null, CubridConf.FIELD + " must be an object");
+        CubridConf.check(cubridConf);
         files = CaseFiles.of(o.optJSONArray("files"));
         capture = Capture.of(o);
         caseEnv = new TreeMap<>();
@@ -170,6 +175,7 @@ public final class RegressionOptions {
             .put("crashFullArchives", crashFullArchives)
             .put("coreExcludes", coreExcludes)
             .put("caseEnv", new JSONObject(caseEnv));
+        if (cubridConf.length() > 0) o.put(CubridConf.FIELD, cubridConf);
         if (!files.isEmpty()) o.put("files", files.toJson());
         if (capture != null) o.put("capture", capture.toJson());
         return o;

@@ -243,6 +243,7 @@ public class RunnerClientTest {
         check(!RunnerConfig.of(loud, env()).request("s2", Arrays.asList("x"), c.testers, true).getJSONObject("regression").has("testerMaxTests"),
             "request alone: alone_tester_max_tests=0 sets no limit");
         coreExcludes();
+        cubridConf();
 
         bad("TC_PIN_ERROR", "1", "TC_PIN_ERROR");
         bad(RunnerConfig.TC_PIN_VAR, "", RunnerConfig.TC_PIN_VAR + " is not set");
@@ -258,6 +259,8 @@ public class RunnerClientTest {
         badConf("alone_timeouts", "maybe", "alone_timeouts");
         badConf("feedback_db_host", "", "feedback_db_host");
         badConf("case_env.lower", "x", "case_env.lower");
+        badConf("default.cubrid.a b", "1", "default.cubrid.a b");
+        badConf("default.broker1.A", "1'; id", "default.broker1.A");
 
         Map<String, String> e = env();
         e.remove("url");
@@ -272,6 +275,27 @@ public class RunnerClientTest {
         p.setProperty("max_per_tester", "12");
         check(RunnerConfig.of(p, env()).request("s1", Arrays.asList("x"), Arrays.asList("a:1"), false).getJSONObject("regression").getInt("maxPerTester") == 12,
             "request: max_per_tester");
+    }
+
+    /** The lines of CTP's template for CUBRID's configuration files go with every request; its other default.* lines do not. */
+    static void cubridConf() {
+        check(!RunnerConfig.of(conf(), env()).request("s1", Arrays.asList("x"), Arrays.asList("a:1"), false).getJSONObject("regression").has("cubridConf"),
+            "CUBRID's settings: none by default");
+        Properties p = conf();
+        String[] lines = {"cubrid.cubrid_port_id=1568", "ha.ha_port_id=19909", "broker1.BROKER_PORT=10090", "broker1.APPL_SERVER_SHM_ID=10090",
+            "broker2.BROKER_PORT= 13091 ", "brokercommon.ADMIN_LOG_FILE=log/broker/x.log", "cm.cm_port=", "ssh.pwd=never-sent"};
+        for (String l : lines) p.setProperty("default." + l.split("=", 2)[0], l.split("=", 2)[1]);
+        RunnerConfig c = RunnerConfig.of(p, env());
+        JSONObject expected = new JSONObject("{'cubrid':{'cubrid_port_id':'1568'},'ha':{'ha_port_id':'19909'},'broker2':{'BROKER_PORT':'13091'},"
+            + "'broker1':{'BROKER_PORT':'10090','APPL_SERVER_SHM_ID':'10090'},'brokercommon':{'ADMIN_LOG_FILE':'log/broker/x.log'}}");
+        for (JSONObject r : new JSONObject[] {c.request("s1", Arrays.asList("x"), c.testers, false), c.request("s1", Arrays.asList("x"), c.testers, true)}) {
+            JSONObject reg = r.getJSONObject("regression");
+            check(reg.getJSONObject("cubridConf").similar(expected), "CUBRID's settings: in the request " + reg);
+            check(RegressionOptions.of(new JSONObject().put("officialBuilds", new JSONArray().put("11.5.0.3390-d0cfb4d")).put("regression", reg))
+                .forTester().getJSONObject("cubridConf").similar(expected), "CUBRID's settings: the Builder passes them on");
+            check(!r.toString().contains("never-sent"), "CUBRID's settings: nothing else of the template");
+        }
+        check(c.toString().contains("cubrid_port_id=1568") && !c.toString().contains("never-sent"), "CUBRID's settings: in the log " + c);
     }
 
     /** core_exclude_file: sent with every request, without the empty lines that would hide every crash. */

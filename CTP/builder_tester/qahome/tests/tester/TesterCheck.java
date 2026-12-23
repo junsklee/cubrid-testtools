@@ -32,6 +32,9 @@ public class TesterCheck {
         public String getOrBuildImage(String commit, String variant, Path pkg) { return image; }
     }
 
+    /** As in conf/shell_docker.conf. */
+    private static final String CONF = "{'cubrid': {'cubrid_port_id': '1568'}, 'ha': {'ha_port_id': '19909'},"
+        + " 'broker1': {'BROKER_PORT': '10090', 'APPL_SERVER_SHM_ID': '10090'}, 'broker2': {'BROKER_PORT': '13091', 'APPL_SERVER_SHM_ID': '13091'}}";
     private static int failures;
 
     public static void main(String[] a) throws Exception {
@@ -72,7 +75,7 @@ public class TesterCheck {
                 .put("buildType", "release").put("buildPackage", "http://localhost/CUBRID-stand-in-Linux.x86_64.tar.gz")
                 .put("regression", new JSONObject().put("run", "tester-check").put("build", "stand-in")
                     .put("caseTimeoutMinutes", timeout).put("scratch", "disk").put("crashFullArchives", 1)
-                    .put("caseEnv", new JSONObject().put("TEST_BIG_SPACE", "/workspace/runtime/big")));
+                    .put("cubridConf", new JSONObject(CONF)).put("caseEnv", new JSONObject().put("TEST_BIG_SPACE", "/workspace/runtime/big")));
             if ("rerun".equals(expect)) asRerun(req.getJSONObject("regression"), testPath);
             if (script.contains("exclude")) req.getJSONObject("regression").put("coreExcludes", script.equals("qdr_excluded.sh") ? "cub_master\n" : "no_such_function\n");
             Path work = Files.createTempDirectory(Paths.get(config.getWorkDir()), "test_");
@@ -98,6 +101,12 @@ public class TesterCheck {
                 cut(config, script, g, reply.getString("status"), result);
             } else if ("rerun".equals(expect)) {
                 rerun(repo, script, g, reply.getString("status"));
+            } else if (script.equals("qdr_conf.sh")) {
+                check(noFault && "pass".equals(reply.getString("status")), "nothing is left in var and log, and the umask is an account's: " + result.trim());
+                String console = g.optString("console");
+                check(console.matches("(?s).*\ncubrid.conf:cubrid_port_id = 1568\n.*\ncubrid_ha.conf:ha_port_id = 19909\n.*"
+                    + "\ncubrid_broker.conf:MASTER_SHM_ID = 1568\n.*:BROKER_PORT = 10090\n.*:APPL_SERVER_SHM_ID = 10090\n.*:SESSION_TIMEOUT = 300\n"
+                    + ".*:BROKER_PORT = 13091\n.*:APPL_SERVER_SHM_ID = 13091\n.*"), "the configuration files are those of a CTP node");
             } else if (script.equals("qdr_fatal.sh")) {
                 check(noFault && "fail".equals(reply.getString("status")), "the fatal error fails the case");
                 check(result.contains(": NOK found fatal error on host " + config.getRegressionSshHost() + "("),

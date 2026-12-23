@@ -5,7 +5,7 @@
 #   ADDRESS:PORT is the lab's counter (lab.sh): every case asks it first, so a test knows how often a case ran.
 #
 #   nap*      runs a few seconds and passes          (nap: 5 s, nap3_x: 3 s, ...)
-#   plain     passes when its directory and TEST_BIG_SPACE are those of a regression node
+#   plain     passes when its directory, TEST_BIG_SPACE and CUBRID's port are those of a regression node
 #   wrong     fails always: a comparison with another answer, Korean text in it
 #   flaky     fails the first time, passes the second time
 #   flaky2    fails twice
@@ -37,7 +37,9 @@ listed=
 while [ $# -gt 0 ] && [ "$1" != -- ]; do
     case "$1" in
         nap*) s=${1#nap}; s=${s%%_*}; small "$1" "sleep ${s:-5}" 'write_ok' ;;
-        plain) small plain 'cubrid_rel' 'case "$PWD $TEST_BIG_SPACE" in "/home/shell/cubrid-testcases-private-ex/shell/_qdr/plain/cases /home/qa/big_space") write_ok ;; *) write_nok "$PWD $TEST_BIG_SPACE" ;; esac' ;;
+        plain) small plain 'cubrid_rel' \
+            'is="$PWD $TEST_BIG_SPACE $(grep ^cubrid_port_id $CUBRID/conf/cubrid.conf)"' \
+            'case "$is" in "/home/shell/cubrid-testcases-private-ex/shell/_qdr/plain/cases /home/qa/big_space cubrid_port_id = 1568") write_ok ;; *) write_nok "$is" ;; esac' ;;
         wrong) small wrong 'printf "a line\n한글 결과\nthe end\n" > out.log' 'compare_result_between_files out.log wrong.answer'
             printf 'a line\n한글 정답\nthe end\n' > shell/_qdr/wrong/cases/wrong.answer ;;
         flaky) small flaky 'if [ "$n" -gt 1 ]; then write_ok; else write_nok "run $n of flaky"; fi' ;;
@@ -45,7 +47,7 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
         silent) small silent 'echo "nothing is compared"' 'exit 0' ;;
         mute) small mute 'echo "nothing is compared"' ;;
         fatal) small fatal 'mkdir -p $CUBRID/log' 'echo "Time: 12/24/26 01:02:03.000 - FATAL ERROR *** file x.c, line 1 the lab" >> $CUBRID/log/fatal.err' 'write_ok' ;;
-        crash) small crash 'sed -i "s/^data_buffer_size=.*/data_buffer_size=32M/" $CUBRID/conf/cubrid.conf' \
+        crash) small crash 'sed -i "s/^data_buffer_size *=.*/data_buffer_size=32M/" $CUBRID/conf/cubrid.conf' \
             'cubrid createdb --db-volume-size=20M --log-volume-size=20M qdrdb en_US.utf8 > /dev/null 2>&1' 'cubrid server start qdrdb' \
             'gcore -o $CUBRID/core $(pgrep -x cub_master | head -n 1) > /dev/null 2>&1' 'cubrid server stop qdrdb' 'cubrid deletedb qdrdb' 'write_ok' ;;
         hang) small hang 'echo "now it hangs"' 'sleep 3600' 'write_ok' ;;

@@ -100,15 +100,24 @@ public class FaultsE2E extends LabClient {
         System.out.println("        " + r.line("System fault"));
     }
 
-    /** "docker run" fails three times in a row on tester 1. */
+    /** "docker run" fails three times on tester 1: once for CUBRID's configuration files, which a tester makes first, then for cases. */
     static void dockerRun() throws Exception {
-        Files.write(new File(lab, "tester1/docker.fail").toPath(), "3\n".getBytes());
+        File fail = new File(lab, "tester1/docker.fail");
+        lab("tester", "stop", "1");
+        lab("tester", "start", "1");
+        Files.write(fail.toPath(), "1\n".getBytes());
         Run r = begin("shell");
+        napAt(1);
+        check(read(fail).trim().equals("0"), "the container for the configuration files did not start, the next one did");
+        Files.write(fail.toPath(), "2\n".getBytes());
         r.end("docker run fails");
-        check(read(new File(lab, "tester1/docker.fail")).trim().equals("0"), "docker run failed three times");
+        check(read(fail).trim().equals("0"), "docker run failed three times");
+        String faults = r.line("System fault");
         check(r.faults(1) == 3 && r.faults(2) == 0, "three system faults on tester 1");
+        check(faults.contains("CUBRID's configuration files could not be made: docker ended with 125: ") 
+            && faults.contains("the case did not start: docker: "), "their causes: " + faults);
         onceEach();
-        System.out.println("        " + r.line("System fault"));
+        System.out.println("        " + faults);
     }
 
     /** The tester's process dies while a case runs, and is started again. */

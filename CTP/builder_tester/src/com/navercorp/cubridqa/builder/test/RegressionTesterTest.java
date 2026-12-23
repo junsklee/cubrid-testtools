@@ -3,6 +3,7 @@ package com.navercorp.cubridqa.builder.test;
 import com.navercorp.cubridqa.builder.qahome.ResultText;
 import com.navercorp.cubridqa.builder.regression.CaseCrashes;
 import com.navercorp.cubridqa.builder.regression.CrashStore;
+import com.navercorp.cubridqa.builder.regression.CubridConf;
 import com.navercorp.cubridqa.builder.regression.DiskProbe;
 import com.navercorp.cubridqa.builder.regression.RegressionAnswer;
 import com.navercorp.cubridqa.builder.regression.RegressionConsole;
@@ -400,10 +401,18 @@ public class RegressionTesterTest {
         for (String f : new String[] {"cubrid.conf", "cubrid.conf.org", "cubrid_broker.conf.org", "cubrid_gateway.conf.org", "cubrid_ha.conf.org", "own.conf.org"}) {
             Files.write(conf.resolve(f), new byte[1]);
         }
+        for (String f : new String[] {"var/CUBRID_SOCK/old", "log/server/old.err", "log/old.log"}) {
+            Files.createDirectories(root.resolve("CUBRID").resolve(f).getParent());
+            Files.write(root.resolve("CUBRID").resolve(f), new byte[1]);
+        }
+        Path made = Files.createDirectories(ws.resolve("regression").resolve(CubridConf.DIR));
+        Files.write(made.resolve("cubrid.conf"), "cubrid_port_id = 1568\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(made.resolve("cubrid_ha.conf"), "ha_port_id = 19909\n".getBytes(StandardCharsets.UTF_8));
         // A case: its console without a last newline, its environment, a fake marker, its result
         Files.write(cases.resolve("x.sh"), ("echo \"big=$TEST_BIG_SPACE charset=$CUBRID_CHARSET quote=$QUOTED\"\n"
             + "echo \"ssh=[$TEST_SSH_HOST]\"\n"
-            + "echo $(ls $CUBRID/conf)\n"
+            + "echo $(ls $CUBRID/conf) $(cat $CUBRID/conf/cubrid.conf $CUBRID/conf/cubrid_ha.conf)\n"
+            + "echo $(cd $CUBRID; find var log | sort) $(umask)\n"
             + "echo \"@@QDR-END " + TOKEN + "x 0@@\"\n"
             + "echo 'to stderr' >&2\n"
             + "echo 'x-1 : OK' >> x.result\n"
@@ -442,11 +451,13 @@ public class RegressionTesterTest {
         check(c.done() && c.exitCode() == 4, "markers and the case's exit code: " + c.exitCode());
         String expected = "big=" + root.resolve("big") + " charset=en_US quote=it's \"so\" $HOME\n"
             + "ssh=[]\n"
-            + "cubrid.conf own.conf.org\n"
+            + "cubrid.conf cubrid_ha.conf own.conf.org cubrid_port_id = 1568 ha_port_id = 19909\n"
+            + "log log/server var 0002\n"
             + "@@QDR-END " + TOKEN + "x 0@@\n"
             + "to stderr\n"
             + "no newline at the end";
-        check(expected.equals(c.console()), "the case's console exactly, stderr in it, the set-up's four *.conf.org gone:\n" + c.console());
+        check(expected.equals(c.console()), "the case's console exactly, stderr in it; the request's configuration files in place, the set-up's four "
+            + "*.conf.org gone, nothing in var and log, the umask of an account of its own:\n" + c.console());
         check(!Files.exists(root.resolve("big/old")), "TEST_BIG_SPACE emptied before the case, as CTP does");
 
         Path out = ws.resolve("regression");
@@ -474,6 +485,13 @@ public class RegressionTesterTest {
         p2.waitFor(60, TimeUnit.SECONDS);
         check("9".equals(new String(Files.readAllBytes(out.resolve(RegressionScript.FINAL_CHECK_EXIT_FILE)), StandardCharsets.UTF_8).trim()),
             "no CTP: exit 9");
+        // The configuration files cannot be written: the case does not run with others
+        Files.delete(conf.resolve("cubrid.conf"));
+        Files.createDirectories(conf.resolve("cubrid.conf/x"));
+        Process p3 = pb.start();
+        RegressionConsole c3 = new RegressionConsole(TOKEN, 1 << 20);
+        c3.readAll(p3.getInputStream());
+        check(p3.waitFor(60, TimeUnit.SECONDS) && p3.exitValue() == 3 && !c3.done(), "no configuration files, no case");
         // Bad input never reaches the script
         for (String bad : new String[] {"home", "/home/$(id)", "/home/a b"}) {
             try {
@@ -517,7 +535,6 @@ public class RegressionTesterTest {
                 Files.createDirectories(d);
             }
             write(initPath.resolve("init.sh"), "true\n");
-            write(cubrid.resolve("log/server/db_1.err"), "server log\n");
             write(cubrid.resolve("conf/cubrid.conf"), "[common]\n");
             Files.write(cubrid.resolve("databases/db/volume"), new byte[1 << 20]);
         }
@@ -952,7 +969,7 @@ public class RegressionTesterTest {
         Path cubrid = container.cubrid;
         Path account = container.account;
         Path out = container.out;
-        String core = "echo core-bytes > $CUBRID/core.77; echo core-bytes > ../core.88\n";
+        String core = "echo 'server log' > $CUBRID/log/server/db_1.err; echo core-bytes > $CUBRID/core.77; echo core-bytes > ../core.88\n";
         boolean inside = mode.equals("inside");
         write(container.cases.resolve("x.sh"), inside ? ". $init_path/shell_utils.sh\n" + core + "echo 'x-1 : OK' >> x.result\n"
             + "cp() { echo the case has its own cp; }\ndo_check_more_errors $(pwd) > /dev/null 2>&1\ncp\n"

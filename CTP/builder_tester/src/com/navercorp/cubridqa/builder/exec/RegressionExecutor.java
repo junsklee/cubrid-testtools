@@ -8,6 +8,7 @@ import com.navercorp.cubridqa.builder.docker.DockerLabels;
 import com.navercorp.cubridqa.builder.git.ShellTcSync;
 import com.navercorp.cubridqa.builder.regression.CaseCrashes;
 import com.navercorp.cubridqa.builder.regression.CrashStore;
+import com.navercorp.cubridqa.builder.regression.CubridConf;
 import com.navercorp.cubridqa.builder.regression.DiskProbe;
 import com.navercorp.cubridqa.builder.regression.RegressionAnswer;
 import com.navercorp.cubridqa.builder.regression.RegressionConsole;
@@ -68,6 +69,7 @@ public final class RegressionExecutor {
     private static final long SETUP_LIMIT_MS = TimeUnit.MINUTES.toMillis(20);
     private static final long SWEEP_INTERVAL_MS = TimeUnit.MINUTES.toMillis(10);
     private static final int REMOVE_LIMIT_SECONDS = 300;
+    private static final int CONF_LIMIT_SECONDS = 300;
     private static final long MB = 1024L * 1024L;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static volatile Path dockerRoot;
@@ -80,6 +82,7 @@ public final class RegressionExecutor {
     private final String instance;
     private final String process = Long.toHexString(RANDOM.nextLong() | Long.MIN_VALUE);
     private final CrashStore crashes;
+    private final CubridConf cubridConf = new CubridConf();
     /** null with regression_disk_probe_seconds=0. */
     private final DiskProbe disk;
     /** The housekeeping looks it up, for a name server can be slow and /health must not wait for it. */
@@ -435,6 +438,16 @@ public final class RegressionExecutor {
             a.fault = "no CTP for the case: " + (e.getMessage() != null ? e.getMessage() : e.toString());
             return TestStatus.ENVIRONMENT_ERROR.getValue();
         }
+        JSONObject settings = opts.optJSONObject(CubridConf.FIELD);
+        if (settings != null && settings.length() > 0) {
+            try {
+                cubridConf.install(settings, image + " " + request.getCtpSqlBaseSha(), out,
+                    text -> inImage(image, dockerWorkDir.resolve("CTP"), text, log));
+            } catch (IOException e) {
+                a.fault = "CUBRID's configuration files could not be made: " + e.getMessage();
+                return TestStatus.ENVIRONMENT_ERROR.getValue();
+            }
+        }
         boolean shared = config.isTcCheckoutShared();
         if (opts.has("files") && !shared) {
             // Other cases of the request may work in the same checkout; in the shared mode a container writes over its own view
@@ -636,6 +649,21 @@ public final class RegressionExecutor {
             if (removed && Files.exists(dockerWorkDir)) left.add(new Stuck(container, image, scratch, dockerWorkDir));
         }
         return status;
+    }
+
+    /** What a script prints in a container of the image that has this CTP. */
+    private String inImage(String image, Path ctp, String script, Logger log) throws IOException, InterruptedException {
+        String container = config.getRegressionContainerPrefix() + "_conf_" + Long.toString(System.nanoTime(), 36);
+        boolean ended = false;
+        try {
+            String text = DockerCtl.output(CONF_LIMIT_SECONDS, Arrays.asList("docker", "run", "--rm", "--name", container,
+                "--label", INSTANCE_LABEL + "=" + instance, "--label", PROCESS_LABEL + "=" + process, "--network", "none",
+                "-v", ctp + ":/workspace/CTP:ro", "--entrypoint", "bash", image, "-lc", script));
+            ended = true;
+            return text;
+        } finally {
+            if (!ended) DockerCtl.remove(REMOVE_LIMIT_SECONDS, container, log);
+        }
     }
 
     /** Writes whose the case's directory is. image: what can delete root's files in it, empty before a container ran there. */
