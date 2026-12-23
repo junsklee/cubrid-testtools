@@ -26,13 +26,17 @@ import java.util.concurrent.atomic.AtomicInteger;
  * fake testers and a fake package store. Checks /shell-plan, /testers, /results and the journal,
  * maxPerTester, the rest of a faulty tester, the lease, and a Builder restart during a request.
  *
- * <p>args: startScript builderPort tcCommit
+ * <p>args: startScript builderPort tcCommit workDirectory
  */
 public class BuilderCheck {
     private static int failures;
     private static String startScript;
     private static int port;
     private static String tcCommit;
+    /** Has the remotes tc.git and ctp.git; the heads of both are tcCommit. */
+    private static java.nio.file.Path work;
+    /** HTTP code of the last answer. */
+    private static volatile int code;
     private static Process builder;
     /** The testers part of the last /results answer that had one (only while the Builder holds the request). */
     private static JSONArray testersSeen;
@@ -43,6 +47,7 @@ public class BuilderCheck {
         final String node;
         volatile String mode = "ok";        // ok | fault | hangup
         volatile long caseMs = 300;
+        volatile String ctp;                // the commit of CTP that the last test came with
         final AtomicInteger running = new AtomicInteger();
         final AtomicInteger maxRunning = new AtomicInteger();
         final AtomicInteger tests = new AtomicInteger();
@@ -70,6 +75,7 @@ public class BuilderCheck {
                 String id = req.optString("requestId");
                 String test = req.optString("testName", req.optString("testKey"));
                 tests.incrementAndGet();
+                ctp = req.optString("ctpSqlBaseSha", "none");
                 perRequest.merge(id, 1, Integer::sum);
                 int now = running.incrementAndGet();
                 maxRunning.accumulateAndGet(now, Math::max);
@@ -138,6 +144,7 @@ public class BuilderCheck {
         startScript = args[0];
         port = Integer.parseInt(args[1]);
         tcCommit = args[2];
+        work = java.nio.file.Paths.get(args[3]);
         HttpServer store = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         store.createContext("/", ex -> {
             byte[] b = new byte[]{31};
@@ -154,6 +161,7 @@ public class BuilderCheck {
             plan();
             testers(a, b);
             normalRun(a, b, pkg);
+            ctpCommit(a, pkg);
             sentTwice(a, b, pkg);
             quiet(a, pkg);
             quarantine(a, b, pkg);
@@ -173,8 +181,48 @@ public class BuilderCheck {
             .put("extraExcludes", new JSONArray().put("shell/_25_unstable")));
         check(p.getJSONArray("run").length() == 12 && p.getJSONArray("skippedByMacro").length() == 1
             && p.getJSONArray("skippedByList").length() == 2, "/shell-plan: 12 to run, 1 by macro, 2 by the list: " + p);
-        JSONObject bad = call("POST", "/shell-plan", new JSONObject().put("tcCommit", "not-a-commit"));
-        check("error".equals(bad.optString("status")), "/shell-plan refuses a bad commit");
+        check(tcCommit.equals(p.optString("ctpCommit")), "/shell-plan names the commit of CTP: " + p.optString("ctpCommit"));
+        call("POST", "/shell-plan", new JSONObject().put("tcCommit", "not-a-commit"));
+        check(code == 400, "/shell-plan refuses a bad commit: " + code);
+        String none = "0123456789012345678901234567890123456789";
+        JSONObject no = call("POST", "/shell-plan", new JSONObject().put("tcCommit", none));
+        check(code == 400, "and one that the remote does not have: " + code + " " + no.optString("message"));
+        // away for a while: whoever asks shall ask again
+        move("tc.git", "tc.away");
+        no = call("POST", "/shell-plan", new JSONObject().put("tcCommit", none));
+        check(code == 503, "/shell-plan while the testcases' remote is away: " + code + " " + no.optString("message"));
+        move("tc.away", "tc.git");
+        move("ctp.git", "ctp.away");
+        no = call("POST", "/shell-plan", new JSONObject().put("tcCommit", tcCommit));
+        check(code == 503 && no.optString("message").contains("CTP commit"), "while CTP's is away: " + code + " " + no.optString("message"));
+        move("ctp.away", "ctp.git");
+        call("POST", "/shell-plan", new JSONObject().put("tcCommit", tcCommit));
+        check(code == 200, "and after it: " + code);
+    }
+
+    static void move(String from, String to) throws IOException {
+        java.nio.file.Files.move(work.resolve(from), work.resolve(to));
+    }
+
+    /** The cases run with the CTP commit the request names, else with the head; without either not at all. */
+    static void ctpCommit(FakeTester a, String pkg) throws Exception {
+        List<FakeTester> on = Collections.singletonList(a);
+        follow(call("POST", "/build", request(pkg, cases(1), on, 1, 30)).getString("taskId"), 60_000);
+        check(tcCommit.equals(a.ctp), "a request without a CTP commit takes the head: " + a.ctp);
+        move("ctp.git", "ctp.away");
+        String named = "fedcba9876543210fedcba9876543210fedcba98";
+        JSONObject req = request(pkg, cases(1), on, 1, 30);
+        req.getJSONObject("regression").put("ctpCommit", named);
+        Object[] r = follow(call("POST", "/build", req).getString("taskId"), 60_000);
+        check(((JSONArray) r[0]).length() == 1 && named.equals(a.ctp), "the one it names goes to the tester, though CTP's remote is away: " + a.ctp);
+        int before = a.tests.get();
+        r = follow(call("POST", "/build", request(pkg, cases(1), on, 1, 30)).getString("taskId"), 60_000);
+        JSONObject last = (JSONObject) r[1];
+        check("error".equals(last.getString("state")) && last.optString("message").contains("CTP commit") && a.tests.get() == before,
+            "no commit and no head: no case runs: " + last.optString("state") + " " + last.optString("message"));
+        move("ctp.away", "ctp.git");
+        call("POST", "/build", req.put("regression", req.getJSONObject("regression").put("ctpCommit", "develop")));
+        check(code == 400, "a CTP commit is 40 hex digits: " + code);
     }
 
     static void testers(FakeTester a, FakeTester b) throws Exception {
@@ -438,7 +486,7 @@ public class BuilderCheck {
                 o.write(body.toString().getBytes(StandardCharsets.UTF_8));
             }
         }
-        int code = c.getResponseCode();
+        code = c.getResponseCode();
         InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
         String text = in == null ? "" : read(in);
         try {

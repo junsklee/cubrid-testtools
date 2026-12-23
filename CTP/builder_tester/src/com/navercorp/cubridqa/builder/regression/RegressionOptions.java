@@ -31,6 +31,8 @@ public final class RegressionOptions {
     public final String build;
     /** Where testers download the package. */
     public final String packageUrl;
+    /** The commit of CTP the cases run with, as /shell-plan named it; empty: its branch's head when the request starts. */
+    public final String ctpCommit;
     /** At most this many cases of the request at once on one tester; 0: as many as the tester takes. */
     public final int maxPerTester;
     /** While the request runs, its testers run at most this many tests at once, whoever sent them; 0: no limit of its own. */
@@ -93,6 +95,8 @@ public final class RegressionOptions {
         build = String.valueOf(builds.get(0)).trim();
         packageUrl = o.optString("packageUrl", "").trim();
         require(PACKAGE.matcher(packageUrl).matches(), "packageUrl must be the http address of a .tar.gz package");
+        ctpCommit = o.optString("ctpCommit", "").trim();
+        require(ctpCommit.isEmpty() || ctpCommit.matches("[0-9a-f]{40}"), "ctpCommit must be 40 hex digits");
         maxPerTester = intIn(o, "maxPerTester", 0, 0, 1000);
         testerMaxTests = intIn(o, "testerMaxTests", 0, 0, 1000);
         caseTimeoutMinutes = intIn(o, "caseTimeoutMinutes", 90, 1, 24 * 60);

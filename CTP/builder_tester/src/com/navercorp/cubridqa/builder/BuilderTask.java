@@ -942,12 +942,17 @@ public class BuilderTask {
      * provision the exact same CTP for this request. Single-case execution uses
      * builder-tester's own runner (no upstream PR is layered on), so only the
      * base ref is resolved. Best-effort: on failure, testers resolve the latest
-     * ref themselves (logged as a warning).
+     * ref themselves (logged as a warning). A regression run may name the commit;
+     * its cases never run with one that each tester chooses.
      */
     private void resolveCtpSqlProvenance() {
+        String given = regression == null ? "" : regression.options.ctpCommit;
         JSONObject provenance = com.navercorp.cubridqa.builder.ctp.CtpProvisioner.resolveRemoteProvenance(
-            config.getCtpSqlRepo(), config.getCtpSqlRef(), config.getCtpSqlPin(), taskLogger);
+            config.getCtpSqlRepo(), config.getCtpSqlRef(), given.isEmpty() ? config.getCtpSqlPin() : given, taskLogger);
         if (provenance == null) {
+            if (regression != null) {
+                throw new RuntimeException("The CTP commit cannot be resolved: " + config.getCtpSqlRef() + " of " + config.getCtpSqlRepo());
+            }
             taskLogger.warning("Could not pre-resolve CTP provenance; testers will resolve latest ref themselves");
             return;
         }

@@ -8,6 +8,7 @@ import com.navercorp.cubridqa.builder.docker.DockerLabels;
 import com.navercorp.cubridqa.builder.consumer.ConsumerHandler;
 import com.navercorp.cubridqa.builder.consumer.ConsumerPool;
 import com.navercorp.cubridqa.builder.concurrency.BuildGate;
+import com.navercorp.cubridqa.builder.ctp.CtpProvisioner;
 import com.navercorp.cubridqa.builder.git.TcPinLookup;
 import com.navercorp.cubridqa.builder.git.TcPinTable;
 import com.navercorp.cubridqa.builder.git.TcSelection;
@@ -2079,7 +2080,7 @@ public class Builder {
         }
     }
 
-    /** The cases of a testcase commit as CTP would select them (ShellPlan). */
+    /** The cases of a testcase commit as CTP would select them (ShellPlan), and the CTP commit to run them with. */
     private JSONObject shellPlan(JSONObject body) throws Exception {
         String commit = body.getString("tcCommit").trim();
         File repo = new File(config.getShellTcDir());
@@ -2105,8 +2106,14 @@ public class Builder {
         }
         CaseFiles files = CaseFiles.of(body.optJSONArray("files"));
         ShellPlan.ensureCommit(repo, remotes, commit);
+        JSONObject ctp = CtpProvisioner.resolveRemoteProvenance(config.getCtpSqlRepo(), config.getCtpSqlRef(), config.getCtpSqlPin(), logger);
+        String ctpCommit = ctp == null ? "" : ctp.optString("baseSha");
+        if (!ctpCommit.matches("[0-9a-f]{40}")) {
+            throw new ShellPlan.Unavailable("The CTP commit the cases would run with cannot be resolved: " + config.getCtpSqlRef()
+                + " of " + config.getCtpSqlRepo());
+        }
         return ShellPlan.of(repo, commit, root, body.optString("excludeMacro", ""), excludeFile, extra, files).toJSON()
-            .put("tcCommit", commit);
+            .put("tcCommit", commit).put("ctpCommit", ctpCommit);
     }
 
     /** What each tester says about itself: {"testers": {"host:port": {health} or {"error": reason}}}. */

@@ -2,6 +2,7 @@ package com.navercorp.cubridqa.builder.ctp;
 
 import com.navercorp.cubridqa.builder.BuilderConfig;
 import com.navercorp.cubridqa.builder.exec.ProcessIO;
+import com.navercorp.cubridqa.builder.git.GitCredentials;
 import com.navercorp.cubridqa.builder.tester.SafeIo;
 import org.json.JSONObject;
 
@@ -79,6 +80,7 @@ public class CtpProvisioner {
             }
             ProcessBuilder pb = new ProcessBuilder("git", "ls-remote", repoUrl, "refs/heads/" + ref);
             pb.redirectErrorStream(true);
+            GitCredentials.apply(pb);
             Process process = pb.start();
             String baseSha = null;
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {

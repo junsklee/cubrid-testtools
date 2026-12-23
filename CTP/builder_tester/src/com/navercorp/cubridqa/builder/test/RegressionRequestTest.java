@@ -57,10 +57,10 @@ public class RegressionRequestTest {
         check(RegressionOptions.of(new JSONObject()) == null, "a request without the object is none");
         RegressionOptions o = RegressionOptions.of(request());
         check(o.build.equals("11.5.0.3390-d0cfb4d") && o.maxPerTester == 0 && o.caseTimeoutMinutes == 90
-            && o.scratchOnDisk && o.leaseMs == 30 * MIN && o.crashFullArchives == 3, "defaults");
+            && o.scratchOnDisk && o.leaseMs == 30 * MIN && o.crashFullArchives == 3 && o.ctpCommit.isEmpty(), "defaults");
         String[][] bad = {
             {"run", "a/b"}, {"run", ""}, {"packageUrl", "ftp://x/y.tar.gz"}, {"packageUrl", "http://x/y.sh"},
-            {"packageUrl", "http://x/$(id).tar.gz"}, {"maxPerTester", "many"}, {"scratch", "ram"}};
+            {"packageUrl", "http://x/$(id).tar.gz"}, {"maxPerTester", "many"}, {"scratch", "ram"}, {"ctpCommit", "develop"}};
         for (String[] b : bad) {
             JSONObject r = request();
             r.getJSONObject("regression").put(b[0], b[1]);
