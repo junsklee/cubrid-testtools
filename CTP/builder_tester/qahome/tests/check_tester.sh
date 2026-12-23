@@ -102,6 +102,7 @@ case "$mode" in
         core='gcore -o $CUBRID/core $(pgrep -x cub_master | head -n 1) > /dev/null 2>&1; ls -s $CUBRID/core.*'
         gdb='printf "#!/bin/bash\nsleep 1000\n" > $CUBRID/bin/gdb; chmod +x $CUBRID/bin/gdb'
         put qdr_gone_inside write_ok "$core" 'cubrid server stop qdrdb' 'cubrid deletedb qdrdb' 'echo the case goes on' 'sleep 600'
+        # the first one, so that a full archive is written: that takes seconds
         put qdr_gone_after write_ok "$core" 'head -c 400M /dev/urandom > $CUBRID/fill'
         put qdr_gdb write_ok "$core" "$gdb"
         put qdr_gdb_excludes write_ok "$core" "$gdb"
@@ -111,7 +112,7 @@ case "$mode" in
         c() { echo "shell/_qdr/$1/cases/$1.sh"; }
         run 18991 "$work/tc" "$image" 1 cut $(c qdr_stop) > "$work/second.log" 2>&1 &
         rc=0
-        run 18990 "$work/tc" "$image" 10 cut $(c qdr_gone_inside) $(c qdr_gone_after) $(c qdr_dots) $(c qdr_gdb) $(c qdr_gdb_excludes) || rc=1
+        run 18990 "$work/tc" "$image" 10 cut $(c qdr_gone_after) $(c qdr_gone_inside) $(c qdr_dots) $(c qdr_gdb) $(c qdr_gdb_excludes) || rc=1
         wait $! || rc=1
         cat "$work/second.log"
         [ $rc = 0 ] && echo "CUT CHECK PASSED" || { echo "CUT CHECK FAILED"; exit 1; };;
