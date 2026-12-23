@@ -14,10 +14,10 @@ shift
 core=""; case "$1" in core*) core=$1; shift;; esac
 dir=$archive
 if [ -f "$archive" ]; then
-    dir=$(mktemp -d "${TMPDIR:-/tmp}/core_gdb.XXXXXX")
-    trap 'rm -rf "$dir"' EXIT
-    tar xzf "$archive" -C "$dir"
-    dir=$dir/$(basename "$archive" .tar.gz)
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/core_gdb.XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    tar xzf "$archive" -C "$tmp"
+    dir=$tmp/$(basename "$archive" .tar.gz)
 fi
 [ -n "$core" ] || core=$(cd "$dir" && find . -name 'core*' -type f -path '*/core*' ! -path './init_path/*' -printf '%f\n' | head -n 1)
 file=$(cd "$dir" && find . -name "$core" -type f | head -n 1)

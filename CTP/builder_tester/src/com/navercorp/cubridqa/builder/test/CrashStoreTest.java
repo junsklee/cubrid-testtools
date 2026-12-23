@@ -425,6 +425,16 @@ public class CrashStoreTest {
         CrashStore third = store();
         done(third, crash(third, "r", "/opt/cubrid/core.1", "k()"));
         check(store().names().size() == 5, "and does not swallow the next one: " + store().names());
+
+        // the archive cannot be put in its place, or the tester stops just before that: its line is there, the archive is not
+        Case stopped = crash(third, "r2", "/opt/cubrid/core.1", "f()");
+        Files.createDirectories(dir.resolve(stopped.claim.name + ".tar.gz/in the way"));
+        done(third, stopped);
+        check(stopped.crash.getString("kept").equals("none") && third.names().size() == 5, "not kept: " + stopped.crash);
+        check(new String(Files.readAllBytes(dir.resolve(".regression/index-8090.jsonl")), StandardCharsets.UTF_8).contains(stopped.claim.name),
+            "the index knows an archive before it is there");
+        SafeIo.deleteDirectory(dir.resolve(stopped.claim.name + ".tar.gz").toFile());
+        check(store().names().size() == 5 && !store().names().contains(stopped.claim.name), "and a new process forgets one that is not");
     }
 
     private void lostArchives() throws Exception {

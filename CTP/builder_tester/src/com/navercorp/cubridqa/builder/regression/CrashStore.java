@@ -249,7 +249,8 @@ public final class CrashStore {
                 if (line.trim().isEmpty()) continue;
                 try {
                     Kept k = Kept.of(new JSONObject(line));
-                    archives.put(k.name, k);
+                    if (Files.exists(dir.resolve(k.name + ".tar.gz"))) archives.put(k.name, k);
+                    else whole = false;
                 } catch (JSONException e) {
                     whole = false;
                     log.warning("Crash archives: unreadable line in " + index + " skipped");
@@ -485,21 +486,26 @@ public final class CrashStore {
         String kept = "none";
         if (failed == null) {
             try {
-                Path to = dir.resolve(c.name + ".tar.gz");
-                Files.move(part, to, StandardCopyOption.ATOMIC_MOVE);
                 Kept k = new Kept();
                 k.name = c.name;
                 k.run = c.run;
                 k.at = now;
                 k.full = c.full && full;
-                k.bytes = Files.size(to);
+                k.bytes = Files.size(part);
                 k.test = c.test;
                 k.crashes.addAll(c.crashes);
                 k.keys.addAll(c.keys);
                 archives.put(k.name, k);
-                Files.write(index, (k.toJson() + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                try {
+                    // Before the archive is there: one that no index names is never deleted
+                    Files.write(index, (k.toJson() + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                } catch (IOException e) {
+                    log.warning("Crash archives: the index could not be written: " + e);
+                }
+                Files.move(part, dir.resolve(c.name + ".tar.gz"), StandardCopyOption.ATOMIC_MOVE);
                 kept = k.full ? "full" : "stacks";
             } catch (IOException | SecurityException e) {
+                archives.remove(c.name);
                 reason = notMoved(c, e);
             }
         }
