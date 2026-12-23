@@ -9,11 +9,14 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * What one run of the runner works with: the controller's {@code conf/shell_docker.conf} and the queue
@@ -27,6 +30,18 @@ import java.util.TreeMap;
 public final class RunnerConfig {
     /** The repository of the shell cases in CTP's TC pin variables (TC_PIN_CUBRID_TESTCASES_PRIVATE_EX). */
     public static final String TC_PIN_VAR = "TC_PIN_CUBRID_TESTCASES_PRIVATE_EX";
+
+    /** CTP's keys for CUBRID's configuration files. */
+    private static final String SETTING = "default\\.(cubrid|ha|cm|broker1|broker2|brokercommon)\\..*";
+
+    /** The other keys of shell_docker.conf, those run_shell_docker.sh reads included. */
+    public static final Set<String> KEYS = Collections.unmodifiableSet(new TreeSet<>(Arrays.asList(
+        "builder_url", "testers", "runner_jar", "state_dir", "state_keep_days", "runner_restarts", "runner_restart_pause_seconds",
+        "runner_heap", "feedback_db_host", "feedback_db_port", "feedback_db_name", "feedback_db_user", "feedback_db_pwd",
+        "feedback_notice_qahome_url", "owner_email", "qahome_os", "qahome_version", "exclude_macro", "exclude_file",
+        "extra_excludes", "infra_max_tries", "alone_timeouts", "alone_budget_minutes", "infra_wait_minutes", "import_min_percent",
+        "tester_wait_minutes", "max_per_tester", "alone_max_per_tester", "alone_tester_max_tests", "rerun_max_per_tester",
+        "case_timeout_minutes", "scratch", "lease_minutes", "crash_full_archives", "core_exclude_file")));
 
     // ------------------------------------------------------------------ the message
     /** 11.5.0.3390-d0cfb4d */
@@ -107,7 +122,9 @@ public final class RunnerConfig {
         excludeMacro = get(p, "exclude_macro", "LINUX_NOT_SUPPORTED");
         excludeFile = get(p, "exclude_file", "shell/config/daily_regression_test_excluded_list_linux.conf");
         List<String> extra = new ArrayList<>();
-        for (String x : get(p, "extra_excludes", "shell/_25_unstable").split("[,\\s]+")) if (!x.isEmpty()) extra.add(x);
+        for (String x : get(p, "extra_excludes", "shell/_25_unstable").split("[,\\s]+")) {
+            if (!x.isEmpty() && !"none".equals(x)) extra.add(x);   // an empty value means the default
+        }
         extraExcludes = Collections.unmodifiableList(extra);
         infraMaxTries = num(p, "infra_max_tries", 4, 1, 20);
         aloneTimeouts = yes(p, "alone_timeouts", true);
@@ -126,12 +143,13 @@ public final class RunnerConfig {
         crashFullArchives = num(p, "crash_full_archives", 3, 1, 1000);
         List<String> n = new ArrayList<>();
         coreExcludes = coreExcludes(get(p, "core_exclude_file", ""), n);
+        unknownKeys(p, n);
         notes = Collections.unmodifiableList(n);
         Map<String, String> ce = new TreeMap<>();
         Map<String, Map<String, String>> settings = new TreeMap<>();
         for (String k : p.stringPropertyNames()) {
             String value = p.getProperty(k).trim();
-            if (k.matches("default\\.(cubrid|ha|cm|broker1|broker2|brokercommon)\\..*") && !value.isEmpty()) {   // CTP skips empty ones
+            if (k.matches(SETTING) && !value.isEmpty()) {   // CTP skips empty ones
                 String[] w = k.split("\\.", 3);
                 settings.computeIfAbsent(w[1], x -> new TreeMap<>()).put(check(k, w[2], "[A-Za-z][A-Za-z0-9_]{0,63}"),
                     check(k, value, "[A-Za-z0-9_.,:/%@+*() -]{1,200}"));
@@ -148,6 +166,20 @@ public final class RunnerConfig {
         importUrl = get(p, "feedback_notice_qahome_url", "");
         for (String k : new String[]{"feedback_db_host", "feedback_db_port", "feedback_db_name", "feedback_db_user"}) {
             if (get(p, k, "").isEmpty()) throw new IllegalArgumentException(k + " is not set");
+        }
+    }
+
+    /** A key nobody reads is most likely a spelling mistake, and its default would hold without a word. Names only, no values. */
+    private static void unknownKeys(Properties p, List<String> notes) {
+        List<String> unknown = new ArrayList<>();
+        for (String k : p.stringPropertyNames()) {
+            if (!KEYS.contains(k) && !k.startsWith("case_env.") && !k.matches(SETTING)) unknown.add(k);
+        }
+        Collections.sort(unknown);
+        int more = unknown.size() - 20;
+        if (more > 0) unknown = unknown.subList(0, 20);
+        if (!unknown.isEmpty()) {
+            notes.add("not a key of shell_docker.conf, without effect: " + String.join(", ", unknown) + (more > 0 ? " and " + more + " more" : ""));
         }
     }
 

@@ -15,12 +15,15 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -244,6 +247,7 @@ public class RunnerClientTest {
             "request alone: alone_tester_max_tests=0 sets no limit");
         coreExcludes();
         cubridConf();
+        keys();
 
         bad("TC_PIN_ERROR", "1", "TC_PIN_ERROR");
         bad(RunnerConfig.TC_PIN_VAR, "", RunnerConfig.TC_PIN_VAR + " is not set");
@@ -296,6 +300,40 @@ public class RunnerClientTest {
             check(!r.toString().contains("never-sent"), "CUBRID's settings: nothing else of the template");
         }
         check(c.toString().contains("cubrid_port_id=1568") && !c.toString().contains("never-sent"), "CUBRID's settings: in the log " + c);
+    }
+
+    /** A key spelled wrong is named, never its value; extra_excludes=none takes the default away. */
+    static void keys() throws IOException {
+        Properties p = conf();
+        p.setProperty("extra_excludes", "none");
+        check(RunnerConfig.of(p, env()).extraExcludes.isEmpty(), "extra_excludes=none: nothing more is excluded");
+        p.setProperty("extra_excludes", "");
+        check(RunnerConfig.of(p, env()).extraExcludes.size() == 1, "extra_excludes empty: the default");
+        check(RunnerConfig.of(p, env()).notes.isEmpty(), "keys: no note without a reason " + RunnerConfig.of(p, env()).notes);
+        String[] wrong = {"max_per_testr", "default.cubird.cubrid_port_id", "default.ssh.pwd"};
+        for (String k : wrong) p.setProperty(k, "secret-pwd");
+        List<String> notes = RunnerConfig.of(p, env()).notes;
+        check(notes.size() == 1 && !notes.get(0).contains("secret-pwd"), "keys: one note, without values " + notes);
+        for (String k : wrong) check(notes.get(0).contains(k), "keys: named: " + k);
+        for (int i = 0; i < 30; i++) p.setProperty("x" + i, "1");
+        check(RunnerConfig.of(p, env()).notes.get(0).endsWith(" and 13 more"), "keys: a whole foreign file is not listed " + RunnerConfig.of(p, env()).notes);
+
+        Path shipped = null;
+        String home = System.getProperty("builder.tester.home");
+        for (Path d = Paths.get(home != null ? home : "").toAbsolutePath(); d != null && shipped == null; d = d.getParent()) {
+            for (String sub : new String[]{"qahome/conf/shell_docker.conf", "CTP/builder_tester/qahome/conf/shell_docker.conf"}) {
+                if (Files.isRegularFile(d.resolve(sub))) shipped = d.resolve(sub);
+            }
+        }
+        if (shipped == null) {
+            System.out.println("  - SKIPPED shipped shell_docker.conf check: not found (run with -Dbuilder.tester.home=<builder_tester>)");
+            return;
+        }
+        Set<String> named = new TreeSet<>();
+        for (String l : Files.readAllLines(shipped, StandardCharsets.UTF_8)) {
+            if (l.matches("#?[a-z_]+=.*")) named.add(l.replaceFirst("^#", "").split("=", 2)[0]);
+        }
+        check(named.equals(RunnerConfig.KEYS), "keys: the shipped shell_docker.conf names exactly the known ones: " + named + " / " + RunnerConfig.KEYS);
     }
 
     /** core_exclude_file: sent with every request, without the empty lines that would hide every crash. */
