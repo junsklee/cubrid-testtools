@@ -5,6 +5,10 @@
 #   check_tester.sh crash IMAGE                        two crashes with one SUMMARY (gcore of a server): the first is kept in
 #                                                      full, the second keeps its stacks and opens the first; then a tester
 #                                                      killed while a case runs, and what the next one cleans up
+#   check_tester.sh cut IMAGE                          checks that are cut off: the container is removed after a crash inside
+#                                                      the case and while an archive is written, a gdb that never ends (with and
+#                                                      without an exclusion list); a server that leaves a core when it is stopped
+#                                                      at the timeout; a job that goes on printing after its case
 #   check_tester.sh rerun IMAGE                        what a re-run of a failed case adds: the files of a fix, and CTP's log
 #                                                      capture (QDR_CTP: a CTP that has rerun_common.sh), also at a timeout
 #   check_tester.sh cases IMAGE CASES_ROOT shell/...   real cases of a checkout (CASES_ROOT holds shell/); all must run
@@ -16,7 +20,7 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 bt=$(cd "$here/../.." && pwd)
 mode=$1 image=$2; shift 2 || true
-[ -n "$image" ] || { sed -n 2,16p "$0"; exit 2; }
+[ -n "$image" ] || { sed -n 2,20p "$0"; exit 2; }
 work=$(mktemp -d "${QDR_WORK:-/tmp}/check_tester.XXXXXX")
 # QDR_KEEP=DIR: what the crash mode archived goes there (check_analysis.sh reads it)
 trap '[ -z "$QDR_KEEP" ] || [ ! -d "$work/home/ERROR_BACKUP" ] || { mkdir -p "$QDR_KEEP"; mv "$work/home/ERROR_BACKUP" "$work"/tester_*/*.reply.json "$QDR_KEEP/"; }; rm -rf "$work"' EXIT
@@ -42,7 +46,7 @@ tester_advertised_address=check-tester:$port
 regression_container_prefix=${QDR_CONTAINER_PREFIX:-qdr-regression}
 regression_ssh_host=10.9.8.7
 regression_ssh_user=qa
-regression_finish_minutes=3
+regression_finish_minutes=${finish:-3}
 tc_checkout_mode=shared
 CONF
     nice java -Duser.home="$work/home" -cp "$work/classes:$cp" TesterCheck "$work/$port.conf" "$@"
@@ -86,6 +90,30 @@ case "$mode" in
         wait $crash || rc=1
         cat "$work/crash.log"
         [ $rc = 0 ] && echo "CRASH CHECK PASSED" || { echo "CRASH CHECK FAILED"; exit 1; };;
+    cut)
+        tc=$work/tc/shell/_qdr finish=1
+        put() {
+            mkdir -p "$tc/$1/cases"
+            printf '%s\n' '. $init_path/init.sh' 'init test' \
+                'cubrid createdb --db-volume-size=20M --log-volume-size=20M qdrdb en_US.utf8 > /dev/null 2>&1' \
+                'cubrid server start qdrdb' "${@:2}" > "$tc/$1/cases/$1.sh"
+        }
+        core='gcore -o $CUBRID/core $(pgrep -x cub_master | head -n 1) > /dev/null 2>&1; ls -s $CUBRID/core.*'
+        gdb='printf "#!/bin/bash\nsleep 1000\n" > $CUBRID/bin/gdb; chmod +x $CUBRID/bin/gdb'
+        put qdr_gone_inside write_ok "$core" 'cubrid server stop qdrdb' 'cubrid deletedb qdrdb' 'echo the case goes on' 'sleep 600'
+        put qdr_gone_after write_ok "$core" 'head -c 400M /dev/urandom > $CUBRID/fill'
+        put qdr_gdb write_ok "$core" "$gdb"
+        put qdr_gdb_excludes write_ok "$core" "$gdb"
+        put qdr_stop write_ok 'gcore -o $CUBRID/held $(pgrep -x cub_master | head -n 1) > /dev/null 2>&1' \
+            '(while pgrep -x cub_server > /dev/null; do sleep 0.1; done; mv $CUBRID/held.* $CUBRID/core.4711) &' 'echo now hanging' 'sleep 600'
+        put qdr_dots '(while :; do printf .; sleep 0.01; done) &' write_ok
+        c() { echo "shell/_qdr/$1/cases/$1.sh"; }
+        run 18991 "$work/tc" "$image" 1 cut $(c qdr_stop) $(c qdr_gdb_excludes) > "$work/second.log" 2>&1 &
+        rc=0
+        run 18990 "$work/tc" "$image" 1 cut $(c qdr_gone_inside) $(c qdr_gone_after) $(c qdr_dots) $(c qdr_gdb) || rc=1
+        wait $! || rc=1
+        cat "$work/second.log"
+        [ $rc = 0 ] && echo "CUT CHECK PASSED" || { echo "CUT CHECK FAILED"; exit 1; };;
     rerun)
         for n in qdr_rerun qdr_rerun_slow; do
             d=$work/tc/shell/_qdr/$n/cases; mkdir -p "$d"
@@ -109,5 +137,5 @@ case "$mode" in
     cases)
         root=$1; shift
         run 18990 "$root" "$image" 30 ran "$@";;
-    *) sed -n 2,16p "$0"; exit 2;;
+    *) sed -n 2,20p "$0"; exit 2;;
 esac

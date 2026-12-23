@@ -21,8 +21,8 @@ import java.util.logging.Logger;
  * builder (a given image) and the checkout (a given directory) are stand-ins.
  *
  * <p>args: tester.conf casesRoot image timeoutMinutes expect testPath... ; expect is "ran" (every case ran,
- * no fault), "standins", "crash" or "rerun" (the stand-in cases of check_tester.sh behave as designed), "killed" (says
- * when the case runs, for a kill), "leftovers" (nothing of a killed tester is left after removeLeftovers).
+ * no fault), "standins", "crash", "cut" or "rerun" (the stand-in cases of check_tester.sh behave as designed), "killed"
+ * (says when the case runs, for a kill), "leftovers" (nothing of a killed tester is left after removeLeftovers).
  */
 public class TesterCheck {
     public static class Images {
@@ -53,7 +53,7 @@ public class TesterCheck {
         if ("killed".equals(expect)) {
             Thread t = new Thread(() -> {
                 try {
-                    while (containers(config).isEmpty()) Thread.sleep(100);
+                    while (containers(config, "qdr_killed").isEmpty()) Thread.sleep(100);
                     System.out.println("case is running");
                 } catch (Exception e) {
                     e.printStackTrace();
@@ -74,7 +74,9 @@ public class TesterCheck {
                     .put("caseTimeoutMinutes", timeout).put("scratch", "disk").put("crashFullArchives", 1)
                     .put("caseEnv", new JSONObject().put("TEST_BIG_SPACE", "/workspace/runtime/big")));
             if ("rerun".equals(expect)) asRerun(req.getJSONObject("regression"), testPath);
+            if (script.contains("excludes")) req.getJSONObject("regression").put("coreExcludes", "no_such_function\n");
             Path work = Files.createTempDirectory(Paths.get(config.getWorkDir()), "test_");
+            if (script.startsWith("qdr_gone")) removeContainer(config, work, script);
             long t0 = System.currentTimeMillis();
             TestResult r = ex.execute(new TestRequest(req), work, log);
             long wall = System.currentTimeMillis() - t0;
@@ -92,6 +94,8 @@ public class TesterCheck {
                 check(noFault, script + " ran without a system fault");
             } else if (script.startsWith("qdr_core")) {
                 first = crash(config, script, g, reply.getString("status"), result, first);
+            } else if ("cut".equals(expect)) {
+                cut(config, script, g, reply.getString("status"), result);
             } else if ("rerun".equals(expect)) {
                 rerun(repo, script, g, reply.getString("status"));
             } else if (script.equals("qdr_fatal.sh")) {
@@ -156,6 +160,68 @@ public class TesterCheck {
         return first;
     }
 
+    private static volatile boolean archived;
+
+    /**
+     * Removes the case's container once the case goes on after its crash (qdr_gone_inside), or while the archive of the
+     * crash is written (qdr_gone_after).
+     */
+    private static void removeContainer(Config config, Path work, String script) {
+        Thread t = new Thread(() -> {
+            try {
+                while (true) {
+                    Thread.sleep(20);
+                    java.io.File[] dirs = work.toFile().listFiles((d, n) -> n.startsWith("regression_"));
+                    if (dirs == null || dirs.length == 0) continue;
+                    Path out = dirs[0].toPath().resolve("regression");
+                    Path text = out.resolve("result");
+                    if (!Files.exists(text) || !new String(Files.readAllBytes(text), StandardCharsets.UTF_8).contains("NOK found core file on host")) continue;
+                    if (script.startsWith("qdr_gone_inside") && !Files.exists(out.resolve("crash.1.archived"))) continue;
+                    run("docker", "rm", "-f", containers(config, script.replace(".sh", "")).split("\n")[0]);
+                    archived = Files.exists(out.resolve("crash.1.archived"));
+                    return;
+                }
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void cut(Config config, String script, JSONObject g, String status, String result) {
+        String fault = g.optString("fault");
+        boolean ran = fault.isEmpty() && g.optBoolean("caseRan");
+        JSONArray crashes = g.optJSONArray("crashes");
+        String kept = crashes == null ? "no crash" : crashes.getJSONObject(0).getString("kept");
+        String line = ": NOK found core file on host " + config.getRegressionSshHost() + "(";
+        switch (script) {
+            case "qdr_gone_inside.sh":
+            case "qdr_gone_after.sh":
+                boolean inside = script.equals("qdr_gone_inside.sh");
+                check(archived == inside, "the container went " + (inside ? "after the archive was made" : "while the archive was written"));
+                check(ran && "fail".equals(status) && !g.optBoolean("timedOut"), "it is a crash, not a fault");
+                check(result.contains(" : OK") && result.contains(line) && result.contains("PROCESS NAME: [cub_master]") && result.contains("reportShellCoreIssue('"),
+                    "with all of CTP's text");
+                check(kept.equals(inside ? "full" : "none"), "its archive: " + kept);
+                break;
+            case "qdr_gdb.sh":
+                check(ran && "fail".equals(status) && g.optInt("coresFound") == 1 && result.contains(" : OK")
+                    && result.contains(": NOK found core file (CTP's check of it did not finish)"), "a core counts though its stacks never end");
+                break;
+            case "qdr_gdb_excludes.sh":
+                check(!g.optBoolean("caseRan") && fault.contains("after-case check did not finish") && "execution_error".equals(status),
+                    "with an exclusion list it is a fault");
+                break;
+            case "qdr_stop.sh":
+                check(ran && g.optBoolean("timedOut") && "fail".equals(status), "a timeout");
+                check(g.optInt("coresFound") == 1 && result.contains(line) && kept.equals("full"), "the core that came with the stop is found: " + g.opt("coresFound") + ", " + kept);
+                break;
+            default:
+                check(ran && "pass".equals(status) && g.optString("console").contains(".."), "a job that goes on printing changes nothing");
+        }
+    }
+
     /** What a re-run adds: CTP's capture script ($QDR_CAPTURE), a changed answer file and a new file. */
     private static void asRerun(JSONObject regression, String testPath) throws Exception {
         String cases = testPath.substring(0, testPath.lastIndexOf('/') + 1);
@@ -199,16 +265,16 @@ public class TesterCheck {
         check(run("git", "-C", repo.toString(), "status", "--porcelain", "--ignored").isEmpty(), "the checkout the testers share is as it was");
     }
 
-    private static String containers(Config config) throws Exception {
-        return run("docker", "ps", "-aq", "--filter", "name=" + config.getRegressionContainerPrefix() + "_.*qdr_killed").trim();
+    private static String containers(Config config, String name) throws Exception {
+        return run("docker", "ps", "-aq", "--filter", "name=" + config.getRegressionContainerPrefix() + "_.*" + name).trim();
     }
 
     private static void leftovers(Config config, RegressionExecutor ex, Logger log) throws Exception {
-        check(!containers(config).isEmpty(), "the killed tester left its container");
+        check(!containers(config, "qdr_killed").isEmpty(), "the killed tester left its container");
         String[] dirs = Paths.get(config.getWorkDir()).toFile().list((d, n) -> n.startsWith("test_"));
         check(dirs.length == 1, "and a work directory");
         check(ex.removeLeftovers(log), "the next tester looks");
-        check(containers(config).isEmpty(), "the container is gone");
+        check(containers(config, "qdr_killed").isEmpty(), "the container is gone");
         dirs = Paths.get(config.getWorkDir()).toFile().list((d, n) -> n.startsWith("test_"));
         check(dirs.length == 0, "the work directory too, with root's files in it");
         end();
