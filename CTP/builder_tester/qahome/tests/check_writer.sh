@@ -5,10 +5,12 @@
 #   check_writer.sh faults    lost connections and lost answers at every statement: no row lost, none twice?
 #   check_writer.sh replay    real finished runs (QDR_SAMPLES/run_*.jsonl) through the writer: equal to CTP's rows?
 #   check_writer.sh import    a local QAHome imports the replayed runs: same failures, same new/old marks as production?
+#   check_writer.sh pages     its pages for these runs: Function tab, failure list, case pages, crash links as in the rows?
 #   check_writer.sh all
 #
 # Needs (environment or local.env): QDR_CTP (a CTP develop tree), QDR_DB_URL; for replay and import QDR_SAMPLES;
-# for import a running local_qahome.sh (QDR_QAHOME_PORT) and the rows of an earlier "replay".
+# for import and pages a running local_qahome.sh (QDR_QAHOME_PORT) and the rows of an earlier "replay" (and "import").
+# Every mode but pages replaces the rows the others left.
 here=$(cd "$(dirname "$0")" && pwd)
 [ -f "${QDR_LOCAL_ENV:-$here/local.env}" ] && . "${QDR_LOCAL_ENV:-$here/local.env}"
 : "${QDR_CTP:?}" "${QDR_DB_URL:?}"
@@ -40,5 +42,8 @@ esac
 case "$1" in
     import|all) run ImportCheck || rc=1;;
 esac
-case "$1" in ctp|faults|replay|import|all) ;; *) sed -n '2,9p' "$0"; exit 2;; esac
+case "$1" in
+    pages|all) run PageCheck || rc=1;;
+esac
+case "$1" in ctp|faults|replay|import|pages|all) ;; *) sed -n '2,10p' "$0"; exit 2;; esac
 exit $rc

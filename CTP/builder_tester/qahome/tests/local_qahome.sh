@@ -85,6 +85,10 @@ if left:
     raise SystemExit('production addresses left: %r' % left)
 PY
 
+    # the error page names its cause
+    sed -i -e '3a <%@ taglib prefix="ww" uri="/webwork"%>' \
+        -e 's#^\(\s*\)${message}#\1${message}<pre id="cause"><ww:property value="exceptionStack"/></pre>#' "$root/WEB-INF/jsp/error.jsp"
+
     cp -a "$QDR_TOMCAT/conf/." "$inst/conf/"
     QDR_INST=$inst python3 - <<'PY'
 import io, os, re
