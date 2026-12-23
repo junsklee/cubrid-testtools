@@ -126,9 +126,10 @@ public class FaultsE2E extends LabClient {
         String c = napAt(1);
         lab("tester", "kill", "1");
         check(containers(1).contains(c), "its container runs on without it: " + containers(1));
-        lab("tester", "start", "1");
-        check(!containers(1).contains(c), "the restarted tester removes it: " + containers(1));
-        check(read(new File(lab, "log/tester1.log")).contains(" left behind: shell/_qdr/" + caseOf(c) + "/cases/" + caseOf(c) + ".sh"), "and names the case in its log");
+        lab("tester", "start", "1"); // it answers at once, and clears away beside its cases
+        String named = " left behind: shell/_qdr/" + caseOf(c) + "/cases/" + caseOf(c) + ".sh";
+        waitFor("the restarted tester has removed it, and names the case in its log", 30,
+            () -> !containers(1).contains(c) && read(new File(lab, "log/tester1.log")).contains(named));
         r.end("a tester restarted");
         check(ran(c) == 2, "its case " + caseOf(c) + " ran again: " + asked());
         check(r.faults(1) >= 1 && !r.line("System fault").contains("another process"),

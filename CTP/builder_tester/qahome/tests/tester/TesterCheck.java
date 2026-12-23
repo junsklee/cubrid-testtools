@@ -114,8 +114,8 @@ public class TesterCheck {
                 check("full".equals(g.getJSONArray("crashes").getJSONObject(0).getString("kept")), "its archive is kept: " + g.opt("crashes"));
             } else if (script.equals("qdr_sleepy.sh")) {
                 check(noFault && g.optBoolean("timedOut") && "fail".equals(reply.getString("status")), "a timeout, no fault");
-                check(g.optString("console").contains("now hanging") && !g.optString("console").contains("never printed"),
-                    "the console up to the timeout");
+                check(g.optString("console").contains("now hanging") && !g.optString("console").contains("never printed")
+                    && !g.optString("console").contains("Killed"), "the console up to the timeout, and not a word of the shell that was killed");
                 check(wall < (timeout + 2) * 60_000L, "ended soon after its timeout: " + wall + " ms");
             }
             com.navercorp.cubridqa.builder.tester.SafeIo.deleteDirectory(work.toFile());
