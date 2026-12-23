@@ -173,7 +173,10 @@ public class EndToEnd extends LabClient {
             check(new File(m.group(3) + ".tar.gz").getCanonicalPath().equals(there.getCanonicalPath()), name + ": the text has its whole path: " + m.group(3));
             check(there.isFile(), name + ": the archive of " + m.group(1) + " is there after the container is gone: " + there.getName() + " (" + there.length() / 1024 + " KB)");
             String list = sh("tar", "tzf", there.getPath());
-            check(name.equals("fatal") || Pattern.compile("(?m)/core\\.\\d+$").matcher(list).find(), name + ": the archive holds the core");
+            if (name.equals("crash")) {
+                check(Pattern.compile("(?m)/core\\.\\d+$").matcher(list).find(), "crash: the archive holds the core");
+                check(t.contains("', '" + m.group(3).replaceAll(".*/", "") + "', '" + m.group(1) + "', "), "crash: the link names this archive and this host");
+            }
             check(list.contains("CUBRID/") && list.contains(name + ".sh"), name + ": and CUBRID with its logs, and the case");
         }
         check(full("crash").contains("REPORT ISSUE FOR BELOW CRASH") && full("crash").contains("reportShellCoreIssue"), "the crash has the link that files an issue");
