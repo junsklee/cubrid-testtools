@@ -83,7 +83,8 @@ public final class RunnerConfig {
         category = need(env, "BUILD_SCENARIOS", "shell|shell_debug");
         String url = env.getOrDefault("url", "").trim();
         if (url.isEmpty()) url = env.getOrDefault("BUILD_URLS", "").trim();
-        packageUrl = check("url (BUILD_URLS)", url, "https?://[^\\s'\"\\\\$`]+\\.tar\\.gz");
+        // The daily messages name the installer (.sh); the store has the same build beside it as .tar.gz, which testers take
+        packageUrl = check("url (BUILD_URLS)", url, "https?://[^\\s'\"\\\\$`]+\\.(sh|tar\\.gz)").replaceFirst("\\.sh$", ".tar.gz");
         msgId = need(env, "MSG_ID", "[A-Za-z0-9][A-Za-z0-9_.-]{0,99}");
         if (!env.getOrDefault("TC_PIN_ERROR", "").trim().isEmpty()) {
             throw new IllegalArgumentException("TC_PIN_ERROR is set: init.sh could not decide the testcase commits (consumer log)");

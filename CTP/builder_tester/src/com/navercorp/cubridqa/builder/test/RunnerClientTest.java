@@ -248,7 +248,7 @@ public class RunnerClientTest {
         bad(RunnerConfig.TC_PIN_VAR, "", RunnerConfig.TC_PIN_VAR + " is not set");
         bad(RunnerConfig.TC_PIN_VAR, "e027a9fb", "not valid");
         bad("BUILD_SCENARIOS", "sql", "BUILD_SCENARIOS");
-        bad("url", "http://store/CUBRID-11.5.0.3390-d0cfb4d-Linux.x86_64.sh", "url");
+        bad("url", "http://store/CUBRID-11.5.0.3390-d0cfb4d-Linux.x86_64.rpm", "url");
         bad("MSG_ID", "../x", "MSG_ID");
         bad("BUILD_ID", "11.5.0.3390-d0cfb4d;x", "BUILD_ID");
         badConf("testers", "", "testers");
@@ -263,6 +263,11 @@ public class RunnerClientTest {
         e.remove("url");
         e.put("BUILD_URLS", "http://store/p.tar.gz");
         check(RunnerConfig.of(conf(), e).packageUrl.equals("http://store/p.tar.gz"), "config: BUILD_URLS when url is not set");
+        // as the producer's daily messages have it
+        e.put("url", "http://192.0.2.1:8080/REPO_ROOT/store_01/11.4.0.1712-33bde29/drop/CUBRID-11.4.0.1712-33bde29-Linux.x86_64-debug.sh");
+        check(RunnerConfig.of(conf(), e).packageUrl.equals(
+            "http://192.0.2.1:8080/REPO_ROOT/store_01/11.4.0.1712-33bde29/drop/CUBRID-11.4.0.1712-33bde29-Linux.x86_64-debug.tar.gz"),
+            "config: the installer's name stands for the package beside it: " + RunnerConfig.of(conf(), e).packageUrl);
         Properties p = conf();
         p.setProperty("max_per_tester", "12");
         check(RunnerConfig.of(p, env()).request("s1", Arrays.asList("x"), Arrays.asList("a:1"), false).getJSONObject("regression").getInt("maxPerTester") == 12,
