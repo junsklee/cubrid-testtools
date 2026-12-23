@@ -25,6 +25,7 @@
 # Editor/IDE settings
 .idea/
 .vscode/
+.cursor/
 *.iml
 .classpath
 .project
