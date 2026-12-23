@@ -83,9 +83,9 @@ public final class RegressionScript {
         s.append("QDR_EXIT=$?\n");
         s.append("printf '\\n@@QDR-END %s %s@@\\n' '").append(token).append("' \"$QDR_EXIT\"\n");
 
-        // The text so far, should the after-case check never end
-        String save = "if [ -f '" + result + "' ]; then cat '" + result + "' > \"$QDR_OUT/" + RESULT_FILE + "\"; else rm -f \"$QDR_OUT/"
-            + RESULT_FILE + "\"; fi\n";
+        // The text so far, should the after-case check never end. Whole or not at all: a crash may be in the one before
+        String save = "if [ -f '" + result + "' ]; then cat '" + result + "' > \"$QDR_OUT/" + RESULT_FILE + ".new\" && mv -f \"$QDR_OUT/"
+            + RESULT_FILE + ".new\" \"$QDR_OUT/" + RESULT_FILE + "\"; else rm -f \"$QDR_OUT/" + RESULT_FILE + "\"; fi\n";
         s.append(save);
         // What the servers say of a full disk, for the tester, which reads this output (RegressionConsole)
         s.append("grep -arsE -m 1 '").append(RegressionHealth.DISK_FULL).append("' \"$CUBRID/log\" 2>/dev/null | head -c 1000\n");

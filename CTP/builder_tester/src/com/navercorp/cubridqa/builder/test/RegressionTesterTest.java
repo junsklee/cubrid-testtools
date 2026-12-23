@@ -644,6 +644,24 @@ public class RegressionTesterTest {
             check(a.crashes.length() == 1 && a.crashes.getJSONObject(0).getString("kept").equals("none"), "without an archive: " + a.crashes);
         }
 
+        // while the script writes the whole result down once more, after the check
+        Container last = new Container(root.resolve("last"));
+        write(last.cases.resolve("x.sh"), after);
+        script(last.root.resolve("bin/cat"), "if [ \"$1\" = x.result ] && [ -f " + last.out + "/crash.1.archived ]; then touch " + last.root
+            + "/saving; sleep 600; fi\nexec /bin/cat \"$@\"\n");
+        last.ctp("");
+        CaseCrashes archived = last.crashes(3);
+        Process ending = last.start();
+        await("the last words", () -> {
+            archived.poll();
+            return Files.exists(last.root.resolve("saving"));
+        });
+        last.gone();
+        ending.waitFor();
+        RegressionAnswer l = last.answer(archived);
+        check(l.console.ended() && !l.console.done() && l.fault() == null && l.crashes.getJSONObject(0).getString("kept").equals("full")
+            && shown(l).hasCore() && l.result.contains("x-1 : OK"), "the text from before stays: " + l.fault() + " [" + l.result + "]");
+
         // after a crash inside the case, in the rest of the case
         Container rest = new Container(root.resolve("rest"));
         write(rest.cases.resolve("x.sh"), inside);
