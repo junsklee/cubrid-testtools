@@ -485,6 +485,20 @@ public class EnvScriptFactory {
                                                      String ctpHome, String testcaseMountPoint, String customShellScript,
                                                      List<CustomAttachment> customAttachments, boolean customOnlyMode, String requestId,
                                                      boolean sharedCheckout) {
+        StringBuilder script = optimizedSetup(testName, expectedBuildVersion, relativeTestDir, ctpHome, testcaseMountPoint,
+            customOnlyMode, requestId, sharedCheckout);
+        appendRunAndCopyResult(script, testScript, customShellScript, customAttachments);
+        return script.toString();
+    }
+
+    /**
+     * The first part of an optimized Docker script: the testcase directory, the preinstalled CUBRID, a
+     * private databases directory and a writable overlay of the testcase tree. The case itself is not run.
+     * The regression executor uses it too.
+     */
+    static StringBuilder optimizedSetup(String testName, String expectedBuildVersion, String relativeTestDir,
+                                        String ctpHome, String testcaseMountPoint, boolean customOnlyMode, String requestId,
+                                        boolean sharedCheckout) {
         String normalizedRelativeDir = normalizeRelativeDir(relativeTestDir);
         String initPath = ctpHome + "/shell/init_path";
         String testcaseRoot = (testcaseMountPoint == null || testcaseMountPoint.trim().isEmpty())
@@ -673,9 +687,7 @@ public class EnvScriptFactory {
         script.append("if [ ! -f \"$CUBRID_DATABASES/databases.txt.sample\" ] && [ -f \"$CUBRID/databases/databases.txt.sample\" ]; then\n");
         script.append("  cp \"$CUBRID/databases/databases.txt.sample\" \"$CUBRID_DATABASES/databases.txt.sample\"\n");
         script.append("fi\n\n");
-
-        appendRunAndCopyResult(script, testScript, customShellScript, customAttachments);
-        return script.toString();
+        return script;
     }
 
     private static void appendRunAndCopyResult(StringBuilder script, String testScript, String customShellScript,
