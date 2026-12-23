@@ -214,11 +214,10 @@ public class Tester {
             testOrchestrator.setSqlBatchDockerExecutor(new com.navercorp.cubridqa.builder.exec.SqlBatchDockerExecutor(
                 config, buildCache, sqlTcSync, imageBuilder, ctpProvisioner));
         }
+        com.navercorp.cubridqa.builder.exec.RegressionExecutor regressionExecutor = null;
         if (useDocker && !config.isVmMode()) {
             // Cases of a regression run (docs/QAHOME_REGRESSION.md): their own executor, no fallback
-            com.navercorp.cubridqa.builder.exec.RegressionExecutor regressionExecutor =
-                new com.navercorp.cubridqa.builder.exec.RegressionExecutor(config, buildCache, shellTcSync, imageBuilder, ctpProvisioner);
-            regressionExecutor.startHousekeeping(logger);
+            regressionExecutor = new com.navercorp.cubridqa.builder.exec.RegressionExecutor(config, buildCache, shellTcSync, imageBuilder, ctpProvisioner);
             testOrchestrator.setRegressionExecutor(regressionExecutor);
         }
         if (config.isVmMode()) {
@@ -272,6 +271,10 @@ public class Tester {
         this.server = HttpServer.create(bindAddress.isEmpty()
             ? new InetSocketAddress(config.getTesterPort())
             : new InetSocketAddress(bindAddress, config.getTesterPort()), 0);
+        if (regressionExecutor != null) {
+            // Now that the port is ours: a second tester started by mistake would remove the cases of the running one
+            regressionExecutor.startHousekeeping(logger);
+        }
         this.server.createContext("/test", testHandler);
         this.server.createContext("/health", healthHandler);
         this.server.createContext("/score", scoreHandler);

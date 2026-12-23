@@ -1,5 +1,6 @@
 package com.navercorp.cubridqa.builder.test;
 
+import com.navercorp.cubridqa.builder.Tester;
 import com.navercorp.cubridqa.builder.cache.BuildCache;
 import com.navercorp.cubridqa.builder.config.Config;
 import com.navercorp.cubridqa.builder.exec.MemoryEviction;
@@ -12,6 +13,8 @@ import com.navercorp.cubridqa.builder.tester.TestResult;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.net.BindException;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -37,6 +40,7 @@ public class RegressionExecutorTest {
         Path root = Files.createTempDirectory("regression_executor_test");
         try {
             killedBeforeDockerRun(root.resolve("killed"));
+            secondTester(root.resolve("second"));
             evictedOnlyWhileItRuns(root.resolve("evicted"));
             noCheckout(root.resolve("checkout"));
         } finally {
@@ -65,6 +69,7 @@ public class RegressionExecutorTest {
         write(dir.resolve("container.sh"), container);
         write(dir.resolve("bin/docker"), "#!/bin/bash\ncd " + dir + "\necho \"$*\" >> docker.log\ncase \"$1\" in\n"
             + "info) echo /;;\n"
+            + "ps) [ ! -f ps ] || cat ps;;\n"
             + "stats) [ ! -f name ] || echo \"$(cat name)|5%|500MiB / 1GiB|0B / 0B|0B / 0B\";;\n"
             + "run)\n"
             + "  W=$(printf '%s\\n' \"$@\" | sed -n 's|:/workspace$||p'); T=$(sed -n \"s/^printf '@@QDR-START.* '\\(.*\\)'$/\\1/p\" $W/run_test.sh)\n"
@@ -148,6 +153,21 @@ public class RegressionExecutorTest {
             s.filter(p -> p.getFileName().toString().startsWith("regression_")).forEach(all::add);
         }
         return all;
+    }
+
+    /** A tester started by mistake while another one has its port leaves that one's cases alone. */
+    private static void secondTester(Path dir) throws Exception {
+        stage(dir, "");
+        write(dir.resolve("ps"), "cafe01 another-process\n");
+        Path work = Files.createDirectories(dir.resolve("work/test_1/regression_1"));
+        try (ServerSocket first = new ServerSocket(0)) {
+            write(dir.resolve("tester.conf"), text(dir.resolve("tester.conf")) + "tester_port=" + first.getLocalPort() + "\n");
+            write(work.resolve(".regression_owner"), new JSONObject().put("tester", "executor-test:18990").put("process", "another").toString());
+            check(run("start", dir) == 3, "the port is taken");
+        }
+        check(!text(dir.resolve("docker.log")).contains("rm -f") && Files.exists(work), "it ends no case: " + text(dir.resolve("docker.log")));
+        check(run("start", dir) == 0, "the port is free");
+        check(text(dir.resolve("docker.log")).contains("rm -f cafe01\n") && !Files.exists(work), "now they are left behind, and go");
     }
 
     // ------------------------------------------------------------------ memory eviction
@@ -235,6 +255,17 @@ public class RegressionExecutorTest {
             case "next": {
                 RegressionExecutor next = executor(dir, () -> { });
                 if (!next.removeLeftovers(LOG)) throw new AssertionError("Docker did not answer");
+                break;
+            }
+            case "start": {
+                System.setProperty("tester.project.root", dir.toString());
+                try {
+                    new Tester(new Config(dir.resolve("tester.conf").toString()));
+                } catch (BindException e) {
+                    Thread.sleep(1000);
+                    System.exit(3);
+                }
+                for (int i = 0; i < 200 && Files.exists(dir.resolve("work/test_1")); i++) Thread.sleep(50);
                 break;
             }
             case "evict":
