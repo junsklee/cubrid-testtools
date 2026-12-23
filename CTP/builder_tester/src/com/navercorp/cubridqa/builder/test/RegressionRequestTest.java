@@ -434,6 +434,27 @@ public class RegressionRequestTest {
         check(packed.setLastModified(System.currentTimeMillis() - 15 * 24 * 60 * MIN), "age it more");
         all.tidy(System.currentTimeMillis());
         check(!packed.exists() && ask(all, "four-days", 0).getString("state").equals("not_found"), "and deleted after two weeks");
+
+        // what cannot be packed or unpacked to the end leaves nothing half done
+        plain = home.resolve("fresh.jsonl").toFile();
+        packed = home.resolve("fresh.jsonl.gz").toFile();
+        File part = home.resolve("fresh.jsonl.part").toFile();
+        Files.createDirectories(packed.toPath().resolve("in the way"));
+        check(plain.setLastModified(old), "age the last one");
+        all.tidy(System.currentTimeMillis());
+        check(plain.isFile() && !part.exists(), "not packed");
+        Files.delete(packed.toPath().resolve("in the way"));
+        Files.delete(packed.toPath());
+        all.tidy(System.currentTimeMillis());
+        byte[] whole = Files.readAllBytes(packed.toPath());
+        Files.write(packed.toPath(), java.util.Arrays.copyOf(whole, whole.length - 12));
+        String failed = null;
+        try {
+            ask(all, "fresh", 0);
+        } catch (java.io.IOException e) {
+            failed = e.toString();
+        }
+        check(failed != null && packed.isFile() && !plain.exists() && !part.exists(), "not unpacked: " + failed);
     }
 
     // ------------------------------------------------------------------

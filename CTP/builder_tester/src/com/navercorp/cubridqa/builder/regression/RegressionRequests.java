@@ -225,16 +225,20 @@ public final class RegressionRequests {
 
     private void pack(File file) throws IOException {
         Path part = dir.resolve(file.getName() + ".part");
-        try (InputStream in = Files.newInputStream(file.toPath());
-             OutputStream out = new GZIPOutputStream(Files.newOutputStream(part))) {
-            byte[] buffer = new byte[1 << 16];
-            int n;
-            while ((n = in.read(buffer)) > 0) {
-                out.write(buffer, 0, n);
+        try {
+            try (InputStream in = Files.newInputStream(file.toPath());
+                 OutputStream out = new GZIPOutputStream(Files.newOutputStream(part))) {
+                byte[] buffer = new byte[1 << 16];
+                int n;
+                while ((n = in.read(buffer)) > 0) {
+                    out.write(buffer, 0, n);
+                }
             }
+            Files.setLastModifiedTime(part, Files.getLastModifiedTime(file.toPath()));
+            Files.move(part, dir.resolve(file.getName() + ".gz"), StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(part);     // the disk is full
         }
-        Files.setLastModifiedTime(part, Files.getLastModifiedTime(file.toPath()));
-        Files.move(part, dir.resolve(file.getName() + ".gz"), StandardCopyOption.REPLACE_EXISTING);
         Files.delete(file.toPath());
     }
 
@@ -247,8 +251,10 @@ public final class RegressionRequests {
         Path part = dir.resolve(file.getName() + ".part");
         try (InputStream in = new GZIPInputStream(Files.newInputStream(packed))) {
             Files.copy(in, part, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(part, file.toPath(), StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(part);
         }
-        Files.move(part, file.toPath(), StandardCopyOption.ATOMIC_MOVE);
         Files.delete(packed);
     }
 
