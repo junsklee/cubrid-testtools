@@ -3,7 +3,7 @@
 # but the size: CTP's consumer, the runner, a Builder, two testers, the build's package in containers, QAHome with its
 # import, its pages and its rerun button (tester/EndToEnd.java). Thirteen small cases with one known outcome each
 # (lab/cases.sh: passes, failures, a flaky one, a hang, a crash, exclusions) and four real ones.
-# Four minutes, and one more when the build's image is not there yet. At most two containers at a time.
+# Eight minutes, and one more when the build's image is not there yet. At most two containers at a time.
 #
 # Needs what lab.sh needs, a running test database and local_qahome.sh, Docker, and:
 #   QDR_PACKAGES   directory with CUBRID-<QDR_BUILD>-Linux.x86_64[-debug].tar.gz
@@ -27,8 +27,7 @@ bash "$here/lab.sh" build "$QDR_BUILD" "$QDR_ENGINE" "$QDR_PACKAGES"
 bash "$here/lab.sh" builder start
 bash "$here/lab.sh" tester start 1
 bash "$here/lab.sh" tester start 2
-limit=1   # for "hang"; the crash of a debug build takes most of a minute on a busy machine
-[ "$category" = shell ] || limit=2
+limit=3   # minutes. For "hang", which runs twice; the archive of "crash" is written inside the case and takes one or two on a busy machine
 bash "$here/lab.sh" conf testers=127.0.0.1:18191,127.0.0.1:18192 case_timeout_minutes=$limit lease_minutes=5 infra_wait_minutes=5 tester_wait_minutes=1
 cp=$(cat "$lab/classes/bt.cp"):$lab/ctp/common/lib/cubrid_jdbc.jar
 mkdir -p "$lab/e2e" "$lab/pages"
