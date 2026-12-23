@@ -842,6 +842,7 @@ public class QahomeRunnerTest {
 
     static void neverPlaced() throws Exception {
         Run r = new Run("msg-unplaced", new Properties());
+        r.timing.infraWaitMs = 8_000;
         try {
             r.builder.plan.add("lost");
             r.builder.neverPlaced.add("lost");
@@ -861,6 +862,7 @@ public class QahomeRunnerTest {
         Run r = new Run("msg-import", new Properties());
         try {
             r.importWorks = false;
+            r.timing.infraWaitMs = 5_000;
             QahomeRunner.Outcome o = r.go();
             check(o == QahomeRunner.Outcome.IMPORT_FAILED && r.imports.get() > 3, "import fails: tried again and again, then said so: " + o + " " + r.imports.get());
             check(r.report().contains("\nWhy: the import did not go through for ") && r.report().contains("(no answer: Connection refused); call it by hand once: http://qahome/"),
