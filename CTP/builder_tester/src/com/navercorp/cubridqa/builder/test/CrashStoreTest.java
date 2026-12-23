@@ -55,6 +55,7 @@ public class CrashStoreTest {
             new CrashStoreTest(root).names();
             new CrashStoreTest(root).fullDisk();
             new CrashStoreTest(root).tooLittleToDelete();
+            new CrashStoreTest(root).afterAStart();
             new CrashStoreTest(root).retention();
             new CrashStoreTest(root).restart();
             new CrashStoreTest(root).lostArchives();
@@ -254,6 +255,11 @@ public class CrashStoreTest {
         asked = 59 * 60 + 59;
         Case c = crash(s, "r", "/opt/cubrid/core.1", "g()");
         check(c.claim.name.equals("AUTO_11.5.0.2856-1b26459_20261224_110000"), "over the hour: " + c.claim.name);
+        CrashStore.Claim noVersion = s.ask("r", 3, "AUTO__20261224_120000", 1, null, work, "t");
+        check(noVersion.name.equals("AUTO__20261224_120000") && s.ask("r", 3, "AUTO__20261224_120000", 1, null, work, "t").name.equals("AUTO__20261224_120001"),
+            "without a version in it, too");
+        archive(work, noVersion.name);
+        check(s.finish(noVersion, work, true).getString("kept").equals("full") && store().names().contains(noVersion.name), "and a new process knows it");
         CrashStore.Claim odd = s.ask("r", 3, "AUTO__x", 1, result("AUTO__x", "/a/core.1", "h()"), work, "t");
         check(odd.name.equals("AUTO__x"), "a name without a time stays");
         check(archives().contains("AUTO_11.5.0.2856-1b26459_20261224_100000.tar.gz"), "nothing overwritten");
@@ -323,6 +329,23 @@ public class CrashStoreTest {
         now.addAndGet(16 * DAY);
         s.sweep();
         check(archives().isEmpty(), "old ones go all the same");
+    }
+
+    /** A new tester process does not know which runs are going. */
+    private void afterAStart() throws Exception {
+        CrashStore s = store();
+        done(s, crash(s, "r", "/opt/cubrid/core.1", "f()"));
+        now.addAndGet(4 * HOUR);
+        s.seen("r");
+        CrashStore again = store();
+        disk.set(20 * GB);
+        again.sweep();
+        now.addAndGet(2 * HOUR);
+        again.sweep();
+        check(archives().size() == 1, "nothing goes for space in the first 3 hours");
+        now.addAndGet(HOUR + 1);
+        again.sweep();
+        check(archives().isEmpty(), "then it does");
     }
 
     private void retention() throws Exception {

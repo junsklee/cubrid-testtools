@@ -52,7 +52,8 @@ public final class CrashStore {
     /** The key of a crash without a core: it has no SUMMARY, its first FATAL ERROR line stands in. */
     private static final String FATAL = "FATAL ERROR";
 
-    private static final Pattern NAME = Pattern.compile("(AUTO_[A-Za-z0-9_.-]+_)([0-9]{8}_[0-9]{6})");
+    /** The version in it is empty when cubrid_rel gave CTP none. */
+    private static final Pattern NAME = Pattern.compile("(AUTO_[A-Za-z0-9_.-]*_)([0-9]{8}_[0-9]{6})");
     /** do_save_snapshot_by_type: a failed recovery or checkdb, archived without a core. */
     private static final Pattern SNAPSHOT = Pattern.compile("AUTO_([A-Z]+(?:-[A-Z]+)*)_.*");
     private static final Pattern LINK = Pattern.compile(
@@ -150,6 +151,7 @@ public final class CrashStore {
     /** run|key -> names of the full archives being written now */
     private final Map<String, List<String>> writing = new HashMap<>();
     private final Map<String, Long> lastSeen = new HashMap<>();
+    private final long started;
     private boolean saidTooLittle;
     private long reservedBytes;
     private boolean opened;
@@ -170,6 +172,7 @@ public final class CrashStore {
         this.floorBytes = floorBytes;
         this.space = space;
         this.clock = clock;
+        this.started = clock.getAsLong();
         this.log = log;
         if (Files.exists(own)) {
             open();
@@ -560,7 +563,8 @@ public final class CrashStore {
         List<Kept> over = new ArrayList<>();
         long bytes = 0;
         for (Kept k : archives.values()) {
-            if (going(k.run, k.at, now)) continue;
+            // after a start nobody knows which runs are going
+            if (going(k.run, Math.max(k.at, started), now)) continue;
             over.add(k);
             bytes += k.bytes;
         }
