@@ -66,4 +66,20 @@ public final class CaseRow {
     public boolean core() {
         return core;
     }
+
+    public boolean timedOut() {
+        return timedOut;
+    }
+
+    public int retryCount() {
+        return retryCount;
+    }
+
+    public String envNode() {
+        return envNode;
+    }
+
+    public String resultCont() {
+        return resultCont;
+    }
 }
