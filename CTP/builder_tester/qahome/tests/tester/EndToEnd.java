@@ -97,8 +97,9 @@ public class EndToEnd extends LabClient {
         check(one("select category || ' ' || test_build || ' ' || os || ' ' || version from shell_main where msg_id=?", msg).equals(category + " " + build + " linux 64bits"),
             "shell_main " + main + " is " + category + " of " + build);
         String comment = one("select comment from shell_main where msg_id=?", msg);
-        check(comment.replaceAll("(?m)^tester 127\\.0\\.0\\.1:1819[12]: core files are not found there .*$", "").trim().isEmpty(),
-            "shell_main's comment says that this machine hides core files, and nothing else: " + comment);
+        check(comment.contains("tester 127.0.0.1:18191: ") && comment.replaceAll("(?m)^tester 127\\.0\\.0\\.1:1819([12]): core files are not found there \\(.*\\): "
+                + "crashes only through FATAL ERROR lines; QAHome may not find its crash archives \\(127\\.0\\.0\\.\\1 is a loopback address; .*\\)$", "").trim().isEmpty(),
+            "shell_main's comment says that this machine hides core files and the lab's links lead nowhere, and nothing else: " + comment);
         check(retried(main).equals(twice), "first failures in shell_retry_log: " + retried(main));
         check(imports(main) == 1, "imported once");
         String verify = one("select id from verify_main where src_tb='shell_main' and src_id=?", String.valueOf(main));
