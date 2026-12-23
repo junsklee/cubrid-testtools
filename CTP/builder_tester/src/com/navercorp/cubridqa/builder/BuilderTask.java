@@ -268,9 +268,9 @@ public class BuilderTask {
             
             if (buildOnly) {
                 if (prNumber != null) {
-                    taskLogger.info(String.format("Build-only mode: PR #%d (local build + upload)", prNumber));
+                    taskLogger.info(String.format("Build-only mode: PR #%d (CI package or local build, then upload)", prNumber));
                 } else {
-                    taskLogger.info(String.format("Build-only mode: %d commit(s) (local build + upload)", commits.length()));
+                    taskLogger.info(String.format("Build-only mode: %d commit(s) (CI package or local build, then upload)", commits.length()));
                 }
             } else if (officialVersions != null) {
                 taskLogger.info(String.format("Testing %d official build(s) with %d tests across %d tester node(s)",
@@ -357,7 +357,7 @@ public class BuilderTask {
                 this.commitTimestamps = orderInfo.commitTimestamps;
             }
 
-            this.ciBuildsMode = resolveCiBuildsMode(buildOnly, prNumber != null);
+            this.ciBuildsMode = resolveCiBuildsMode(prNumber != null);
 
             this.currentPhase = "building";
             Map<String, String> builtPackages;
@@ -3930,18 +3930,18 @@ public class BuilderTask {
 
     /**
      * ciBuilds as it applies to this request. CI packages are builds of a commit's own tree, so
-     * they stand in for checkout-mode commits and PR heads; a baseline cherry-pick builds another
-     * tree, a build-only request uploads Builder packages, and official builds are not built.
+     * they stand in for checkout-mode commits and PR heads, in build-only requests too (uploaded as
+     * cubrid_<sha>.tar.gz with CUBRID/ at its root, like a Builder package); a baseline cherry-pick
+     * builds another tree, and official builds
+     * are not built. ciBuilds=off (Skip CI Builds) builds every commit on the Builder.
      */
-    private String resolveCiBuildsMode(boolean buildOnly, boolean pullRequest) {
+    private String resolveCiBuildsMode(boolean pullRequest) {
         String mode = CiBuilds.parseMode(request.opt(CiBuilds.REQUEST_FIELD), config.getCiBuildsDefault());
         if (CiBuilds.OFF.equals(mode) || officialVersions != null) {
             return CiBuilds.OFF;
         }
         String notApplicable = null;
-        if (buildOnly) {
-            notApplicable = "build-only requests upload Builder packages";
-        } else if (!pullRequest && !COMMIT_BUILD_MODE_CHECKOUT.equals(commitBuildMode)) {
+        if (!pullRequest && !COMMIT_BUILD_MODE_CHECKOUT.equals(commitBuildMode)) {
             notApplicable = "commitBuildMode " + commitBuildMode + " builds each commit on a baseline, not its own tree";
         }
         if (notApplicable != null) {

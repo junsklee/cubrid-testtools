@@ -220,7 +220,7 @@
                 <div class="build-only-header">
                     <label class="form-label">
                         Build-only Upload
-                        <span class="info-icon" title="Builds selected commit(s) locally and uploads cubrid_<sha>.tar.gz via SFTP."><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="6.6"/><path d="M8 7.3v4.2" stroke-linecap="round"/><circle cx="8" cy="4.5" r="0.95" fill="currentColor" stroke="none"/></svg></span>
+                        <span class="info-icon" title="Uploads cubrid_<sha>.tar.gz of each selected commit via SFTP: GHA CI's stored package when CI built the commit, otherwise a build made here."><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="6.6"/><path d="M8 7.3v4.2" stroke-linecap="round"/><circle cx="8" cy="4.5" r="0.95" fill="currentColor" stroke="none"/></svg></span>
                     </label>
                 </div>
                 <label class="toggle-switch" for="buildOnlyToggle">
@@ -229,6 +229,12 @@
                     <span class="toggle-text" style="font-weight: normal;">Build only (skip tests)</span>
                 </label>
                 <div id="buildOnlyFields" class="build-only-fields" style="display: none;">
+                    <div id="buildOnlyCiNote" style="margin-bottom: 0.875rem; padding: 0.6rem 0.75rem; border-left: 3px solid var(--primary); background: var(--primary-soft); font-size: 0.85rem; line-height: 1.45;">
+                        Commits that GHA CI already built (recent <code>develop</code> commits and PR heads) upload CI's stored package, ready in seconds;
+                        other commits are built here. Both unpack to <code>CUBRID/</code>.
+                        Turn on <strong>Skip CI Builds</strong> (Advanced Configuration) to build every commit here,
+                        e.g. for a <code>-O0</code> debug build (CI's debug package is optdebug, <code>-O2</code> with asserts).
+                    </div>
                     <div class="form-row">
                         <div class="form-group">
                             <label class="form-label" for="buildUploadHost">
@@ -475,7 +481,7 @@
                     <div class="form-group" id="skipCiBuildsSection">
                         <label class="form-label">
                             Skip CI Builds
-                            <span class="info-icon" title="By default, a commit or PR head that CUBRID's GHA CI already built is tested on CI's stored package instead of being built here (about 15 s instead of 1-2 min per commit); commits CI has no package of are built as usual.&#10;Turn on to build every commit on the Builder instead.&#10;Debug: CI's debug package is an optdebug build (-O2, asserts on); turn on to test the Builder's own -O0 debug build."><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="6.6"/><path d="M8 7.3v4.2" stroke-linecap="round"/><circle cx="8" cy="4.5" r="0.95" fill="currentColor" stroke="none"/></svg></span>
+                            <span class="info-icon" title="By default, a commit or PR head that CUBRID's GHA CI already built is tested on CI's stored package instead of being built here (about 15 s instead of 1-2 min per commit), and a build-only request uploads that package; commits CI has no package of are built as usual.&#10;Turn on to build every commit on the Builder instead.&#10;Debug: CI's debug package is an optdebug build (-O2, asserts on); turn on to test the Builder's own -O0 debug build."><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="6.6"/><path d="M8 7.3v4.2" stroke-linecap="round"/><circle cx="8" cy="4.5" r="0.95" fill="currentColor" stroke="none"/></svg></span>
                         </label>
                         <label class="toggle-switch" for="skipCiBuildsToggle">
                             <input type="checkbox" id="skipCiBuildsToggle">

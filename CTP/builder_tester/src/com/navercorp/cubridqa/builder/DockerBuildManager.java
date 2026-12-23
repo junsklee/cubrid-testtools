@@ -712,9 +712,9 @@ public class DockerBuildManager {
             writer.println("    return");
             writer.println("  fi");
             writer.println("  if command -v pigz >/dev/null 2>&1; then");
-            writer.println("    tar cf - _install/CUBRID | pigz -1 > \"$dest\"");
+            writer.println("    tar cf - -C _install CUBRID | pigz -1 > \"$dest\"");
             writer.println("  else");
-            writer.println("    tar cf - _install/CUBRID | gzip -1 > \"$dest\"");
+            writer.println("    tar cf - -C _install CUBRID | gzip -1 > \"$dest\"");
             writer.println("  fi");
             writer.println("}");
             writer.println();
@@ -1003,9 +1003,9 @@ public class DockerBuildManager {
             writer.println("    return");
             writer.println("  fi");
             writer.println("  if command -v pigz >/dev/null 2>&1; then");
-            writer.println("    tar cf - _install/CUBRID | pigz -1 > \"$dest\"");
+            writer.println("    tar cf - -C _install CUBRID | pigz -1 > \"$dest\"");
             writer.println("  else");
-            writer.println("    tar cf - _install/CUBRID | gzip -1 > \"$dest\"");
+            writer.println("    tar cf - -C _install CUBRID | gzip -1 > \"$dest\"");
             writer.println("  fi");
             writer.println("}");
             writer.println();
@@ -1275,9 +1275,9 @@ public class DockerBuildManager {
             writer.println("    return");
             writer.println("  fi");
             writer.println("  if command -v pigz >/dev/null 2>&1; then");
-            writer.println("    tar cf - _install/CUBRID | pigz -1 > \"$dest\"");
+            writer.println("    tar cf - -C _install CUBRID | pigz -1 > \"$dest\"");
             writer.println("  else");
-            writer.println("    tar cf - _install/CUBRID | gzip -1 > \"$dest\"");
+            writer.println("    tar cf - -C _install CUBRID | gzip -1 > \"$dest\"");
             writer.println("  fi");
             writer.println("}");
             writer.println();
