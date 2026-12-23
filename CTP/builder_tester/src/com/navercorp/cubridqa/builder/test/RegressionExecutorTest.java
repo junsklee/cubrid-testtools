@@ -6,6 +6,7 @@ import com.navercorp.cubridqa.builder.exec.MemoryEviction;
 import com.navercorp.cubridqa.builder.exec.RegressionExecutor;
 import com.navercorp.cubridqa.builder.git.ShellTcSync;
 import com.navercorp.cubridqa.builder.tester.SafeIo;
+import com.navercorp.cubridqa.builder.tester.TestOrchestrator;
 import com.navercorp.cubridqa.builder.tester.TestRequest;
 import com.navercorp.cubridqa.builder.tester.TestResult;
 import org.json.JSONObject;
@@ -37,6 +38,7 @@ public class RegressionExecutorTest {
         try {
             killedBeforeDockerRun(root.resolve("killed"));
             evictedOnlyWhileItRuns(root.resolve("evicted"));
+            noCheckout(root.resolve("checkout"));
         } finally {
             SafeIo.deleteDirectory(root.toFile());
         }
@@ -114,11 +116,11 @@ public class RegressionExecutorTest {
         return new RegressionExecutor(config, new BuildCache(dir.resolve("work")), cases, new Images(build), null);
     }
 
-    private static TestRequest request() {
-        return new TestRequest(new JSONObject().put("testName", CASE).put("testPath", CASE).put("testScript", "x.sh").put("requestId", "r1")
+    private static JSONObject request() {
+        return new JSONObject().put("testName", CASE).put("testPath", CASE).put("testScript", "x.sh").put("requestId", "r1")
             .put("commit", "unknown").put("commitShort", "unknown").put("buildType", "release")
             .put("buildPackage", "http://localhost/CUBRID-1-Linux.x86_64.tar.gz")
-            .put("regression", new JSONObject().put("run", "run1").put("build", "1").put("caseTimeoutMinutes", 1)));
+            .put("regression", new JSONObject().put("run", "run1").put("build", "1").put("caseTimeoutMinutes", 1));
     }
 
     // ------------------------------------------------------------------ killed before docker run
@@ -187,7 +189,7 @@ public class RegressionExecutorTest {
         watch.setDaemon(true);
         watch.start();
         MemoryEviction.Run run = eviction.begin("the case", 0);
-        TestResult result = executor(dir, () -> { }).execute(request(), Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
+        TestResult result = executor(dir, () -> { }).execute(new TestRequest(request()), Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
         eviction.end(run);
         watch.join(1000);
         System.out.println(result.getStatus() + " " + wrong);
@@ -203,13 +205,31 @@ public class RegressionExecutorTest {
         while (!Files.exists(dir.resolve("phase")) || !text(dir.resolve("phase")).equals(phase + "\n")) Thread.sleep(20);
     }
 
+    // ------------------------------------------------------------------ no checkout
+
+    /** The case's commit is not in the tester's clone and cannot be fetched: the tester's trouble, no result of the case. */
+    private static void noCheckout(Path dir) throws Exception {
+        stage(dir, "");
+        for (String[] git : new String[][] {{"init", "-q"}, {"remote", "add", "origin", "file://" + dir.resolve("away")}}) {
+            List<String> cmd = new ArrayList<>(java.util.Arrays.asList("git", "-C", dir.resolve("cases").toString()));
+            cmd.addAll(java.util.Arrays.asList(git));
+            check(new ProcessBuilder(cmd).inheritIO().start().waitFor() == 0, "git " + git[0]);
+        }
+        check(run("checkout", dir) == 0, "the answer");
+        JSONObject answer = new JSONObject(text(dir.resolve("answer")));
+        JSONObject seen = answer.getJSONObject("regression");
+        check(seen.getString("fault").startsWith("testcase checkout failed: ") && !seen.getBoolean("caseRan")
+            && answer.getString("status").equals("environment_error"), "a system fault: " + answer);
+        check(!Files.exists(dir.resolve("name")), "no container ran");
+    }
+
     // ------------------------------------------------------------------ in the process of a step
 
     private static void step(String step, Path dir) throws Exception {
         switch (step) {
             case "killed": {
                 Path work = Files.createTempDirectory(dir.resolve("work"), "test_");
-                executor(dir, () -> Runtime.getRuntime().halt(9)).execute(request(), work, LOG);
+                executor(dir, () -> Runtime.getRuntime().halt(9)).execute(new TestRequest(request()), work, LOG);
                 break;
             }
             case "next": {
@@ -220,6 +240,14 @@ public class RegressionExecutorTest {
             case "evict":
                 evict(dir);
                 break;
+            case "checkout": {
+                Config config = new Config(dir.resolve("tester.conf").toString());
+                RegressionExecutor e = new RegressionExecutor(config, new BuildCache(dir.resolve("work")), new ShellTcSync(config), new Images(() -> { }), null);
+                JSONObject r = request().put("shellTcBranch", "develop").put("shellTcCommit", "0123456789012345678901234567890123456789");
+                TestResult answer = e.execute(new TestRequest(r), Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
+                write(dir.resolve("answer"), TestOrchestrator.convertToJSONObject(answer).toString());
+                break;
+            }
             default:
                 throw new IllegalArgumentException(step);
         }
