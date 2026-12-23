@@ -42,6 +42,7 @@ public class RegressionExecutorTest {
         }
         Path root = Files.createTempDirectory("regression_executor_test");
         try {
+            address(root.resolve("address"));
             killedBeforeDockerRun(root.resolve("killed"));
             secondTester(root.resolve("second"));
             evictedOnlyWhileItRuns(root.resolve("evicted"));
@@ -146,6 +147,26 @@ public class RegressionExecutorTest {
             .put("commit", "unknown").put("commitShort", "unknown").put("buildType", "release")
             .put("buildPackage", "http://localhost/CUBRID-1-Linux.x86_64.tar.gz")
             .put("regression", new JSONObject().put("run", "run1").put("build", "1").put("caseTimeoutMinutes", 1));
+    }
+
+    // ------------------------------------------------------------------ the address in crash links
+
+    private static void address(Path dir) throws Exception {
+        stage(dir, "");
+        String conf = text(dir.resolve("tester.conf")).replaceAll("regression_ssh_host=.*\n|tester_advertised_address=.*\n", "");
+        String[][] cases = {
+            {"regression_ssh_host=10.9.8.7\ntester_advertised_address=192.0.2.5:18990\n", "10.9.8.7", ""},
+            {"tester_advertised_address=192.0.2.5:18990\n", "192.0.2.5", ""},
+            {"tester_advertised_address=127.0.0.2:18990\n", "127.0.0.2", "127.0.0.2 is a loopback address; "},
+            {"regression_ssh_host=[no-name]\n", "[no-name]", "cannot resolve [no-name]"}};
+        for (String[] c : cases) {
+            write(dir.resolve("tester.conf"), conf + c[0]);
+            JSONObject a = executor(dir, () -> { }).health().getJSONObject("address");
+            check(a.getString("host").equals(c[1]) && a.getString("problem").startsWith(c[2]) && a.getString("problem").isEmpty() == c[2].isEmpty(),
+                c[0] + " -> " + a);
+        }
+        write(dir.resolve("tester.conf"), conf);
+        check(executor(dir, () -> { }).health().getJSONObject("address").getString("host").matches("[0-9.]+"), "the host's own address");
     }
 
     // ------------------------------------------------------------------ killed before docker run

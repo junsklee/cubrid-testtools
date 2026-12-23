@@ -82,8 +82,37 @@ public final class RegressionExecutor {
     private final CrashStore crashes;
     /** null with regression_disk_probe_seconds=0. */
     private final DiskProbe disk;
+    /** The housekeeping looks it up, for a name server can be slow and /health must not wait for it. */
+    private volatile Address address;
     /** What Docker did not remove of cases that are over. */
     private final Queue<Stuck> stuck = new ConcurrentLinkedQueue<>();
+
+    /** The host in QAHome's crash links, and why it may not lead there (or empty). */
+    private static final class Address {
+        private static final String SET = "; regression_ssh_host must be the address that QAHome reaches";
+
+        final String host;
+        final String problem;
+
+        Address(String host, String problem) {
+            this.host = host;
+            this.problem = problem;
+        }
+
+        static Address of(Config config) {
+            String host = config.getRegressionSshHost();
+            if (host.isEmpty() && config.getTesterAdvertisedAddress() != null) {
+                host = config.getTesterAdvertisedAddress().replaceFirst(":[0-9]+$", "");
+            }
+            try {
+                InetAddress a = host.isEmpty() ? InetAddress.getLocalHost() : InetAddress.getByName(host);
+                if (host.isEmpty()) host = a.getHostAddress();
+                return new Address(host, a.isLoopbackAddress() ? host + " is a loopback address" + SET : "");
+            } catch (IOException e) {
+                return new Address(host.isEmpty() ? "127.0.0.1" : host, "cannot resolve " + e.getMessage() + SET);
+            }
+        }
+    }
 
     private static final class Stuck {
         final String container;
@@ -107,6 +136,7 @@ public final class RegressionExecutor {
         this.imageBuilder = imageBuilder;
         this.ctpProvisioner = ctpProvisioner;
         this.instance = instanceId(config);
+        this.address = Address.of(config);
         this.crashes = new CrashStore(Paths.get(config.getRegressionErrorBackupDir()), String.valueOf(config.getTesterPort()),
             config.getRegressionCrashKeepDays(), config.getRegressionCrashDiskFreeMinGb() * 1024 * MB,
             Logger.getLogger(CrashStore.class.getName()));
@@ -123,7 +153,7 @@ public final class RegressionExecutor {
 
     /**
      * What the tester does beside its cases: what a killed tester left behind, once, what Docker did not remove of
-     * its own cases, old crash archives, the disk's speed.
+     * its own cases, old crash archives, the host's address, the disk's speed.
      */
     public void startHousekeeping(Logger log) {
         if (disk != null) disk.start();
@@ -131,6 +161,7 @@ public final class RegressionExecutor {
             boolean clean = false;
             while (true) {
                 try {
+                    address = Address.of(config);
                     removeStuck(log);
                     clean = clean || removeLeftovers(log);
                     crashes.sweep();
@@ -246,9 +277,9 @@ public final class RegressionExecutor {
     }
 
     /**
-     * What /health says of this tester for regression runs: the account QAHome's crash links name,
-     * whether a crashing case leaves a core file where CTP's check finds it, whether crash archives
-     * can be kept, and the free disk space.
+     * What /health says of this tester for regression runs: the account QAHome's crash links name and
+     * whether they may lead there, whether a crashing case leaves a core file where CTP's check finds
+     * it, whether crash archives can be kept, and the free disk space.
      */
     public JSONObject health() {
         String pattern;
@@ -265,10 +296,11 @@ public final class RegressionExecutor {
             // unknown
         }
         JSONObject speed = disk == null ? null : disk.health();
+        Address to = address;
         JSONObject health = new JSONObject()
             .put("tester", instance)
-            .put("address", new JSONObject().put("host", sshHost(config)).put("port", config.getRegressionSshPort())
-                .put("user", config.getRegressionSshUser()))
+            .put("address", new JSONObject().put("host", to.host).put("port", config.getRegressionSshPort())
+                .put("user", config.getRegressionSshUser()).put("problem", to.problem))
             .put("cores", new JSONObject().put("ok", coreProblem == null).put("pattern", pattern == null ? "" : pattern)
                 .put("problem", coreProblem == null ? "" : coreProblem))
             .put("crashes", crashes.health())
@@ -308,7 +340,7 @@ public final class RegressionExecutor {
         a.diskStallMs = disk == null ? 0 : config.getRegressionDiskStallMs();
         a.sshPort = config.getRegressionSshPort();
         a.sshUser = config.getRegressionSshUser();
-        a.sshHost = sshHost(config);
+        a.sshHost = address.host;
         TestExecutionMetrics.Builder metrics = TestExecutionMetrics.builder()
             .buildPackageName(request.getBuildPackage())
             .metricsComplete(false);
@@ -655,18 +687,6 @@ public final class RegressionExecutor {
             throw new IllegalStateException("the image builder gave no image");
         }
         return image;
-    }
-
-    static String sshHost(Config config) {
-        String host = config.getRegressionSshHost();
-        if (!host.isEmpty()) {
-            return host;
-        }
-        try {
-            return InetAddress.getLocalHost().getHostAddress();
-        } catch (IOException e) {
-            return "127.0.0.1";
-        }
     }
 
     /** Docker's root directory (images, container layers), or null when docker does not say. */
