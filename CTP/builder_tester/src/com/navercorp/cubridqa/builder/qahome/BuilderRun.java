@@ -128,8 +128,8 @@ abstract class BuilderRun {
     /** How results are judged. */
     abstract Judge.Rules rules();
 
-    /** The Builder request for these cases. */
-    abstract JSONObject request(String key, List<String> tests, boolean alone);
+    /** The Builder request for these cases on these testers. */
+    abstract JSONObject request(String key, List<String> tests, List<String> testers, boolean alone);
 
     /** What a decision means; live: not while the ledger is read at the start. */
     abstract void decided(Judge.Decision d, boolean live);
@@ -345,13 +345,14 @@ abstract class BuilderRun {
             Judge.Phase phase = next();
             if (phase == null) return;
             apply(new JSONObject().put("e", "submit").put("key", state.nextKey()).put("phase", phase.name())
-                .put("cases", new JSONArray(state.toSubmit(phase))));
+                .put("cases", new JSONArray(state.nextBatch(phase, usable))));
         }
         RunState.Submission s = state.pending();
         boolean alone = s.phase == Judge.Phase.ALONE;
+        List<String> on = state.testersFor(s.cases, usable);
         String id;
         try {
-            id = builder.submit(request(s.key, s.cases, alone));
+            id = builder.submit(request(s.key, s.cases, on, alone));
         } catch (IOException e) {
             trouble = "the Builder did not take " + s.cases.size() + " cases: " + e.getMessage();
             log(trouble);
@@ -362,7 +363,7 @@ abstract class BuilderRun {
             return;
         }
         apply(new JSONObject().put("e", "request").put("key", s.key).put("taskId", id));
-        log("request " + id + ": " + s.cases.size() + " cases " + (alone ? "alone" : "in the suite") + " on " + usable);
+        log("request " + id + ": " + s.cases.size() + " cases " + (alone ? "alone" : "in the suite") + " on " + on);
         if (alone && aloneStart == 0) {
             aloneStart = System.currentTimeMillis();
             append(new JSONObject().put("e", "aloneStart").put("at", aloneStart));

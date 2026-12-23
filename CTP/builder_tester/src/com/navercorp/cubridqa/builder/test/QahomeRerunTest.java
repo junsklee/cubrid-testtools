@@ -60,7 +60,7 @@ public class QahomeRerunTest {
 
         Rerun(String msg, List<String> cases) throws IOException {
             conf.setProperty("builder_url", builder.url);
-            conf.setProperty("testers", "10.0.0.1:8090");
+            conf.setProperty("testers", "10.0.0.1:8090,10.0.0.2:8090");
             conf.setProperty("state_dir", new File(root, "state-" + msg).getPath());
             conf.setProperty("feedback_db_host", "db");
             conf.setProperty("feedback_db_port", "1");

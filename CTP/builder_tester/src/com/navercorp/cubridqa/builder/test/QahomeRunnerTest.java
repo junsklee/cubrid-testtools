@@ -96,6 +96,7 @@ public class QahomeRunnerTest {
         final List<JSONObject> bodies = Collections.synchronizedList(new ArrayList<>());
         final Set<String> neverPlaced = ConcurrentHashMap.newKeySet();
         final Set<String> faultedOnce = ConcurrentHashMap.newKeySet();
+        final List<String> faultedAt = Collections.synchronizedList(new ArrayList<>());
         final Map<String, Req> requests = new ConcurrentHashMap<>();
         final List<String> removed = Collections.synchronizedList(new ArrayList<>());
         final AtomicInteger ids = new AtomicInteger();
@@ -110,6 +111,8 @@ public class QahomeRunnerTest {
             final String id;
             final List<String> tests;
             final boolean alone;
+            /** The first of the request's testers runs everything. */
+            final String node;
             final List<JSONObject> journal = new ArrayList<>();
             volatile String state = "running";
             volatile boolean cancel;
@@ -117,10 +120,11 @@ public class QahomeRunnerTest {
             boolean hangs;
             boolean capture;
 
-            Req(String id, List<String> tests, boolean alone) {
+            Req(String id, List<String> tests, boolean alone, String node) {
                 this.id = id;
                 this.tests = tests;
                 this.alone = alone;
+                this.node = node;
             }
 
             void work() {
@@ -132,8 +136,9 @@ public class QahomeRunnerTest {
                         Thread.sleep(caseMs);
                         if (cancel) break;
                         executions.incrementAndGet();
-                        JSONObject e = new JSONObject().put("test", t).put("node", "10.0.0.1:8090").put("at", System.currentTimeMillis())
-                            .put("result", result(name(t), alone));
+                        JSONObject e = new JSONObject().put("test", t).put("node", node).put("at", System.currentTimeMillis())
+                            .put("result", result(name(t), alone, node.replaceAll(":.*", "")));
+                        if (!"".equals(e.getJSONObject("result").getJSONObject("regression").optString("fault"))) faultedAt.add(name(t) + "@" + node);
                         if (capture) {
                             e.getJSONObject("result").getJSONObject("regression").put("capture", new JSONObject().put("tgz",
                                 java.util.Base64.getEncoder().encodeToString(("tgz of " + name(t)).getBytes(StandardCharsets.UTF_8))));
@@ -165,10 +170,10 @@ public class QahomeRunnerTest {
             }
         }
 
-        JSONObject result(String n, boolean alone) {
+        JSONObject result(String n, boolean alone, String host) {
             JSONObject seen = new JSONObject().put("caseRan", true).put("console", "console of " + n).put("timedOut", false)
                 .put("elapseMs", 1000).put("fault", "")
-                .put("address", new JSONObject().put("host", "10.0.0.1").put("port", 22).put("user", "qa"));
+                .put("address", new JSONObject().put("host", host).put("port", 22).put("user", "qa"));
             if (onlyFaults || ("fault1".equals(n) && faultedOnce.add(n))) {
                 return new JSONObject().put("status", "execution_error").put("regression", new JSONObject().put("caseRan", false)
                     .put("fault", "free disk space fell to 10 MB").put("address", seen.getJSONObject("address"))
@@ -222,7 +227,7 @@ public class QahomeRunnerTest {
                     ? new JSONObject().put("status", "healthy").put("regression", new JSONObject().put("diskOk", true)
                         .put("cores", new JSONObject().put("ok", true)))
                     : new JSONObject().put("error", "java.net.ConnectException");
-                send(ex, 200, new JSONObject().put("testers", new JSONObject().put("10.0.0.1:8090", h)));
+                send(ex, 200, new JSONObject().put("testers", new JSONObject().put("10.0.0.1:8090", h).put("10.0.0.2:8090", h)));
             });
             server.createContext("/build", ex -> {
                 JSONObject b = new JSONObject(body(ex));
@@ -240,7 +245,7 @@ public class QahomeRunnerTest {
                         List<String> tests = new ArrayList<>();
                         for (int i = 0; i < b.getJSONArray("tests").length(); i++) tests.add(b.getJSONArray("tests").getString(i));
                         id = "req_" + ids.incrementAndGet();
-                        Req r = new Req(id, tests, o.optInt("maxPerTester", 0) == 1);
+                        Req r = new Req(id, tests, o.optInt("maxPerTester", 0) == 1, b.getJSONArray("workerIps").getString(0));
                         if ((r.alone ? failAlone : failSuite).getAndUpdate(n -> Math.max(0, n - 1)) > 0) r.fails = "package download failed: HTTP 503";
                         r.hangs = hang.getAndUpdate(n -> Math.max(0, n - 1)) > 0;
                         r.capture = o.has("capture");
@@ -319,7 +324,7 @@ public class QahomeRunnerTest {
             db.insert("cubrid_build", "build_id", BUILD, "build_type", "general", "version_id", "11.5.0", "build_wid", "0011.0005.0000.3390");
             Properties p = new Properties();
             p.setProperty("builder_url", builder.url);
-            p.setProperty("testers", "10.0.0.1:8090");
+            p.setProperty("testers", "10.0.0.1:8090,10.0.0.2:8090");
             // a directory per message: the fake Builders' request ids repeat, real ones do not
             p.setProperty("state_dir", new File(root, "state-" + msg).getPath());
             p.setProperty("feedback_db_host", "db");
@@ -428,6 +433,11 @@ public class QahomeRunnerTest {
             check(String.valueOf(m.get("executed_scenario")).equals("6") && String.valueOf(m.get("total_scenario")).equals("8"),
                 "normal: totals in shell_main: " + m);
             check(r.log().contains("system fault, again"), "normal: the fault was run again");
+            check(r.builder.faultedAt.equals(Arrays.asList("fault1@10.0.0.1:8090")), "normal: the fault was on the first tester: " + r.builder.faultedAt);
+            JSONObject again1 = r.builder.bodies.get(1);
+            check(r.builder.bodies.get(0).getJSONArray("workerIps").length() == 2 && again1.getJSONArray("tests").toString().contains("fault1")
+                && again1.getJSONArray("tests").length() == 1 && again1.getJSONArray("workerIps").toString().equals("[\"10.0.0.2:8090\"]"),
+                "normal: its next run is on the other tester only: " + again1.getJSONArray("tests") + " " + again1.getJSONArray("workerIps"));
             String report = new String(Files.readAllBytes(new File(r.cfg.runDir(), "report.txt").toPath()), StandardCharsets.UTF_8);
             check(report.contains("Outcome: IMPORTED") && report.contains("Not tested: 0"), "normal: the report");
             // the same message again: nothing more is written, no second import

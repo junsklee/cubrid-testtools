@@ -1,11 +1,7 @@
-import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.URL;
@@ -21,7 +17,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -63,75 +58,6 @@ public class RunnerE2E {
         EXPECTED.put("u1", "skipped 2");
     }
 
-    static final class FakeTester {
-        final HttpServer server;
-        final String node;
-        volatile long caseMs = 1_200;
-        final Map<String, AtomicInteger> attempts;
-        final AtomicInteger cases = new AtomicInteger();
-
-        FakeTester(Map<String, AtomicInteger> attempts) throws IOException {
-            this.attempts = attempts;
-            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            node = "127.0.0.1:" + server.getAddress().getPort();
-            server.createContext("/health", ex -> send(ex, 200, new JSONObject()
-                .put("nodeId", node).put("status", "healthy").put("executionMode", "docker")
-                .put("concurrency", new JSONObject().put("max", 4).put("maxWhileHeavy", 4).put("maxAfterHeavy", 4).put("activeLimit", 4)
-                    .put("running", 0).put("queued", 0))
-                .put("capacity", new JSONObject().put("cpu_millicores", 8_000L).put("mem_bytes", 16L << 30)
-                    .put("io_read_bytes_per_sec", 500L << 20).put("io_write_bytes_per_sec", 500L << 20).put("iops", 20_000L).put("net_bytes_per_sec", 125L << 20))
-                .put("utilization_reserved", new JSONObject().put("cpu_millicores", 0L).put("mem_bytes", 0L).put("io_read_bytes_per_sec", 0L)
-                    .put("io_write_bytes_per_sec", 0L).put("iops", 0L).put("net_bytes_per_sec", 0L))
-                .put("regression", new JSONObject().put("tester", node).put("diskOk", true).put("cores", new JSONObject().put("ok", true))
-                    .put("address", new JSONObject().put("host", "127.0.0.1").put("port", 22).put("user", "qdr")))));
-            server.createContext("/test", ex -> {
-                JSONObject req = new JSONObject(body(ex));
-                String test = req.optString("testName", req.optString("testKey"));
-                String name = test.replaceAll(".*/", "").replaceAll("\\.sh$", "");
-                String run = req.optJSONObject("regression") == null ? "?" : req.getJSONObject("regression").optString("run");
-                int attempt = attempts.computeIfAbsent(run + " " + name, k -> new AtomicInteger()).incrementAndGet();
-                cases.incrementAndGet();
-                try {
-                    Thread.sleep(caseMs);
-                } catch (InterruptedException e) {
-                    return;
-                }
-                String o = outcome(name, attempt);
-                JSONObject seen = new JSONObject().put("caseRan", true).put("console", "console of " + name + " attempt " + attempt)
-                    .put("timedOut", false).put("elapseMs", caseMs).put("exitCode", 0).put("fault", "").put("tester", node)
-                    .put("address", new JSONObject().put("host", "127.0.0.1").put("port", 22).put("user", "qdr"));
-                JSONObject reply = new JSONObject().put("test", test);
-                switch (o) {
-                    case "FAULT":
-                        reply.put("status", "execution_error").put("message", "System fault: docker run failed")
-                            .put("regression", new JSONObject().put("caseRan", false).put("fault", "docker run failed (exit 125)"));
-                        break;
-                    case "CORE":
-                        reply.put("status", "fail").put("regression", seen.put("result", name + "-1 : OK\n : NOK found core file on host 127.0.0.1(AUTO_"
-                            + BUILD + "_qdr.tar.gz)\n"));
-                        break;
-                    default:
-                        reply.put("status", "OK".equals(o) ? "pass" : "fail").put("regression", seen.put("result", name + "-1 : " + o + "\n"));
-                }
-                send(ex, 200, reply);
-            });
-            server.createContext("/cancel-request", ex -> {
-                body(ex);
-                send(ex, 200, new JSONObject().put("status", "ok"));
-            });
-            server.createContext("/finalize-request", ex -> {
-                body(ex);
-                send(ex, 200, new JSONObject().put("status", "ok"));
-            });
-            server.setExecutor(Executors.newCachedThreadPool(r -> {
-                Thread t = new Thread(r, "fake-tester");
-                t.setDaemon(true);
-                return t;
-            }));
-            server.start();
-        }
-    }
-
     public static void main(String[] args) {
         try {
             run(args);
@@ -158,10 +84,10 @@ public class RunnerE2E {
             ex.close();
         });
         store.start();
-        pkgUrl = "http://127.0.0.1:" + store.getAddress().getPort() + "/CUBRID-" + BUILD + "-Linux.x86_64.tar.gz";
+        // the daily message names the installer; the runner takes the .tar.gz beside it
+        pkgUrl = "http://127.0.0.1:" + store.getAddress().getPort() + "/CUBRID-" + BUILD + "-Linux.x86_64.sh";
         Map<String, AtomicInteger> attempts = new ConcurrentHashMap<>();
-        testers.add(new FakeTester(attempts));
-        testers.add(new FakeTester(attempts));
+        for (int i = 0; i < 2; i++) testers.add(new FakeTester(attempts, 1_200, (name, attempt, request) -> outcome(name, attempt)));
         prepareDb();
 
         String stamp = String.valueOf(System.currentTimeMillis() % 1_000_000_000L);
@@ -432,30 +358,10 @@ public class RunnerE2E {
             c.setConnectTimeout(5_000);
             c.setReadTimeout(60_000);
             if (c.getResponseCode() != 200) return "";
-            return read(c.getInputStream());
+            return FakeTester.read(c.getInputStream());
         } catch (IOException e) {
             return "";
         }
-    }
-
-    static String body(HttpExchange ex) throws IOException {
-        return read(ex.getRequestBody());
-    }
-
-    static String read(InputStream in) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-        return new String(out.toByteArray(), StandardCharsets.UTF_8);
-    }
-
-    static void send(HttpExchange ex, int code, JSONObject o) throws IOException {
-        byte[] b = o.toString().getBytes(StandardCharsets.UTF_8);
-        ex.getResponseHeaders().add("Content-Type", "application/json");
-        ex.sendResponseHeaders(code, b.length);
-        ex.getResponseBody().write(b);
-        ex.close();
     }
 
     static void check(boolean ok, String what) {

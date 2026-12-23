@@ -51,7 +51,7 @@ javac -nowarn -encoding UTF-8 -cp "$cp" -d classes @sources.txt 2> javac.log || 
 (cd "$bt/src" && find . -type f ! -name '*.java' | cpio -pdm --quiet "$work/classes")
 printf '#!/bin/bash\ncd %s && exec java -Duser.home=%s/home -cp "%s:%s/classes" com.navercorp.cubridqa.builder.Builder %s/builder.conf >> %s/builder.out 2>&1\n' \
     "$work" "$work" "$cp" "$work" "$work" "$work" > start_builder.sh
-mkdir e2e && javac -nowarn -encoding UTF-8 -cp "$bt/lib/json.jar" -d e2e "$here/tester/RunnerE2E.java"
+mkdir e2e && javac -nowarn -encoding UTF-8 -cp "$bt/lib/json.jar" -d e2e "$here/tester/RunnerE2E.java" "$here/tester/FakeTester.java"
 bash "$here/../build_runner.sh" "$work/qahome_runner.jar"
 # CTP_HOME of the runner: common/lib/cubrid_jdbc.jar, and a run_mail_send that keeps the mail here
 mkdir -p "$work/ctp/common/script"

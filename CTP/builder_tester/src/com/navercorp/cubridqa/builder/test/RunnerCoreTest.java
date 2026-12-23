@@ -30,6 +30,7 @@ public class RunnerCoreTest {
         table();
         faults();
         patience();
+        anotherTester();
         Path dir = Files.createTempDirectory("runner_core_test");
         try {
             ledger(dir);
@@ -250,7 +251,7 @@ public class RunnerCoreTest {
                         JSONObject b = new JSONObject().put("e", "budget");
                         for (Judge.Decision d : live.apply(b, l.append(b))) liveDecisions.add(d + " " + d.test + " " + d.at + " " + d.retryCount);
                     }
-                    List<String> batch = live.toSubmit(phase);
+                    List<String> batch = live.nextBatch(phase, Arrays.asList("n0", "n1"));
                     if (batch.isEmpty()) continue;
                     String id = "req_" + (++task);
                     String key = live.nextKey();
@@ -354,6 +355,45 @@ public class RunnerCoreTest {
         check(d.size() == 1 && d.get(0).action == Judge.Action.RECORD && d.get(0).at == at && d.get(0).retryCount == 0
             && d.get(0).reason.equals("not run alone: nothing could run for 120 min"), "given up: the failed case is recorded from its first run " + d);
         check(s.finished() && s.pending() == null && s.following().isEmpty(), "given up: nothing is open");
+    }
+
+    /** A case that met a system fault goes to a tester where it has not met one, in a request of its own. */
+    static void anotherTester() {
+        String b = "shell/_x/b/cases/b.sh";
+        String c = "shell/_x/c/cases/c.sh";
+        String d = "shell/_x/d/cases/d.sh";
+        List<String> two = Arrays.asList("t1:1", "t2:1");
+        Judge.Phase suite = Judge.Phase.SUITE;
+        RunState s = new RunState(JUDGE);
+        apply(s, new JSONObject().put("e", "plan").put("tcCommit", "abc").put("run", new JSONArray(Arrays.asList(T, b, c, d))));
+        check(s.nextBatch(suite, two).equals(Arrays.asList(T, b, c, d)) && s.testersFor(Arrays.asList(T, b, c, d), two).equals(two),
+            "no fault yet: everything on every tester");
+        run(s, suite, "r1", "interrupted", fault("t1:1", "disk").put("test", T), fault("t2:1", "disk").put("test", b), fault("t1:1", "disk").put("test", c));
+        check(s.nextBatch(suite, two).equals(Arrays.asList(d)), "first the cases without a fault: " + s.nextBatch(suite, two));
+        check(s.nextBatch(suite, Arrays.asList("t1:1")).equals(Arrays.asList(T, b, c, d))
+            && s.testersFor(Arrays.asList(T, b, c, d), Arrays.asList("t1:1")).equals(Arrays.asList("t1:1")), "one usable tester: it gets everything");
+        run(s, suite, "r2", "done", ran("x : OK\n", false).put("test", d));
+        check(s.nextBatch(suite, two).equals(Arrays.asList(T, c)) && s.testersFor(Arrays.asList(T, c), two).equals(Arrays.asList("t2:1")),
+            "then those that failed on t1, on t2: " + s.nextBatch(suite, two) + " " + s.testersFor(Arrays.asList(T, c), two));
+        run(s, suite, "r3", "done", fault("t2:1", "disk").put("test", T), ran("x : NOK\n", false).put("test", c));
+        check(s.nextBatch(suite, two).equals(Arrays.asList(T)) && s.testersFor(Arrays.asList(T), two).equals(two), "a fault on both: any tester again");
+        run(s, suite, "r4", "done", ran("x : OK\n", false).put("test", T));
+        check(s.nextBatch(suite, two).equals(Arrays.asList(b)) && s.testersFor(Arrays.asList(b), two).equals(Arrays.asList("t1:1")), "the last one on t1");
+        check(s.nextBatch(Judge.Phase.ALONE, two).equals(Arrays.asList(c)) && s.testersFor(Arrays.asList(c), two).equals(two),
+            "the run alone starts with a clean sheet");
+        check(s.nextBatch(suite, two).size() == 1 && s.nextBatch(Judge.Phase.NOT_TESTED, two).isEmpty(), "nothing open: no request");
+    }
+
+    /** One request with these results; the cases are those of the results. */
+    static void run(RunState s, Judge.Phase phase, String task, String end, JSONObject... entries) {
+        String[] tests = new String[entries.length];
+        for (int i = 0; i < tests.length; i++) tests[i] = entries[i].getString("test");
+        submit(s, phase, tests);
+        apply(s, new JSONObject().put("e", "request").put("key", s.pending().key).put("taskId", task));
+        for (int i = 0; i < tests.length; i++) {
+            apply(s, new JSONObject().put("e", "entry").put("taskId", task).put("n", i + 1).put("testers", 2).put("entry", entries[i]));
+        }
+        ended(s, task, end);
     }
 
     static List<Judge.Decision> apply(RunState s, JSONObject event) {

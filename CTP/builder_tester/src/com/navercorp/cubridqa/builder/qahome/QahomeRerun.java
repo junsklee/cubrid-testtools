@@ -143,8 +143,8 @@ public final class QahomeRerun extends BuilderRun {
     }
 
     @Override
-    JSONObject request(String key, List<String> tests, boolean alone) {
-        JSONObject r = cfg.rerunRequest(key, tests, usable);
+    JSONObject request(String key, List<String> tests, List<String> testers, boolean alone) {
+        JSONObject r = cfg.rerunRequest(key, tests, testers);
         if (files != null) r.getJSONObject("regression").put("files", files);
         if (capture != null) r.getJSONObject("regression").put("capture", capture);
         return r;

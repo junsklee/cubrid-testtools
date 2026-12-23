@@ -73,6 +73,8 @@ def constants(s):
     s = setkey(s, 'mailFrom', 'nobody@localhost|nobody')
     s = setkey(s, 'ai.pr.test.docker.worker.ips', '127.0.0.1:9')
     s = setkey(s, 'default_ssh_pwd', 'not-used')
+    # the rerun button is on (production sets the address its consumers reach)
+    s = setkey(s, 'rerun.feedback.url', 'http://127.0.0.1:%s/qaresult/rerun.nhn' % port)
     return setkey(s, 'sso_yn', 'n')
 edit('datasource/sql-map-qaresult.properties', datasource)
 edit('constant.properties', constants)

@@ -204,6 +204,32 @@ public final class RunState {
         return out;
     }
 
+    /**
+     * The cases of the next request of this phase. A case that met a system fault goes to a tester where it has not
+     * met one: such cases make requests of their own, after the others, by the testers that are left for them.
+     */
+    public List<String> nextBatch(Judge.Phase phase, List<String> usable) {
+        List<String> open = toSubmit(phase);
+        List<String> out = new ArrayList<>();
+        for (String t : open) {
+            if (testersFor(Collections.singletonList(t), usable).size() == usable.size()) out.add(t);
+        }
+        if (out.isEmpty() && !open.isEmpty()) {
+            List<String> left = testersFor(open.subList(0, 1), usable);
+            for (String t : open) {
+                if (testersFor(Collections.singletonList(t), usable).equals(left)) out.add(t);
+            }
+        }
+        return out;
+    }
+
+    /** The usable testers where none of these cases met a system fault; all usable ones when that leaves none. */
+    public List<String> testersFor(List<String> tests, List<String> usable) {
+        List<String> left = new ArrayList<>(usable);
+        for (String t : tests) left.removeAll(cases.get(t).faultNodes);
+        return left.isEmpty() ? new ArrayList<>(usable) : left;
+    }
+
     /** The submission without an answer, or null. */
     public Submission pending() {
         return pending;

@@ -418,8 +418,8 @@ public final class QahomeRunner extends BuilderRun {
     }
 
     @Override
-    JSONObject request(String key, List<String> tests, boolean alone) {
-        return cfg.request(key, tests, usable, alone);
+    JSONObject request(String key, List<String> tests, List<String> testers, boolean alone) {
+        return cfg.request(key, tests, testers, alone);
     }
 
     @Override
