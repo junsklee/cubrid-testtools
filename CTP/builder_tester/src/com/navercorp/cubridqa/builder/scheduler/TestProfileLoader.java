@@ -1,5 +1,6 @@
 package com.navercorp.cubridqa.builder.scheduler;
 
+import com.navercorp.cubridqa.builder.regression.RegressionOptions;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -171,6 +172,8 @@ public class TestProfileLoader {
             }
         }
 
+        // A test's class comes from its place among all others: regression runs would move the tests of other requests
+        allStats.removeIf(s -> RegressionOptions.inStatsSeries(s.testKey));
         logger.info(String.format("Parsed %d test stats for profiling (skipped %d metadata, %d invalid)",
                 allStats.size(), skippedMetadata, skippedInvalid));
         return profiler.profileAll(allStats);

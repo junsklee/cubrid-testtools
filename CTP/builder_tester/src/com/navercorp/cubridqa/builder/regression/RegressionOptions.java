@@ -154,6 +154,11 @@ public final class RegressionOptions {
         return "regression-" + ("debug".equalsIgnoreCase(buildType) ? "debug" : "release") + ":";
     }
 
+    /** Whether a key of the testers' statistics is in one of those series. */
+    public static boolean inStatsSeries(String key) {
+        return key.startsWith(statsSeries("debug")) || key.startsWith(statsSeries("release"));
+    }
+
     /** What a tester needs to know, sent with every case. */
     public JSONObject forTester() {
         JSONObject o = new JSONObject()

@@ -2,8 +2,14 @@ package com.navercorp.cubridqa.builder.test;
 
 import com.navercorp.cubridqa.builder.scheduler.*;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 
 /**
@@ -27,6 +33,7 @@ public class HeavyProfilerTest {
         testHeavyProfilerProfileTest();
         testHeavyProfilerProfileAll();
         testHeavyProfilerJsonSerialization();
+        testProfilesLeaveRegressionRunsOut();
 
         // HeavyDemandInflator Tests
         testDemandInflatorNormal();
@@ -225,6 +232,47 @@ public class HeavyProfilerTest {
         assertDoubleEqual(profile.getCpuRatio(), restored.getCpuRatio(), 0.001);
 
         System.out.println("  PASSED");
+    }
+
+    private static void testProfilesLeaveRegressionRunsOut() {
+        System.out.println("Test: the times of regression runs do not change the profiles of other requests");
+        JSONObject own = new JSONObject();
+        JSONObject with = new JSONObject();
+        for (int i = 1; i <= 40; i++) {
+            JSONObject stats = new JSONObject().put("n", 5).put("duration_ms", new JSONObject().put("ewma", i * 1000L))
+                .put("mem_mb", new JSONObject().put("avg", 100.0 * i)).put("cpu_pct", new JSONObject().put("avg", 5.0 * i));
+            own.put("shell/_01/t" + i + "/cases/t" + i + ".sh", stats);
+            with.put("shell/_01/t" + i + "/cases/t" + i + ".sh", stats);
+            for (String type : new String[] {"debug", "release"}) {
+                with.put(com.navercorp.cubridqa.builder.regression.RegressionOptions.statsSeries(type) + "shell/_01/t" + i + "/cases/t" + i + ".sh",
+                    new JSONObject(stats.toString()).put("duration_ms", new JSONObject().put("ewma", i * 9000L)).put("mem_mb", new JSONObject().put("avg", 900.0 * i)));
+            }
+        }
+        JSONArray list = new JSONArray();
+        for (String key : with.keySet()) list.put(new JSONObject(with.getJSONObject(key).toString()).put("testKey", key));
+        String expected = classes(own.toString());
+        assertTrue(expected.contains("HEAVY") && expected.contains("NORMAL"), "classes differ: " + expected);
+        assertEqual(expected, classes(with.toString()));
+        assertEqual(expected, classes(new JSONObject().put("tests", with).toString()));
+        assertEqual(expected, classes(list.toString()));
+        System.out.println("  PASSED\n");
+    }
+
+    /** Each test of a statistics file with its class. */
+    private static String classes(String text) {
+        try {
+            Path file = Files.createTempFile("latest", ".json");
+            try {
+                Files.write(file, text.getBytes(StandardCharsets.UTF_8));
+                Map<String, String> all = new TreeMap<>();
+                new TestProfileLoader(file).load().forEach((k, p) -> all.put(k, p.getHeavyClass() + " " + p.getPredictedDurationMs()));
+                return all.toString();
+            } finally {
+                Files.delete(file);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     // ============== HeavyDemandInflator Tests ==============
