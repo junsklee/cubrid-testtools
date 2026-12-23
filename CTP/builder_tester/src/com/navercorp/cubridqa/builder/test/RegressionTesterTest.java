@@ -485,6 +485,15 @@ public class RegressionTesterTest {
         p2.waitFor(60, TimeUnit.SECONDS);
         check("9".equals(new String(Files.readAllBytes(out.resolve(RegressionScript.FINAL_CHECK_EXIT_FILE)), StandardCharsets.UTF_8).trim()),
             "no CTP: exit 9");
+        // The case's shell is killed: its console has what it printed, and not what the shell around it says about that
+        byte[] script1 = Files.readAllBytes(cases.resolve("x.sh"));
+        Files.write(cases.resolve("x.sh"), "echo to stdout; echo to stderr >&2\nkill -9 $$\n".getBytes(StandardCharsets.UTF_8));
+        Process p4 = pb.start();
+        RegressionConsole c4 = new RegressionConsole(TOKEN, 1 << 20);
+        c4.readAll(p4.getInputStream());
+        check(p4.waitFor(60, TimeUnit.SECONDS) && c4.done() && c4.exitCode() == 137 && "to stdout\nto stderr\n".equals(c4.console())
+            && !c4.afterText().contains("Killed"), "a killed case: " + c4.exitCode() + " [" + c4.console() + "] [" + c4.afterText() + "]");
+        Files.write(cases.resolve("x.sh"), script1);
         // The configuration files cannot be written: the case does not run with others
         Files.delete(conf.resolve("cubrid.conf"));
         Files.createDirectories(conf.resolve("cubrid.conf/x"));

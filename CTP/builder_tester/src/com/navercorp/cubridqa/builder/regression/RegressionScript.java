@@ -83,10 +83,10 @@ public final class RegressionScript {
         s.append("umask 0002\n");   // that of an account of its own, as on the nodes; root has 0022
         s.append("export -p > \"$QDR_OUT/").append(ENV_FILE).append("\"\n");
         s.append("printf '@@QDR-START %s@@\\n' '").append(token).append("'\n");
-        // In the foreground, as CTP runs it (a background job would ignore SIGINT); exec keeps the pid
-        s.append("sh -c 'echo $$ > \"$1\"; shift; exec sh \"$@\" 2>&1' regression-case \"$QDR_OUT/")
-            .append(CASE_PID_FILE).append("\" '").append(testScript).append("'\n");
-        s.append("QDR_EXIT=$?\n");
+        // In the foreground, as CTP runs it (a background job would ignore SIGINT); exec keeps the pid. When the case's shell is
+        // killed, as after a timeout, this one says so on its stderr: not a word of the case
+        s.append("{ sh -c 'echo $$ > \"$1\"; shift; exec sh \"$@\" 2>&1' regression-case \"$QDR_OUT/")
+            .append(CASE_PID_FILE).append("\" '").append(testScript).append("'; QDR_EXIT=$?; } 2>/dev/null\n");
         s.append("printf '\\n@@QDR-END %s %s@@\\n' '").append(token).append("' \"$QDR_EXIT\"\n");
 
         // The text so far; crash_check.sh puts the whole one there when the after-case check is through. In one step: a
