@@ -144,7 +144,9 @@ and so does a blank result.
 
 - free space of the filesystems the case writes to fell below 1 GB;
 - the kernel killed a process for memory (`oom_kill` in `/proc/vmstat` or the container's cgroup);
-- the container hit its process limit.
+- the container hit its process limit;
+- the disk hung: a synced 4 KB write waited 10 s or longer. This one excuses only a failure or timeout
+  without a crash; a pass stays a pass.
 
 **A crash on an unhealthy host** is run again, although cases with cores are otherwise never re-run: a
 full disk makes the server abort, and that is not a product failure. The archive is kept and the run's
@@ -251,8 +253,21 @@ fault** in the answer, and the runner sends the case elsewhere.
   (60) when the case left a core.
 - **Health** while the case runs, every 2 s: free space of the work directory, the scratch directory and
   Docker's root (under `regression_disk_free_min_mb`, 1 GB, is a fault); processes the kernel killed for
-  memory on the host (`/proc/vmstat`) or in the container (its cgroup); hits of the container's process
-  limit. Any of them makes the answer a fault, whatever the verdict.
+  memory on the host (`/proc/vmstat`, so also those of other containers) or in the container (its cgroup);
+  hits of the container's process limit. Any of them makes the answer a fault, whatever the verdict.
+- **The disk's speed** (`DiskProbe`). Every 10 s the tester writes 4 KB to its work directory and waits until
+  the disk has it. Normal is 5 to 60 ms, on the array's worst quarter of an hour 70 to 320 ms.
+  - Median of the last 12 at 200 ms or more: the disk is *slow*. No new regression case starts while 4 or more
+    tests run; tests of others do not wait behind it.
+  - One write waiting 10 s or more: the disk *hangs*. The tester is unusable meanwhile, and section 4 applies to
+    the cases that ran.
+- **Memory.** Regression cases take part in the tester's memory eviction (`shell_evict_mem_avail_floor_mb`):
+  short of memory, the tester ends the case that frees the most and runs it again later, before the kernel
+  kills a server. The ended run counts nowhere.
+- **Statistics** of regression runs have a series of their own per build type (`regression-debug:<test>`), so
+  a debug build on disk does not change what the tester expects of developers' runs. A case without one yet uses
+  the common series.
+- **`/tmp`** of the container is on Docker's disk, as on the CTP nodes, not in RAM.
 - **Console** read with bounded memory: the first and last 2 MB are kept, the bytes in between counted.
 
 The answer, in the field `regression` of the tester's result:
@@ -272,8 +287,11 @@ The answer, in the field `regression` of the tester's result:
 
 `/health` of a tester has an object `regression`: the account, whether `kernel.core_pattern` leaves core
 files where CTP's check finds them (`cores.ok`, `cores.problem`), whether crash archives can be kept and how
-many there are (`crashes.ok`, `crashes.problem`, `archives`, `mb`, `freeMb`), and the free space of its work
-directory.
+many there are (`crashes.ok`, `crashes.problem`, `archives`, `mb`, `freeMb`), the free space of its work
+directory, and the disk's speed (`disk`: `ok`, `problem`, `slow`, `syncMs`, `syncMaxMs`, `pauses`, `pausedMs`).
+The runner asks before a run starts and every 5 minutes. A tester with `diskOk` false gets no cases. Failed
+cases run alone only on testers whose disk is not slow; when all are slow they wait, at most 30 minutes in
+all. The report says how each disk did.
 
 The settings are described in `conf/tester.conf` (keys `regression_*`).
 
@@ -375,8 +393,10 @@ tests 3,923. Without `_25_unstable` (88 cases) the Docker run tests 3,835. Nothi
 | QAHome's cancel | Builder: lease ends; or the next run | The request is cancelled |
 | Database down | Runner | Results wait in the ledger; the run goes on |
 | Import without a clear answer | Runner | It looks for the run in `verify_main`, and calls again only when it is not there |
-| Disk of a tester fills up | Tester: health facts, free-disk floor | No new cases there; cases hit by it are system faults |
-| Disk of a tester gets slow | Tester: disk probe | No new cases while it is slow; running ones go on |
+| Disk of a tester fills up | Tester: free-disk floor (`admission_disk_free_min_gb`), health facts | No new cases there; cases hit by it are system faults |
+| Disk of a tester gets slow | Tester: disk probe | No new case there while 4 or more run; no alone runs there |
+| Disk of a tester hangs | Tester: disk probe | The tester is unusable until the write ends; cases that failed meanwhile are system faults |
+| Memory of a tester runs short | Tester: memory floors | First no new case starts; then one case is ended and run again later |
 | No room for a crash archive, or it fails | Tester | The crash counts; stacks only, or the report names it |
 | Accounting does not add up | Runner | Report, `shell_main.comment`, mail |
 
@@ -427,9 +447,49 @@ The scripts are in `qahome/tests`; each says what it needs in its first lines.
 | `check_writer.sh` | Section 7: the writer against CTP's `FeedbackDB`, lost connections, finished runs replayed, their import, QAHome's pages | A local CUBRID and QAHome; for the replay real rows (not in this repository) |
 | `check_builder.sh` | Section 6 over HTTP, a real Builder and fake testers: plan, journal, keys, `maxPerTester`, `testerMaxTests`, rest, lease, restart | Nothing |
 | `check_tester.sh` | Sections 6, 8 and 11 in containers, through the tester's executor: a fatal error, a timeout, crashes and repeats, a tester killed while a case runs, a re-run's fix files and log capture, real cases | Docker, an image |
+| `check_root_setup.sh` | Section 13: `tester_root_setup.sh` in a container of its own: check, apply, undo | Docker |
 | `check_analysis.sh` | Section 8: CTP's `analyze_failure.sh`, as QAHome calls it, on the archives of `check_tester.sh crash` | The same |
 | `check_runner.sh` | Sections 3 to 5: the script, a real Builder, fake testers; the runner or the controller killed, restarts, `--resume`, QAHome's import and failure page | A local CUBRID and QAHome |
 | `check_rerun.sh` | Section 11, from the queue: a daily run, then QAHome's button, a pull request and a fix, the runner killed, a cancel; QAHome's page, logs and its own log reader. CTP's real consumer and producer, a real Builder, fake testers | The same, CTP `develop` |
 | `lab.sh` | The laboratory `check_rerun.sh` and the end-to-end tests run in: a broker and build store on local ports, a CTP tree with `apply.sh`, local testcase repositories, stand-ins for upload and mail. It refuses testers and Builders that are not on this machine | The same |
 | End to end | A message in a local broker to imported results in a local QAHome, through `start_consumer.sh` | Docker, broker, QAHome |
 | Faults | Every line of section 10 | The same, two testers |
+
+## 13. Machines
+
+Everything stays on the disk; no RAM disk (`scratch=disk`). Skipping a case's own disk syncs
+(`shell_overlay_volatile`) counts as disk.
+
+| | func45 (shared) | New tester |
+|---|---|---|
+| Cores, RAM | 16 vCPUs, 31 GB | 8, 16 GB |
+| Used by | Builder, developers' tests, regression | Regression only |
+| Configuration | `conf/tester_func45_add.conf`, appended to its `tester.conf` | `conf/tester_8core_16gb.conf` |
+| Regression cases at once | 16 (`max_per_tester`), of 28 for everybody | 8 (`max_concurrent_tests`) |
+| No new case under | 11,264 MB of available memory | 5,120 MB |
+| A case is ended and run again under | 7,168 MB | 3,072 MB |
+| No new case under | 40 GB of free disk | 40 GB |
+| Old crash archives go under | 60 GB of free disk | 60 GB |
+
+The numbers are start values for round 2, which measures several levels. They come from the performance
+work on func45 (`docs/perf/PLAN.md`):
+
+- **Memory sets the number of cases, not the cores.** Half the cases need more than 0.6 GB at their peak, the
+  largest measured one 4.3 GB. 16 cases together took at most 16 GB, and the total can rise by several GB within
+  seconds. A whole release suite needs only about 13 core-hours.
+- **The disk needs room at the start.** The longest cases start first and together. One case writes up to
+  64 GB, 15 cases 20 GB or more. A machine should have 200 GB free before a full run.
+- One tester process on func45 serves developers and the regression, because only then do its limits hold for
+  the sum of both. A second process there would count its own cases only.
+
+**Root settings** (`qahome/bin/tester_root_setup.sh check|apply|undo`, run once per machine):
+
+- `kernel.core_pattern=core` and `kernel.core_uses_pid=1`, also at boot. This holds for the whole host:
+  developers' shell runs on it then find cores too.
+- The account QAHome logs in to, with CTP, `JAVA_HOME`, `dos2unix`, and an `ERROR_BACKUP` the tester's user can
+  write to. A nightly cleanup of what the analysis unpacks: those files belong to that account.
+- Only on a new tester: huge pages on request only (a server takes 590 MB instead of 765 to 855), and the
+  firewall rule for the Builder.
+
+On a new tester the tester runs as the account QAHome logs in to. func45's tester runs as another user, so
+there the archives go to that account's `ERROR_BACKUP` through the group.

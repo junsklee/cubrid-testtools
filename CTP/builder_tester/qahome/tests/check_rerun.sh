@@ -47,7 +47,7 @@ bash "$here/lab.sh" builder start
 bt=$(cd "$here/../.." && pwd)
 mkdir -p e2e qa
 cp=$(cat classes/bt.cp):$lab/ctp/common/lib/cubrid_jdbc.jar
-javac -nowarn -encoding UTF-8 -cp "$cp" -d e2e "$here/tester/RerunE2E.java" "$here/tester/FakeTester.java"
+javac -nowarn -encoding UTF-8 -cp "$cp" -d e2e "$here/tester/RerunE2E.java" "$here/tester/LabClient.java" "$here/tester/FakeTester.java"
 java "-Dbuilder.port=${QDR_BUILDER_PORT:-18089}" -cp "$cp:e2e" RerunE2E "$here/lab.sh" "$lab" "$QDR_DB_URL" "http://127.0.0.1:$QDR_QAHOME_PORT/qaresult" \
     "$QDR_QAHOME_DIR" $build "$pr" "${1:-shell_debug}" || rc=1
 if [ -z "$rc" ]; then

@@ -454,7 +454,7 @@ public final class QahomeRunner extends BuilderRun {
             for (Map.Entry<String, Integer> e : notAlone.entrySet()) {
                 b.append("Not run alone: ").append(e.getValue()).append(" failed case(s): ").append(e.getKey()).append('\n');
             }
-            b.append(crashes.text());
+            b.append(crashes.text()).append(numbers.text());
         }
         for (String note : cfg.notes) b.append("Configuration: ").append(note).append('\n');
         for (Map.Entry<String, String> w : warnings.entrySet()) b.append("Tester ").append(w.getKey()).append(": ").append(w.getValue()).append('\n');

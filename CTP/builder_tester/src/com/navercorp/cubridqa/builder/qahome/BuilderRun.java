@@ -102,6 +102,7 @@ abstract class BuilderRun {
     RunState state;
     private long aloneStart;
     final CrashReport crashes = new CrashReport();
+    final RunNumbers numbers = new RunNumbers();
 
     // what this start saw
     List<String> usable = new ArrayList<>();
@@ -457,7 +458,7 @@ abstract class BuilderRun {
             return;
         }
         for (Judge.Decision d : state.apply(e, at)) decided(d, false);
-        noteCrashes(e);
+        note(e);
     }
 
     /** Appends to the ledger first, then applies and acts. */
@@ -465,15 +466,17 @@ abstract class BuilderRun {
         long at = append(event);
         List<Judge.Decision> decisions = state.apply(event, at);
         for (Judge.Decision d : decisions) decided(d, true);
-        noteCrashes(event);
+        note(event);
         return decisions;
     }
 
-    private void noteCrashes(JSONObject event) {
+    private void note(JSONObject event) {
         if ("entry".equals(event.optString("e"))) {
             JSONObject entry = event.getJSONObject("entry");
             JSONObject result = entry.optJSONObject("result");
-            crashes.add(entry, Judge.fault(result, result == null ? null : result.optJSONObject("regression")) == null);
+            String fault = Judge.fault(result, result == null ? null : result.optJSONObject("regression"));
+            crashes.add(entry, fault == null);
+            numbers.add(state.phaseOfRequest(event.optString("taskId")), entry, fault);
         }
     }
 

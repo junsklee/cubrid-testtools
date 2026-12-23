@@ -176,7 +176,7 @@ public class QahomeRunnerTest {
 
         JSONObject result(String n, boolean alone, String host) {
             JSONObject seen = new JSONObject().put("caseRan", true).put("console", "console of " + n).put("timedOut", false)
-                .put("elapseMs", 1000).put("fault", "")
+                .put("elapseMs", 1000).put("fault", "").put("health", new JSONObject().put("diskFreeMinMb", 5000).put("diskSyncMaxMs", 30))
                 .put("address", new JSONObject().put("host", host).put("port", 22).put("user", "qa"));
             if (onlyFaults || ("fault1".equals(n) && faultedOnce.add(n))) {
                 return new JSONObject().put("status", "execution_error").put("regression", new JSONObject().put("caseRan", false)
@@ -453,6 +453,10 @@ public class QahomeRunnerTest {
                 "normal: its next run is on the other tester only: " + again1.getJSONArray("tests") + " " + again1.getJSONArray("workerIps"));
             String report = new String(Files.readAllBytes(new File(r.cfg.runDir(), "report.txt").toPath()), StandardCharsets.UTF_8);
             check(report.contains("Outcome: IMPORTED") && report.contains("Not tested: 0"), "normal: the report");
+            check(report.contains("\nSuite: 7 results in ") && report.contains("\nAlone: 3 results in ")
+                && report.contains("\nOn 10.0.0.1:8090: 9 results, 1 system faults; least free disk 5000 MB; longest wait for the disk 30 ms\n")
+                && report.contains("\nOn 10.0.0.2:8090: 1 results, 0 system faults; ")
+                && report.contains("\nSystem fault, 1x: free disk space fell to N MB\n"), "normal: the numbers: " + report);
             // the same message again: nothing more is written, no second import
             int rows = r.db.table("shell_items").size();
             QahomeRunner.Outcome again = r.go();

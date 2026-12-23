@@ -16,6 +16,8 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.Executors;
 
 /**
@@ -23,7 +25,8 @@ import java.util.concurrent.Executors;
  * before a daily run (the build's row in QAHome's database, the message).
  *
  * <pre>
- * hub BROKER_URL STORE_PORT REPO_DIR   an ActiveMQ broker in memory, and REPO_DIR as http://127.0.0.1:PORT/REPO_ROOT/
+ * hub BROKER_URL STORE_PORT REPO_DIR COUNTER   an ActiveMQ broker in memory, REPO_DIR as http://127.0.0.1:PORT/REPO_ROOT/, and
+ *                                      http://COUNTER/NAME (COUNTER: docker0's address:port; ":port" when there is none)
  * tables                               what the test database lacks for messages: msg_sended.tc_pin (no DDL file has it)
  * build BUILD                          cubrid_build has a row of the build
  * send SCENARIO BUILD URL DROP_DIR     the message CTP's producer sends for a build of store_01, recorded in msg_sended
@@ -36,7 +39,7 @@ public class Lab {
 
     public static void main(String[] args) throws Exception {
         switch (args.length == 0 ? "" : args[0]) {
-            case "hub": hub(args[1], Integer.parseInt(args[2]), new File(args[3]).getCanonicalFile()); return;
+            case "hub": hub(args[1], Integer.parseInt(args[2]), new File(args[3]).getCanonicalFile(), args[4]); return;
             case "tables": tables(); return;
             case "build": build(args[1]); return;
             case "send": send(args[1], args[2], args[3], args[4]); return;
@@ -44,7 +47,7 @@ public class Lab {
         }
     }
 
-    private static void hub(String brokerUrl, int port, File repo) throws Exception {
+    private static void hub(String brokerUrl, int port, File repo, String counter) throws Exception {
         if (!brokerUrl.startsWith("tcp://127.0.0.1:")) throw new IllegalArgumentException("not local: " + brokerUrl);
         BrokerService broker = new BrokerService();
         broker.setBrokerName("lab");
@@ -72,6 +75,23 @@ public class Lab {
         });
         http.setExecutor(Executors.newCachedThreadPool());
         http.start();
+        if (!counter.startsWith(":")) {
+            HttpServer count = HttpServer.create(new InetSocketAddress(counter.replaceAll(":.*", ""), Integer.parseInt(counter.replaceAll(".*:", ""))), 0);
+            Map<String, Integer> asked = new HashMap<>();
+            count.createContext("/", ex -> {
+                String name = ex.getRequestURI().getPath().substring(1);
+                int n;
+                synchronized (asked) {
+                    n = asked.merge(name, 1, Integer::sum);
+                    System.out.println("count " + System.currentTimeMillis() + " " + name + " " + n);
+                }
+                byte[] b = (n + "\n").getBytes();
+                ex.sendResponseHeaders(200, b.length);
+                ex.getResponseBody().write(b);
+                ex.close();
+            });
+            count.start();
+        }
         System.out.println("hub: broker " + brokerUrl + ", store http://127.0.0.1:" + port + "/REPO_ROOT/ = " + repo);
         broker.waitUntilStopped();
         http.stop(0);

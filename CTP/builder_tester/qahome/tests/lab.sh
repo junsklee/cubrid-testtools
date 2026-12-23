@@ -14,9 +14,18 @@
 #   lab.sh consumer start|stop|kill  CTP's start_consumer.sh for run_shell_docker
 #   lab.sh producer                  one pass of CTP's start_rerun_producer.sh
 #   lab.sh builder start|stop|kill   a real Builder on port ${QDR_BUILDER_PORT:-18089}
+#   lab.sh tester start N [KEY=VALUE ...]   a real tester on port 1819N: conf/tester_8core_16gb.conf, made small for this
+#                                    machine (one case at a time), then the lines given
+#   lab.sh tester stop|kill N        kill: SIGKILL, its containers go on running
+#
+# The test cases' containers reach $QDR_COUNTER_PORT (31618) of the Docker bridge: "GET /NAME" answers how often NAME was
+# asked for, and log/hub.log has the time of each. So a case can tell its first run from its second, and a test how
+# often a case really ran.
 #
 # $QDR_LAB: ctp/ the controller's CTP (develop with controller/apply.sh), home/ its HOME, git/ what github.com/CUBRID
 # has, repo/ the store, builder/, log/, run/ (process ids).
+# Testers need Docker and packages in the builds (lab.sh build ... DIR). Their images are called qdr-test:*, their
+# containers qdr-lab*.
 # Needs (environment or local.env): QDR_CTP (a CTP develop tree with its jars), QDR_DB_URL and QDR_BROKER_URL (local),
 # QDR_QAHOME_DIR and QDR_QAHOME_PORT (local_qahome.sh).
 set -e
@@ -30,6 +39,7 @@ bt=$(cd "$here/../.." && pwd)
 lab=${QDR_LAB:-${QDR_WORK:-/tmp}/lab}
 store_port=${QDR_STORE_PORT:-31617}
 builder_port=${QDR_BUILDER_PORT:-18089}
+counter_port=${QDR_COUNTER_PORT:-31618}
 store=http://127.0.0.1:$store_port/REPO_ROOT/store_01
 java_home=${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}
 queue=QUEUE_CUBRID_QA_SHELL_LINUX
@@ -120,6 +130,13 @@ mkdir -p "\$to" && cp -r "\$from/." "\$to/" && echo "[INFO] upload done"
 SH
     printf '#!/bin/bash\necho "$(date "+%%F %%T") $*" >> %s/log/mail.txt\n' "$lab" > "$lab/ctp/common/script/run_mail_send"
     chmod +x "$lab/ctp/common/script/run_upload" "$lab/ctp/common/script/run_mail_send"
+    # CTP as the testers get it from CUBRID/cubrid-testtools: the tree of $QDR_CTP, one commit
+    git init -q --bare "$lab/git/cubrid-testtools.git"
+    git -C "$lab/git/cubrid-testtools.git" symbolic-ref HEAD refs/heads/develop
+    (   cd "$QDR_CTP/.." && export GIT_DIR=$lab/git/cubrid-testtools.git GIT_INDEX_FILE=$lab/run/ctp.index GIT_AUTHOR_NAME=lab GIT_AUTHOR_EMAIL=lab@localhost \
+            GIT_COMMITTER_NAME=lab GIT_COMMITTER_EMAIL=lab@localhost
+        git --work-tree=. -c core.autocrlf=false add -f CTP/bin CTP/common CTP/conf CTP/sql CTP/shell CTP/isolation
+        git update-ref refs/heads/develop "$(git commit-tree "$(git write-tree)" -m CTP)" )
     # https://github.com/CUBRID/ of the controller
     git config -f "$lab/home/.gitconfig" "url.file://$lab/git/.insteadOf" https://github.com/CUBRID/
     git config -f "$lab/home/.gitconfig" user.name lab
@@ -134,7 +151,10 @@ SH
     done
     javac -nowarn -encoding UTF-8 -cp "$cp/cubridqa-scheduler.jar" -d "$lab/classes/lab" "$here/lab/Lab.java" 2> "$lab/log/javac.log" || { cat "$lab/log/javac.log"; die "Lab.java"; }
     cp=$bt/lib/json.jar:$bt/lib/jsch-0.1.55.jar:$S/activemq-client-5.8.0.jar:$S/geronimo-jms_1.1_spec-1.1.1.jar
-    find "$bt/src" -name '*.java' ! -path '*/builder/test/*' > "$lab/classes/sources.txt"
+    # images of its own: a tester deletes images of its name beyond its cache size, and this machine has other ones
+    find "$bt/src" -name '*.java' ! -path '*/builder/test/*' ! -name DockerImageBuilder.java > "$lab/classes/sources.txt"
+    sed 's/cubrid-test:/qdr-test:/g' "$bt/src/com/navercorp/cubridqa/builder/docker/DockerImageBuilder.java" > "$lab/classes/DockerImageBuilder.java"
+    echo "$lab/classes/DockerImageBuilder.java" >> "$lab/classes/sources.txt"
     javac -nowarn -encoding UTF-8 -cp "$cp" -d "$lab/classes/bt" "@$lab/classes/sources.txt" 2> "$lab/log/javac.log" || { cat "$lab/log/javac.log"; die "builder_tester"; }
     (cd "$bt/src" && find . -type f ! -name '*.java' | cpio -pdm --quiet "$lab/classes/bt")
     echo "$cp:$lab/classes/bt" > "$lab/classes/bt.cp"
@@ -150,6 +170,7 @@ smart_scheduling_enabled=true
 scheduling_node_poll_interval_seconds=1
 use_docker=false
 max_concurrent_requests=4
+ctp_sql_repo=file://$lab/git/cubrid-testtools.git
 CONF
     lab_java tables
     echo "lab in $lab"
@@ -198,6 +219,43 @@ builder() {
     esac
 }
 
+tester() {
+    local n=$2 d=$lab/tester$2 i
+    [[ "$n" =~ ^[1-9]$ ]] || die "tester start|stop|kill N"
+    case "$1" in
+        start)
+            mkdir -p "$d/home" "$d/work"
+            [ -d "$d/tc" ] || git clone -q "$lab/git/cubrid-testcases-private-ex.git" "$d/tc"
+            {   cat "$here/../conf/tester_8core_16gb.conf"
+                cat <<CONF
+
+# ---------------------------------------------------------------- lab.sh: what differs on this machine
+tester_port=1819$n
+work_dir=$d/work
+shell_tc_dir=$d/tc
+ctp_sql_repo=file://$lab/git/cubrid-testtools.git
+docker_test_image=$(docker image inspect -f '{{.Id}}' cubridci/cubridci:test_rl8.10)
+max_concurrent_tests=1
+max_concurrent_tests_heavy_queue=1
+max_concurrent_tests_post_heavy=1
+admission_mem_avail_floor_mb=1200
+shell_evict_mem_avail_floor_mb=0
+admission_disk_free_min_gb=20
+regression_crash_disk_free_min_gb=30
+regression_ssh_host=127.0.0.$n
+regression_container_prefix=qdr-lab$n
+regression_finish_minutes=3
+CONF
+                printf '%s\n' "${@:3}"; } > "$d/tester.conf"
+            up "tester$n" nice java -Xmx512m "-Duser.home=$d/home" "-Dtester.project.root=$d" -cp "$(cat "$lab/classes/bt.cp")" com.navercorp.cubridqa.builder.Tester "$d/tester.conf"
+            for i in $(seq 1 200); do curl -sf "http://127.0.0.1:1819$n/health" > /dev/null && return; alive "tester$n" || break; sleep 0.3; done
+            tail -n 30 "$lab/log/tester$n.log"; die "no tester $n" ;;
+        stop) down "tester$n" ;;
+        kill) down "tester$n" KILL ;;
+        *) die "tester start|stop|kill N" ;;
+    esac
+}
+
 consumer() {
     case "$1" in
         start) controller_up consumer bash "$lab/ctp/common/script/start_consumer.sh" -q $queue -exec run_shell_docker -s china --without-sync ;;
@@ -216,6 +274,7 @@ controller_up() {
 stop_all() {
     local f
     for f in "$lab"/run/*.pid; do [ -f "$f" ] && down "$(basename "$f" .pid)"; done
+    if [ -d "$lab/tester1" ] || [ -d "$lab/tester2" ]; then docker ps -aq --filter 'name=^qdr-lab[1-9]_' | xargs -r docker rm -f > /dev/null; fi
     return 0
 }
 
@@ -224,7 +283,8 @@ cmd=$1
 case "$cmd" in
     make) make_lab ;;
     start)
-        controller_up hub java -Xmx256m -cp "$lab/classes/lab:$lab/ctp/common/sched/lib/cubridqa-scheduler.jar" Lab hub "$QDR_BROKER_URL" "$store_port" "$lab/repo"
+        controller_up hub java -Xmx256m -cp "$lab/classes/lab:$lab/ctp/common/sched/lib/cubridqa-scheduler.jar" Lab hub "$QDR_BROKER_URL" "$store_port" "$lab/repo" \
+            "$(ip -4 -o addr show docker0 2>/dev/null | awk '{sub("/.*", "", $4); print $4}'):$counter_port"
         for i in $(seq 1 100); do grep -q '^hub: ' "$lab/log/hub.log" 2>/dev/null && exit 0; alive hub || break; sleep 0.2; done
         tail -n 20 "$lab/log/hub.log"; die "no message queue" ;;
     stop) stop_all ;;
@@ -237,5 +297,6 @@ case "$cmd" in
     consumer) consumer "$1" ;;
     producer) controller bash "$lab/ctp/common/script/start_rerun_producer.sh" --once ;;
     builder) builder "$1" ;;
-    *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    tester) tester "$@" ;;
+    *) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
