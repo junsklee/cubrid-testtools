@@ -31,6 +31,7 @@ public class TestRequest {
     private final PredictedDemand predictedDemand;  // Resource predictions for enforcement
     private final double observedPeakMemMb;  // set by the tester from its own stats, -1 if none
     private final int caseTimeoutMinutes;    // set by the tester from its own stats, -1 if none
+    private final org.json.JSONObject regression; // a case of a regression run (docs/QAHOME_REGRESSION.md), or null
     private final String customShellScript;  // Custom script contents to execute instead of test
     private final String customShellScriptBase64; // The same as exact bytes (an EUC-KR case is not UTF-8 text)
     private final List<CustomAttachment> customAttachments; // Additional files for custom script mode
@@ -118,6 +119,7 @@ public class TestRequest {
         this.predictedDemand = PredictedDemand.fromRequest(json, null);
         this.observedPeakMemMb = json.optDouble("observedPeakMemMb", -1.0);
         this.caseTimeoutMinutes = json.optInt("caseTimeoutMinutes", -1);
+        this.regression = json.optJSONObject("regression");
     }
 
     private List<CustomAttachment> parseCustomAttachments(JSONObject json) {
@@ -171,6 +173,9 @@ public class TestRequest {
     public int getMaxRuns() { return maxRuns; }
     public Long getTimeBudgetMs() { return timeBudgetMs; }
     public boolean isKeepAlive() { return keepAlive; }
+    /** The regression options the Builder sent with the case, or null when it is not a regression case. */
+    public org.json.JSONObject getRegression() { return regression; }
+    public boolean isRegression() { return regression != null; }
     public String getExpectedBuildVersion() { return expectedBuildVersion; }
     public String getBaselineShort() { return baselineShort; }
     public String getCommit() { return commit; }

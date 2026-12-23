@@ -972,7 +972,7 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
         });
     }
     
-    private String computeRelativeTestDir(Path repoRoot, Path testDir, Logger logger) {
+    static String computeRelativeTestDir(Path repoRoot, Path testDir, Logger logger) {
         try {
             Path repoReal;
             Path testReal;
@@ -1040,7 +1040,7 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
     /**
      * Get the host user's UID for ownership fix inside container
      */
-    private static String getHostUid() {
+    static String getHostUid() {
         try {
             ProcessBuilder pb = new ProcessBuilder("id", "-u");
             Process p = pb.start();
@@ -1058,7 +1058,7 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
     /**
      * Get the host user's GID for ownership fix inside container
      */
-    private static String getHostGid() {
+    static String getHostGid() {
         try {
             ProcessBuilder pb = new ProcessBuilder("id", "-g");
             Process p = pb.start();

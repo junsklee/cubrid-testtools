@@ -46,6 +46,7 @@ public class TestResult {
     private final String workspace;
     private final TestExecutionMetrics executionMetrics;
     private final List<ArtifactFile> artifactFiles;
+    private final JSONObject regression;
 
     private TestResult(Builder builder) {
         this.testName = builder.testName;
@@ -58,6 +59,7 @@ public class TestResult {
         this.attempts = builder.attempts;
         this.attemptLogFiles = new ArrayList<>(builder.attemptLogFiles);
         this.attemptLogMetadata = builder.attemptLogMetadata;
+        this.regression = builder.regression;
         this.logPath = builder.logPath;
         this.commit = builder.commit;
         this.commitShort = builder.commitShort;
@@ -88,6 +90,7 @@ public class TestResult {
     public String getContainerName() { return containerName; }
     public String getExecCommand() { return execCommand; }
     public String getWorkspace() { return workspace; }
+    public JSONObject getRegression() { return regression; }
     public TestExecutionMetrics getExecutionMetrics() { return executionMetrics; }
     public List<ArtifactFile> getArtifactFiles() { return artifactFiles; }
     
@@ -166,6 +169,7 @@ public class TestResult {
         private String execCommand;
         private String workspace;
         private TestExecutionMetrics executionMetrics;
+        private JSONObject regression;
         private List<ArtifactFile> artifactFiles = new ArrayList<>();
 
         public Builder addArtifactFile(Path path, String artifactType, int attempt, String executionEnv) {
@@ -271,6 +275,12 @@ public class TestResult {
 
         public Builder executionMetrics(TestExecutionMetrics executionMetrics) {
             this.executionMetrics = executionMetrics;
+            return this;
+        }
+
+        /** What the regression executor saw of a case (RegressionAnswer). */
+        public Builder regression(JSONObject regression) {
+            this.regression = regression;
             return this;
         }
         

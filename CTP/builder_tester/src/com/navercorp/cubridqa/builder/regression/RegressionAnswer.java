@@ -1,0 +1,99 @@
+package com.navercorp.cubridqa.builder.regression;
+
+import org.json.JSONObject;
+
+/**
+ * What a tester answers for a regression case, in the "regression" field of its result: facts, not
+ * judgements (docs/QAHOME_REGRESSION.md, section 4). The one judgement is {@code fault}: the tester
+ * could not run the case properly, so the result says nothing about the product and the runner
+ * runs it again. A case that ran and failed is no fault.
+ */
+public final class RegressionAnswer {
+    /** Set by the executor when something of its own failed (image, checkout, docker run, a hang). */
+    public String fault;
+    /** The container's output, read by RegressionConsole; null when no container ran. */
+    public RegressionConsole console;
+    /** The case's .result after CTP's after-case check; null when the script wrote none. */
+    public String result;
+    /** Output of the after-case check and its exit code (9: CTP's shell_utils.sh missing). */
+    public String finalCheck;
+    public Integer finalCheckExit;
+    public boolean timedOut;
+    public long elapseMs;
+    public long diskFreeMinMb = -1;
+    public String diskFreeMinPath;
+    public long floorMb;
+    public long oomKills;
+    public long pidsLimitHits;
+    public String sshHost;
+    public int sshPort;
+    public String sshUser;
+    public String tester;
+    public String container;
+
+    /** Why the case says nothing about the product, or null. */
+    public String fault() {
+        if (fault != null) {
+            return fault;
+        }
+        if (console == null) {
+            return "no container ran";
+        }
+        if (!console.started()) {
+            String tail = console.setupTail().trim();
+            if (tail.length() > 1500) tail = "..." + tail.substring(tail.length() - 1500);
+            return "the case did not start: " + (tail.isEmpty() ? "no output" : tail);
+        }
+        if (!console.ended()) {
+            return timedOut ? "the case could not be ended after its timeout" : "the container ended while the case ran";
+        }
+        if (!console.done()) {
+            return "CTP's after-case check did not finish";
+        }
+        if (finalCheckExit != null && finalCheckExit == 9) {
+            return "CTP's after-case check could not run: shell_utils.sh not found";
+        }
+        return RegressionHealth.fault(diskFreeMinMb, floorMb, oomKills, pidsLimitHits);
+    }
+
+    /** Whether the case ran to its end and the after-case check after it. */
+    public boolean caseRan() {
+        return console != null && console.done();
+    }
+
+    public JSONObject toJson() {
+        String why = fault();
+        JSONObject o = new JSONObject()
+            .put("caseRan", caseRan())
+            .put("result", result == null ? "" : result)
+            .put("console", console == null ? "" : console.console())
+            .put("consoleBytes", console == null ? 0 : console.consoleBytes())
+            .put("consoleBytesLeftOut", console == null ? 0 : console.consoleBytesLeftOut())
+            .put("timedOut", timedOut)
+            .put("elapseMs", elapseMs)
+            .put("health", new JSONObject()
+                .put("diskFreeMinMb", diskFreeMinMb)
+                .put("diskFreeMinPath", diskFreeMinPath == null ? "" : diskFreeMinPath)
+                .put("oomKills", oomKills)
+                .put("pidsLimitHits", pidsLimitHits))
+            .put("address", new JSONObject()
+                .put("host", sshHost == null ? "" : sshHost)
+                .put("port", sshPort)
+                .put("user", sshUser == null ? "" : sshUser))
+            .put("tester", tester == null ? "" : tester)
+            .put(RegressionRequest.FAULT, why == null ? "" : why);
+        if (console != null && console.exitCode() != null) {
+            o.put("exitCode", console.exitCode());
+        }
+        if (finalCheck != null && !finalCheck.trim().isEmpty()) {
+            o.put("finalCheck", finalCheck.length() > 20_000 ? finalCheck.substring(0, 20_000) + "..." : finalCheck);
+        }
+        if (console != null && !console.afterText().trim().isEmpty()) {
+            o.put("afterText", console.afterText());
+        }
+        if (container != null) {
+            o.put("container", container);
+        }
+        return o;
+    }
+}

@@ -214,6 +214,15 @@ public class Tester {
             testOrchestrator.setSqlBatchDockerExecutor(new com.navercorp.cubridqa.builder.exec.SqlBatchDockerExecutor(
                 config, buildCache, sqlTcSync, imageBuilder, ctpProvisioner));
         }
+        if (useDocker && !config.isVmMode()) {
+            // Cases of a regression run (docs/QAHOME_REGRESSION.md): their own executor, no fallback
+            com.navercorp.cubridqa.builder.exec.RegressionExecutor regressionExecutor =
+                new com.navercorp.cubridqa.builder.exec.RegressionExecutor(config, buildCache, shellTcSync, imageBuilder, ctpProvisioner);
+            Thread leftovers = new Thread(() -> regressionExecutor.removeLeftovers(logger), "regression-leftovers");
+            leftovers.setDaemon(true);
+            leftovers.start();
+            testOrchestrator.setRegressionExecutor(regressionExecutor);
+        }
         if (config.isVmMode()) {
             if (config.isVmInstallCommonConf()) {
                 com.navercorp.cubridqa.builder.git.GitCredentials.installCommonConf(VmShellExecutor.resolveCtpHome(config),

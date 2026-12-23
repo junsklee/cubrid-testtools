@@ -191,6 +191,13 @@ public class TestOrchestrator {
         this.vmSqlExecutor = vmSqlExecutor;
     }
 
+    private volatile com.navercorp.cubridqa.builder.exec.RegressionExecutor regressionExecutor;
+
+    /** Executor for the cases of a regression run (docs/QAHOME_REGRESSION.md). */
+    public void setRegressionExecutor(com.navercorp.cubridqa.builder.exec.RegressionExecutor executor) {
+        this.regressionExecutor = executor;
+    }
+
     /** Executor for full-suite SQL shards in Docker (one CTP run over a shard's directories). */
     public void setSqlBatchDockerExecutor(com.navercorp.cubridqa.builder.exec.SqlBatchDockerExecutor executor) {
         this.sqlBatchDockerExecutor = executor;
@@ -201,6 +208,16 @@ public class TestOrchestrator {
      * Now collects log file paths instead of content for multipart sending.
      */
     public JSONObject runTestWithRetry(JSONObject request, Logger testLogger) throws Exception {
+        if (request.has("regression")) {
+            // A case of a regression run runs once, on disk: its runner decides what runs again
+            request = new JSONObject(request.toString());
+            request.put("runMode", "fixed-runs");
+            request.put("minRuns", 1);
+            request.put("maxRuns", 1);
+            request.remove("timeBudgetMs");
+            request.put("shellStorage", "disk");
+            request.remove("keepAlive");
+        }
         String storage = ShellStorage.validate(request.optString("shellStorage", "disk"),
             "shell".equals(request.optString("testType", "shell")) && useDocker && !config.isVmMode()
             && !request.optBoolean("keepAlive", false));
@@ -860,6 +877,10 @@ public class TestOrchestrator {
                 TestResult result = sqlDockerExecutor.execute(testRequest, workDir, testLogger);
                 return new RunOutcome(testRequest, result, convertToJSONObject(result));
             }
+            if (testRequest.isRegression()) {
+                TestResult result = runRegression(testRequest, workDir, testLogger);
+                return new RunOutcome(testRequest, result, convertToJSONObject(result));
+            }
             if (config.isVmMode()) {
                 if (vmShellExecutor == null) {
                     throw new IllegalStateException("execution_mode=vm but no VM executor is configured");
@@ -903,6 +924,26 @@ public class TestOrchestrator {
                 // best effort
             }
         }
+    }
+
+    /** A case of a regression run: its own executor, or a system fault when this tester has none. */
+    private TestResult runRegression(TestRequest request, Path workDir, Logger testLogger) {
+        com.navercorp.cubridqa.builder.exec.RegressionExecutor executor = regressionExecutor;
+        if (executor != null && useDocker && !config.isVmMode() && isDockerAvailable()) {
+            return executor.execute(request, workDir, testLogger);
+        }
+        String why = executor == null ? "this tester does not run regression cases (no Docker, or VM mode)"
+            : "Docker is not available on this tester";
+        testLogger.severe("Regression case " + request.getTestName() + " not run: " + why);
+        return TestResult.builder()
+            .testName(request.getTestName())
+            .commit(request.getCommit())
+            .commitShort(request.getCommitShort())
+            .status(TestStatus.ENVIRONMENT_ERROR)
+            .message("System fault: " + why)
+            .timestamp(System.currentTimeMillis())
+            .regression(new JSONObject().put("caseRan", false).put("fault", why))
+            .build();
     }
 
     private TestResult executeDockerTest(TestRequest request, Path workDir, Logger testLogger) throws Exception {
@@ -990,6 +1031,9 @@ public class TestOrchestrator {
         }
         if (result.getWorkspace() != null) {
             json.put("workspace", result.getWorkspace());
+        }
+        if (result.getRegression() != null) {
+            json.put("regression", result.getRegression());
         }
         
         // Add single log file path for backward compatibility

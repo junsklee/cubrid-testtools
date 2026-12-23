@@ -1057,6 +1057,57 @@ public class BuilderConfig {
         return intProperty("shell_case_timeout_max_minutes", 90, 1, 100_000);
     }
 
+    // ------------------------------------------------------------ regression runs (docs/QAHOME_REGRESSION.md)
+
+    /**
+     * regression_ssh_host: the address of this tester's host that QAHome's crash links and analysis
+     * use (CTP's TEST_SSH_HOST). Empty (default): the host's own address.
+     */
+    public String getRegressionSshHost() {
+        return properties.getProperty("regression_ssh_host", "").trim();
+    }
+
+    /**
+     * regression_container_prefix: the start of the names of regression containers ("regression" by
+     * default). Only for telling the containers of test setups apart; cleanup goes by label.
+     */
+    public String getRegressionContainerPrefix() {
+        String prefix = properties.getProperty("regression_container_prefix", "regression").trim();
+        return prefix.matches("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,40}") ? prefix : "regression";
+    }
+
+    /** regression_ssh_port: the SSH port of that account (CTP's TEST_SSH_PORT), 22 by default. */
+    public int getRegressionSshPort() {
+        return intProperty("regression_ssh_port", 22, 1, 65535);
+    }
+
+    /** regression_ssh_user: the account QAHome logs in to (CTP's USER). Empty (default): the tester's own user. */
+    public String getRegressionSshUser() {
+        String user = properties.getProperty("regression_ssh_user", "").trim();
+        return user.isEmpty() ? System.getProperty("user.name", "") : user;
+    }
+
+    /**
+     * regression_disk_free_min_mb: a regression case whose filesystems had less free space than this
+     * while it ran is a system fault, run again elsewhere (1024 by default).
+     */
+    public int getRegressionDiskFreeMinMb() {
+        return intProperty("regression_disk_free_min_mb", 1024, 0, 10_000_000);
+    }
+
+    /** regression_core_limit_mb: the core file size limit of a regression container (10240 by default). */
+    public int getRegressionCoreLimitMb() {
+        return intProperty("regression_core_limit_mb", 10240, 0, 1_000_000);
+    }
+
+    /**
+     * regression_finish_minutes: after a timeout or the case's end, how long the after-case check may
+     * take before the container is removed (10 by default).
+     */
+    public int getRegressionFinishMinutes() {
+        return intProperty("regression_finish_minutes", 10, 1, 240);
+    }
+
     /** --pids-limit for each shell test container; 0 = not set (the default). */
     public int getShellContainerPidsLimit() {
         return intProperty("shell_container_pids_limit", 0, 0, 10_000_000);
