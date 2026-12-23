@@ -1,0 +1,335 @@
+package com.navercorp.cubridqa.builder.test;
+
+import com.navercorp.cubridqa.builder.regression.RegressionOptions;
+import com.navercorp.cubridqa.builder.regression.RegressionRequest;
+import com.navercorp.cubridqa.builder.regression.RegressionRequests;
+import com.navercorp.cubridqa.builder.regression.ResultJournal;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.RandomAccessFile;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/** A regression request in the Builder: its options, journal, lease, and which tester may take a case. */
+public class RegressionRequestTest {
+
+    private static final long MIN = 60_000L;
+    private static int passed;
+
+    public static void main(String[] args) throws Exception {
+        System.out.println("=== RegressionRequestTest ===\n");
+        Path dir = Files.createTempDirectory("regression-request");
+        try {
+            optionsAreChecked();
+            journalSurvives(dir);
+            journalAnswersInPages(dir);
+            journalWakesItsReader(dir);
+            testersRestAfterFaults(dir);
+            resultsOfEveryState(dir);
+            leaseCancels(dir);
+            oldJournalsArePacked(dir);
+        } finally {
+            for (File f : deep(dir.toFile())) {
+                f.delete();
+            }
+        }
+        System.out.println("\n=== RegressionRequestTest: " + passed + " checks passed ===");
+    }
+
+    private static JSONObject request() {
+        return new JSONObject("{'officialBuilds':['11.5.0.3390-d0cfb4d'],'regression':{'run':'261223-193000-012-000001',"
+            + "'packageUrl':'http://store/CUBRID-11.5.0.3390-d0cfb4d-Linux.x86_64-debug.tar.gz'}}");
+    }
+
+    private static void optionsAreChecked() {
+        check(RegressionOptions.of(new JSONObject()) == null, "a request without the object is none");
+        RegressionOptions o = RegressionOptions.of(request());
+        check(o.build.equals("11.5.0.3390-d0cfb4d") && o.maxPerTester == 0 && o.caseTimeoutMinutes == 90
+            && o.scratchOnDisk && o.leaseMs == 30 * MIN && o.crashFullArchives == 3, "defaults");
+        String[][] bad = {
+            {"run", "a/b"}, {"run", ""}, {"packageUrl", "ftp://x/y.tar.gz"}, {"packageUrl", "http://x/y.sh"},
+            {"packageUrl", "http://x/$(id).tar.gz"}, {"maxPerTester", "many"}, {"scratch", "ram"}};
+        for (String[] b : bad) {
+            JSONObject r = request();
+            r.getJSONObject("regression").put(b[0], b[1]);
+            check(refused(r), b[0] + "=" + b[1] + " is refused");
+        }
+        JSONObject r = request();
+        r.getJSONObject("regression").put("caseEnv", new JSONObject().put("TEST_BIG_SPACE", "/tmp/big"));
+        check(RegressionOptions.of(r).forTester().getJSONObject("caseEnv").getString("TEST_BIG_SPACE").equals("/tmp/big"),
+            "CTP's settings reach the tester");
+        r.getJSONObject("regression").put("caseEnv", new JSONObject().put("A;rm", "x"));
+        check(refused(r), "a bad variable name is refused");
+        r = request();
+        r.put("officialBuilds", new JSONArray().put("11.5.0.3390-d0cfb4d").put("11.5.0.3391-d0cfb4e"));
+        check(refused(r), "two builds are refused");
+    }
+
+    private static boolean refused(JSONObject request) {
+        try {
+            RegressionOptions.of(request);
+            return false;
+        } catch (IllegalArgumentException expected) {
+            return true;
+        }
+    }
+
+    private static void journalSurvives(Path dir) throws Exception {
+        File file = dir.resolve("a.jsonl").toFile();
+        try (ResultJournal j = ResultJournal.open(file)) {
+            check(j.append(entry("one")) == 1 && j.append(entry("zwei \u00e4 \ud55c\uae00\n\ttext")) == 2, "entries are numbered from 1");
+        }
+        try (RandomAccessFile torn = new RandomAccessFile(file, "rw")) {
+            torn.seek(torn.length());
+            torn.write("{\"test\":\"cut sh".getBytes("UTF-8"));
+        }
+        try (ResultJournal j = ResultJournal.open(file)) {
+            check(j.size() == 2 && j.endState() == null, "a line cut short by a crash is dropped");
+            check(j.read(1, 1).entries.getJSONObject(0).getString("test").equals("zwei \u00e4 \ud55c\uae00\n\ttext"),
+                "an entry comes back as it was");
+            j.append(entry("three"));
+            j.end("done", "all through");
+            j.end("error", "later");
+        }
+        try (ResultJournal j = ResultJournal.open(file)) {
+            check(j.size() == 4 && "done".equals(j.endState()) && "all through".equals(j.endMessage()),
+                "the end is kept, and only the first one");
+            boolean refused = false;
+            try {
+                j.append(entry("late"));
+            } catch (IllegalStateException e) {
+                refused = true;
+            }
+            check(refused && j.size() == 4, "nothing is added after the end");
+        }
+        byte[] content = Files.readAllBytes(file.toPath());
+        content[2] = 0;  // a damaged first entry
+        Files.write(file.toPath(), content);
+        try (ResultJournal j = ResultJournal.open(file)) {
+            JSONArray all = j.read(0, 1 << 20).entries;
+            check(all.length() == 4 && all.getJSONObject(1).has("test"), "a damaged entry does not hide the others");
+        }
+    }
+
+    private static void journalAnswersInPages(Path dir) throws Exception {
+        try (ResultJournal j = ResultJournal.open(dir.resolve("b.jsonl").toFile())) {
+            for (int i = 1; i <= 300; i++) {
+                j.append(entry("case " + i));
+            }
+            int after = 0;
+            int pages = 0;
+            int expected = 1;
+            boolean ordered = true;
+            while (true) {
+                ResultJournal.Page page = j.read(after, 1000);
+                for (int i = 0; i < page.entries.length(); i++) {
+                    ordered &= page.entries.getJSONObject(i).getString("test").equals("case " + expected++);
+                }
+                pages++;
+                after = page.next;
+                if (!page.more) {
+                    break;
+                }
+            }
+            check(ordered && expected == 301 && after == 300 && pages > 5, "every entry once, in order, in " + pages + " pages");
+            check(j.read(300, 1000).entries.length() == 0 && j.read(9999, 1000).next == 300, "after the last one there is nothing");
+            check(j.read(0, 1).entries.length() == 1, "an entry larger than a page still comes");
+        }
+    }
+
+    private static void journalWakesItsReader(Path dir) throws Exception {
+        try (ResultJournal j = ResultJournal.open(dir.resolve("c.jsonl").toFile())) {
+            long begin = System.nanoTime();
+            j.await(0, 50);
+            check(ms(begin) >= 45, "without an entry it waits as long as asked");
+            Thread writer = new Thread(() -> {
+                try {
+                    Thread.sleep(50);
+                    // an interrupted thread is what a cancelled request has: the journal must stay usable
+                    Thread.currentThread().interrupt();
+                    j.append(entry("x"));
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            });
+            begin = System.nanoTime();
+            writer.start();
+            j.await(0, 20_000);
+            check(ms(begin) < 10_000 && j.size() == 1, "a new entry wakes it");
+            writer.join();
+            j.append(entry("y"));
+            check(j.size() == 2, "an interrupted writer does not close the journal");
+        }
+    }
+
+    private static void testersRestAfterFaults(Path dir) throws Exception {
+        JSONObject asked = request();
+        asked.getJSONObject("regression").put("maxPerTester", 2);
+        try (ResultJournal j = ResultJournal.open(dir.resolve("d.jsonl").toFile())) {
+            RegressionRequest r = new RegressionRequest("d", RegressionOptions.of(asked), j, 0);
+            check(r.admits("a", 1, 0) && !r.admits("a", 2, 0), "at most maxPerTester cases on a tester");
+            r.finished("a", "1", noAnswer(), 0);
+            r.finished("a", "2", unhealthy(), 0);
+            check(r.admits("a", 0, 0), "two system faults are not enough to rest");
+            r.finished("a", "3", seen(false), 0);
+            r.finished("a", "4", noAnswer(), 0);
+            r.finished("a", "5", noAnswer(), 0);
+            check(r.admits("a", 0, 0), "a result between them starts the count again");
+            r.finished("a", "6", noAnswer(), 0);
+            check(!r.admits("a", 0, 0) && !r.admits("a", 0, 5 * MIN - 1) && r.admits("b", 0, 0),
+                "three in a row: this tester rests, others go on");
+            check(r.admits("a", 0, 5 * MIN) && !r.admits("a", 1, 5 * MIN), "after its rest it gets one case");
+            r.finished("a", "7", noAnswer(), 5 * MIN);
+            check(!r.admits("a", 0, 6 * MIN), "which fails: it rests again");
+            JSONObject small = r.finished("a", "8", seen(true), 11 * MIN);
+            check(r.admits("a", 1, 11 * MIN), "which works: it is back");
+            check(!small.has("regression") && small.getString("status").equals("pass"), "the texts stay out of memory");
+            check(j.size() == 8 && j.read(7, 1).entries.getJSONObject(0).getJSONObject("result").has("regression"),
+                "and are in the journal");
+        }
+    }
+
+    private static void resultsOfEveryState(Path dir) throws Exception {
+        Path home = dir.resolve("states");
+        JSONObject ended = new JSONObject().put("status", "removed").put("message", "by someone");
+        RegressionRequests.Host host = new RegressionRequests.Host() {
+            @Override
+            public void cancel(String requestId, String why) {
+            }
+
+            @Override
+            public JSONObject endedRequest(String requestId) {
+                return "gone".equals(requestId) ? ended : null;
+            }
+        };
+        RegressionRequests all = new RegressionRequests(home.toFile(), host);
+        check(all.accept("other", new JSONObject()) == null && all.get("other") == null, "other requests are not held");
+        RegressionRequest r = all.accept("r1", request());
+        check(ask(all, "r1", 0).getString("state").equals("queued"), "queued");
+        r.started();
+        r.finished("a", "t1", seen(true), 1);
+        JSONObject answer = ask(all, "r1", 0);
+        check(answer.getString("state").equals("running") && answer.getJSONArray("entries").length() == 1
+            && answer.getInt("next") == 1 && answer.getJSONArray("testers").getJSONObject(0).getInt("results") == 1, "running");
+        RegressionRequests afterRestart = new RegressionRequests(home.toFile(), host);
+        answer = ask(afterRestart, "r1", 0);
+        check(answer.getString("state").equals("interrupted") && answer.getJSONArray("entries").length() == 1,
+            "a Builder that does not hold it any more: interrupted, results readable");
+        r.stopping("interrupted", "restart");
+        check(ask(all, "r1", 1).getString("state").equals("running"), "being stopped is not the end yet");
+        all.ended("r1", "done", null);
+        answer = ask(all, "r1", 1);
+        check(all.get("r1") == null && answer.getString("state").equals("interrupted")
+            && answer.getString("message").equals("restart"), "it ends as the stop said");
+        check(ask(all, "gone", 0).getString("state").equals("removed"), "removed before it had a journal");
+        check(ask(all, "never", 0).getString("state").equals("not_found"), "unknown");
+        boolean refused = false;
+        try {
+            ask(all, "../x", 0);
+        } catch (IllegalArgumentException e) {
+            refused = true;
+        }
+        check(refused, "an id that is a path is refused");
+    }
+
+    private static void leaseCancels(Path dir) throws Exception {
+        List<String> cancelled = new CopyOnWriteArrayList<>();
+        RegressionRequests all = new RegressionRequests(dir.resolve("lease").toFile(), new RegressionRequests.Host() {
+            @Override
+            public void cancel(String requestId, String why) {
+                cancelled.add(requestId);
+            }
+
+            @Override
+            public JSONObject endedRequest(String requestId) {
+                return null;
+            }
+        });
+        JSONObject shortLease = request();
+        shortLease.getJSONObject("regression").put("leaseMinutes", 0.02);
+        all.accept("left", shortLease);
+        RegressionRequest asked = all.accept("asked", request());
+        check(!asked.leaseOver(asked.options.leaseMs) || asked.leaseOver(System.currentTimeMillis() + 31 * MIN), "the lease is the request's");
+        long until = System.currentTimeMillis() + 20_000;
+        while (cancelled.isEmpty() && System.currentTimeMillis() < until) {
+            Thread.sleep(100);
+        }
+        check(cancelled.equals(Collections.singletonList("left")), "a request nobody asks about is cancelled, others not: " + cancelled);
+        long now = System.currentTimeMillis();
+        check(asked.leaseOver(now + 31 * MIN), "its lease would be over in 31 minutes");
+        ask(all, "asked", 0);
+        asked.stopping("cancelled", "x");
+        check(!asked.leaseOver(now + 31 * MIN), "a request that is being stopped has no lease");
+    }
+
+    private static void oldJournalsArePacked(Path dir) throws Exception {
+        Path home = dir.resolve("old");
+        RegressionRequests all = new RegressionRequests(home.toFile(), null);
+        all.accept("four-days", request());
+        all.ended("four-days", "done", null);
+        all.accept("fresh", request());
+        all.ended("fresh", "done", null);
+        File plain = home.resolve("four-days.jsonl").toFile();
+        check(plain.setLastModified(System.currentTimeMillis() - 4 * 24 * 60 * MIN), "age one");
+        all.accept("next", request());
+        File packed = home.resolve("four-days.jsonl.gz").toFile();
+        check(!plain.exists() && packed.isFile() && home.resolve("fresh.jsonl").toFile().isFile(), "old journals are compressed");
+        check(packed.setLastModified(System.currentTimeMillis() - 15 * 24 * 60 * MIN), "age it more");
+        all.accept("next2", request());
+        check(!packed.exists(), "and deleted after two weeks");
+    }
+
+    // ------------------------------------------------------------------
+
+    private static JSONObject ask(RegressionRequests all, String id, int after) throws Exception {
+        Map<String, String> params = new HashMap<>();
+        params.put("taskId", id);
+        params.put("after", String.valueOf(after));
+        return all.results(params);
+    }
+
+    private static JSONObject entry(String test) {
+        return new JSONObject().put("test", test);
+    }
+
+    private static JSONObject noAnswer() {
+        return new JSONObject().put("status", "error");
+    }
+
+    private static JSONObject unhealthy() {
+        return seen(true).put("regression", new JSONObject().put("fault", "disk full"));
+    }
+
+    private static JSONObject seen(boolean pass) {
+        return new JSONObject().put("status", pass ? "pass" : "fail").put("regression", new JSONObject().put("result", "x"));
+    }
+
+    private static long ms(long since) {
+        return (System.nanoTime() - since) / 1_000_000;
+    }
+
+    private static List<File> deep(File dir) {
+        List<File> all = new java.util.ArrayList<>();
+        File[] files = dir.listFiles();
+        for (File f : files == null ? new File[0] : files) {
+            all.addAll(deep(f));
+        }
+        all.add(dir);
+        return all;
+    }
+
+    private static void check(boolean ok, String what) {
+        if (!ok) {
+            throw new AssertionError("FAILED: " + what);
+        }
+        passed++;
+        System.out.println("  ok: " + what);
+    }
+}

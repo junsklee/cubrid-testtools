@@ -11,6 +11,10 @@ import com.navercorp.cubridqa.builder.concurrency.BuildGate;
 import com.navercorp.cubridqa.builder.git.TcPinLookup;
 import com.navercorp.cubridqa.builder.git.TcPinTable;
 import com.navercorp.cubridqa.builder.git.TcSelection;
+import com.navercorp.cubridqa.builder.regression.RegressionOptions;
+import com.navercorp.cubridqa.builder.regression.RegressionRequest;
+import com.navercorp.cubridqa.builder.regression.RegressionRequests;
+import com.navercorp.cubridqa.builder.regression.ShellPlan;
 import com.navercorp.cubridqa.builder.scheduler.ClusterScheduler;
 import java.io.*;
 import java.net.*;
@@ -87,6 +91,8 @@ public class Builder {
     static final String RUNNING_MARKER = ".bt_running";
     static final String ENDED_REQUESTS_FILE = "ended_requests.jsonl";
     private LogConfig logConfig;
+    // Requests of a regression run (request field "regression"): their journals and leases
+    private final RegressionRequests regressions;
 
     public Builder(BuilderConfig config) throws IOException {
         this.config = config;
@@ -111,7 +117,18 @@ public class Builder {
         );
         RequestLogManager.initialize(logConfig);
         this.logRotationManager = new LogRotationManager(logConfig);
-        
+        this.regressions = new RegressionRequests(new File(logConfig.getLogRootDir(), "regression"), new RegressionRequests.Host() {
+            @Override
+            public void cancel(String requestId, String why) {
+                cancelRegression(requestId, why);
+            }
+
+            @Override
+            public JSONObject endedRequest(String requestId) {
+                return endedRequests.get(requestId);
+            }
+        });
+
         // Create HTTP server
         this.server = HttpServer.create(new InetSocketAddress(config.getListenPort()), 0);
         this.server.createContext("/build", new BuildRequestHandler());
@@ -121,6 +138,10 @@ public class Builder {
         this.server.createContext("/tc-pins", new TcPinsHandler());
         this.server.createContext("/download/build/", new BuildDownloadHandler());
         this.server.createContext("/queue/remove", new QueueRemoveHandler());
+        // For the runner of a regression run (docs/QAHOME_REGRESSION.md, section 6)
+        this.server.createContext("/results", exchange -> answer(exchange, "GET", () -> regressions.results(queryParams(exchange))));
+        this.server.createContext("/shell-plan", exchange -> answer(exchange, "POST", () -> shellPlan(new JSONObject(readRequestBody(exchange)))));
+        this.server.createContext("/testers", exchange -> answer(exchange, "GET", () -> testersHealth(queryParams(exchange).getOrDefault("ips", ""))));
         // Consumer execution: the runners on QAHome consumer VMs lease cases here
         if (config.isConsumerQueueEnabled()) {
             String consumerUrl = consumerBuilderUrl(config);
@@ -432,8 +453,10 @@ public class Builder {
                 JSONArray tests = request.has("tests") ? request.getJSONArray("tests") : new JSONArray();
                 boolean buildOnly = request.optBoolean("buildOnly", false);
                 // callbackUrl is passed through to the BuilderTask via the request JSON
-                @SuppressWarnings("unused")
-                String callbackUrl = request.getString("callbackUrl");
+                boolean regression = request.has(RegressionOptions.FIELD);
+                if (!regression) {
+                    request.getString("callbackUrl");
+                }
                 
                 // Support both workerIp (singular) and workerIps (array) for backward compatibility
                 JSONArray workerIps = new JSONArray();
@@ -464,6 +487,9 @@ public class Builder {
                 // Record the request in metadata (with secrets redacted) once it is accepted: recording
                 // it before the checks above left a request folder behind for every rejected request.
                 logRotationManager.recordRequest(requestId, sanitizeRequestForLog(request));
+                if (regression) {
+                    regressions.accept(requestId, request);
+                }
 
                 // Log request with request ID
                 if (buildOnly) {
@@ -566,6 +592,11 @@ public class Builder {
      */
     private void submitTaskLocked(String taskId, JSONObject request) {
         BuilderTask task = new BuilderTask(taskId, request, config, dockerManager);
+        RegressionRequest regression = regressions.get(taskId);
+        if (regression != null) {
+            task.setRegression(regression);
+            regression.started();
+        }
         activeTasks.put(taskId, task);
         if (isBulkRequest(request)) {
             bulkTasks.add(taskId);
@@ -577,6 +608,8 @@ public class Builder {
                 task.run();
             } finally {
                 markRequestState(taskId, null);
+                String failure = task.getFailure();
+                regressions.ended(taskId, task.isCancelRequested() ? "cancelled" : failure != null ? "error" : "done", failure);
                 synchronized (taskDispatchLock) {
                     activeTasks.remove(taskId);
                     bulkTasks.remove(taskId);
@@ -871,6 +904,10 @@ public class Builder {
                 synchronized (taskDispatchLock) {
                     queuePosition = queuePosition(taskId);
                     runningTask = activeTasks.get(taskId);
+                    RegressionRequest regression = regressions.get(taskId);
+                    if (regression != null) {
+                        regression.stopping("cancelled", "Cancelled through /queue/remove");
+                    }
                     if (runningTask != null) {
                         runningTask.requestCancel(true);
                         removedFromQueue = removeFromPendingQueue(taskId);
@@ -913,6 +950,7 @@ public class Builder {
                 }
 
                 if (removedFromQueue) {
+                    regressions.ended(taskId, "cancelled", null);
                     logsDeleted = logRotationManager.deleteRequestLogDir(taskId);
                     JSONObject response = new JSONObject()
                         .put("status", "removed")
@@ -1198,6 +1236,7 @@ public class Builder {
             }
         }
         boolean hasCustomScript = hasCustomShellScript || hasCustomSqlScript;
+        validateRegression(request, buildOnly || sqlMode || hasCustomScript);
 
         // Every SQL case of the SQL testcases branch, listed by BuilderTask at the commit it pins
         boolean sqlFullSuite = request.optBoolean(SqlFullSuite.REQUEST_FIELD, false);
@@ -1332,6 +1371,17 @@ public class Builder {
         checkOfficialBuildsAvailable(request);
     }
 
+    /** regression: shell cases of one official build in Docker, each run once. */
+    private void validateRegression(JSONObject request, boolean otherKind) {
+        if (RegressionOptions.of(request) == null) {
+            return;
+        }
+        if (otherKind || !"docker".equals(request.optString("executionMode", "docker"))) {
+            throw new IllegalArgumentException("'" + RegressionOptions.FIELD + "' is for shell cases in Docker, without custom scripts");
+        }
+        request.put("runMode", "fixed-runs").put("minRuns", 1).put("maxRuns", 1).remove("timeBudgetMs");
+    }
+
     /**
      * ciBuilds: auto, only or off. "only" is refused where CI packages cannot stand in for the
      * builds: official builds, build-only uploads, and commits built on a baseline.
@@ -1389,10 +1439,13 @@ public class Builder {
         String buildType = request.optString("buildType", "release").trim();
         String store = config.getOfficialBuildStoreUrl();
         JSONArray versions = request.getJSONArray(OfficialBuilds.REQUEST_FIELD);
+        // A regression run tests the package its message names
+        RegressionOptions regression = RegressionOptions.of(request);
         List<String> urls = new ArrayList<>();
         List<Callable<String>> checks = new ArrayList<>();
         for (int i = 0; i < versions.length(); i++) {
-            String url = OfficialBuilds.packageUrl(store, versions.getString(i), buildType);
+            String url = regression != null ? regression.packageUrl
+                : OfficialBuilds.packageUrl(store, versions.getString(i), buildType);
             urls.add(url);
             checks.add(() -> OfficialBuilds.checkAvailable(url, 5000));
         }
@@ -1908,6 +1961,13 @@ public class Builder {
             } catch (Exception e) {
                 logger.warning("[" + requestId + "] Cannot read the request of the last run: " + e.getMessage());
             }
+            if (request != null && request.has(RegressionOptions.FIELD)) {
+                try {
+                    regressions.accept(requestId, request);
+                } catch (IOException | RuntimeException e) {
+                    logger.warning("[" + requestId + "] Cannot open the results of the last run: " + e.getMessage());
+                }
+            }
             JSONObject upload = request != null ? request.optJSONObject("buildUpload") : null;
             boolean secretLost = upload != null && "***".equals(upload.optString("password"));
             if (wasQueued && request != null && !secretLost) {
@@ -1928,6 +1988,7 @@ public class Builder {
                 .put("taskId", requestId)
                 .put("removedAt", System.currentTimeMillis())
                 .put("message", message));
+            interruptRegression(requestId, request, message);
             String callbackUrl = request != null ? request.optString("callbackUrl", "") : "";
             if (!callbackUrl.isEmpty()) {
                 sendInterruptedCallback(callbackUrl, requestId, message);
@@ -1936,6 +1997,172 @@ public class Builder {
         if (requeued > 0) {
             logger.info("Queued " + requeued + " request(s) of the last run again");
         }
+    }
+
+    /**
+     * The cases of a regression request that was running go on at its testers. Its runner will send
+     * the rest again as soon as it sees the request's end, so that comes after they were stopped.
+     */
+    private void interruptRegression(String requestId, JSONObject request, String message) {
+        RegressionRequest regression = regressions.get(requestId);
+        if (regression == null) {
+            return;
+        }
+        regression.started();
+        regression.stopping("interrupted", message);
+        Thread stopper = new Thread(() -> {
+            try {
+                new BuilderTask(requestId, request, config, null).cancelAtTesters();
+            } catch (RuntimeException e) {
+                logger.warning("[" + requestId + "] Stopping its cases at the testers failed: " + e);
+            } finally {
+                regressions.ended(requestId, "interrupted", message);
+            }
+        }, "interrupted-regression-" + requestId);
+        stopper.setDaemon(true);
+        stopper.start();
+    }
+
+    /** Stops a regression request whose runner went away. Unlike /queue/remove, its results stay. */
+    private void cancelRegression(String taskId, String why) {
+        RegressionRequest regression = regressions.get(taskId);
+        BuilderTask running;
+        boolean queued;
+        synchronized (taskDispatchLock) {
+            running = activeTasks.get(taskId);
+            queued = running == null && removeFromPendingQueue(taskId);
+        }
+        if (regression == null || (running == null && !queued)) {
+            return;
+        }
+        regression.stopping("cancelled", why);
+        logger.warning("[" + taskId + "] Regression request cancelled: " + why);
+        recordEndedRequest(taskId, new JSONObject().put("status", "cancelled").put("taskId", taskId)
+            .put("removedAt", System.currentTimeMillis()).put("message", why));
+        if (running != null) {
+            running.requestCancel(false);
+        } else {
+            markRequestState(taskId, null);
+            regressions.ended(taskId, "cancelled", why);
+        }
+    }
+
+    /** The cases of a testcase commit as CTP would select them (ShellPlan). */
+    private JSONObject shellPlan(JSONObject body) throws Exception {
+        String commit = body.getString("tcCommit").trim();
+        File repo = new File(config.getShellTcDir());
+        Set<String> remotes = new LinkedHashSet<>();
+        String preferred = config.getShellTcPreferredRemote();
+        if (preferred != null && !preferred.trim().isEmpty()) {
+            remotes.add(preferred.trim());
+        }
+        remotes.add("upstream");
+        remotes.add("origin");
+        if (!commit.matches("[0-9a-f]{40}")) {
+            throw new IllegalArgumentException("tcCommit must be 40 hex digits");
+        }
+        String root = body.optString("root", "shell");
+        String excludeFile = body.optString("excludeFile", "");
+        if (!root.matches("[A-Za-z0-9_]+") || excludeFile.startsWith("/") || excludeFile.contains("..")) {
+            throw new IllegalArgumentException("root and excludeFile are paths in the testcase repository");
+        }
+        List<String> extra = new ArrayList<>();
+        JSONArray more = body.optJSONArray("extraExcludes");
+        for (int i = 0; more != null && i < more.length(); i++) {
+            extra.add(more.getString(i));
+        }
+        ShellPlan.ensureCommit(repo, remotes, commit);
+        return ShellPlan.of(repo, commit, root, body.optString("excludeMacro", ""), excludeFile, extra).toJSON()
+            .put("tcCommit", commit);
+    }
+
+    /** What each tester says about itself: {"testers": {"host:port": {health} or {"error": reason}}}. */
+    private JSONObject testersHealth(String ips) throws InterruptedException {
+        Map<String, Callable<JSONObject>> asks = new LinkedHashMap<>();
+        for (String ip : ips.split(",")) {
+            String node = ip.trim();
+            if (!node.isEmpty()) {
+                if (!node.matches("[A-Za-z0-9.-]+(:\\d{1,5})?")) {
+                    throw new IllegalArgumentException("Not a tester's address: " + node);
+                }
+                asks.put(node, () -> testerHealth(node.contains(":") ? node : node + ":" + config.getTesterPort()));
+            }
+        }
+        JSONObject testers = new JSONObject();
+        if (asks.isEmpty()) {
+            return new JSONObject().put("testers", testers);
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(16, asks.size()));
+        try {
+            List<Future<JSONObject>> answers = pool.invokeAll(asks.values());
+            int i = 0;
+            for (String node : asks.keySet()) {
+                JSONObject health;
+                try {
+                    health = answers.get(i++).get();
+                } catch (ExecutionException e) {
+                    health = new JSONObject().put("error", String.valueOf(e.getCause()));
+                }
+                testers.put(node, health);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        return new JSONObject().put("testers", testers);
+    }
+
+    private static JSONObject testerHealth(String node) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL("http://" + node + "/health").openConnection();
+        conn.setConnectTimeout(5_000);
+        conn.setReadTimeout(15_000);
+        try {
+            int code = conn.getResponseCode();
+            if (code != 200) {
+                return new JSONObject().put("error", "HTTP " + code);
+            }
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            try (InputStream in = conn.getInputStream()) {
+                byte[] buffer = new byte[8192];
+                int n;
+                while ((n = in.read(buffer)) > 0) {
+                    body.write(buffer, 0, n);
+                }
+            }
+            return new JSONObject(new String(body.toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static Map<String, String> queryParams(HttpExchange exchange) throws IOException {
+        Map<String, String> params = new HashMap<>();
+        String query = exchange.getRequestURI().getRawQuery();
+        for (String param : query == null ? new String[0] : query.split("&")) {
+            int eq = param.indexOf('=');
+            if (eq > 0) {
+                params.put(URLDecoder.decode(param.substring(0, eq), "UTF-8"), URLDecoder.decode(param.substring(eq + 1), "UTF-8"));
+            }
+        }
+        return params;
+    }
+
+    /** Sends what body returns: 200, or 400 for a request that cannot be answered, or 500. */
+    private void answer(HttpExchange exchange, String method, Callable<JSONObject> body) throws IOException {
+        if (!method.equals(exchange.getRequestMethod())) {
+            sendResponse(exchange, 405, "Method not allowed");
+            return;
+        }
+        int code = 200;
+        JSONObject answer;
+        try {
+            answer = body.call();
+        } catch (Exception e) {
+            boolean clientError = e instanceof IllegalArgumentException || e instanceof org.json.JSONException;
+            code = clientError ? 400 : 500;
+            logger.log(clientError ? Level.INFO : Level.WARNING, exchange.getRequestURI().getPath() + ": " + e);
+            answer = new JSONObject().put("status", "error").put("message", String.valueOf(e.getMessage()));
+        }
+        sendJsonResponse(exchange, code, answer);
     }
 
     /** The error callback BuilderTask sends for a failed request, in the background with retries. */

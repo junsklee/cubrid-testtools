@@ -218,6 +218,20 @@ public final class SlotArbiter {
         return left.size();
     }
 
+    /** How many slots of node the request holds now. */
+    public synchronized int held(String requestId, String node) {
+        Req r = requests.get(key(requestId));
+        int slots = 0;
+        if (r != null) {
+            for (Lease lease : r.leases) {
+                if (lease.node.equals(node)) {
+                    slots++;
+                }
+            }
+        }
+        return slots;
+    }
+
     /** Whether the request is registered and has not ended. */
     public synchronized boolean isActive(String requestId) {
         Req r = requests.get(key(requestId));

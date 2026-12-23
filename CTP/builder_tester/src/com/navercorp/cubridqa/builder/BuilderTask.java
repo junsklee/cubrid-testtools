@@ -27,6 +27,8 @@ import com.navercorp.cubridqa.builder.concurrency.BuildGate;
 import com.navercorp.cubridqa.builder.concurrency.RepoLocks;
 import com.navercorp.cubridqa.builder.git.TcPinTable;
 import com.navercorp.cubridqa.builder.git.TcSelection;
+import com.navercorp.cubridqa.builder.regression.RegressionOptions;
+import com.navercorp.cubridqa.builder.regression.RegressionRequest;
 
 /**
  * BuilderTask - Builds CUBRID at multiple commits and runs tests
@@ -137,6 +139,9 @@ public class BuilderTask {
     // fair turns, the tester directory (ClusterScheduler); compiles take turns at BuildGate.
     private volatile ClusterScheduler cluster;
     private volatile String requestKey;
+    // Set for a request of a regression run: its results go into a journal its runner reads
+    private volatile RegressionRequest regression;
+    private volatile String failure;
     // Counted down once the testers were told to stop this request's tests after a cancel
     private final CountDownLatch cancelSettled = new CountDownLatch(1);
 
@@ -157,6 +162,20 @@ public class BuilderTask {
         this.workloadDistributor = null; // Will be initialized in run()
     }
     
+    void setRegression(RegressionRequest regression) {
+        this.regression = regression;
+    }
+
+    /** Why the request failed as a whole, or null. */
+    String getFailure() {
+        return failure;
+    }
+
+    /** Tells the request's testers to stop its cases, and waits until they were told. */
+    void cancelAtTesters() {
+        sendCancelRequests(request.optString("requestId", taskId), resolveWorkerIpsForCancel(), false);
+    }
+
     public void run() {
         // Set request context for this thread
         String requestId = request.optString("requestId", taskId);
@@ -235,7 +254,8 @@ public class BuilderTask {
                 workerIps.add(request.optString("workerIp", "localhost"));
             }
 
-            String callbackUrl = request.getString("callbackUrl");
+            // The runner of a regression run reads the journal and needs no callback
+            String callbackUrl = regression != null ? request.optString("callbackUrl", "") : request.getString("callbackUrl");
             String cubridBranch = getCubridBranch();
             taskLogger.info("Using CUBRID branch: " + cubridBranch);
             boolean sqlMode = "sql".equals(request.optString("testType", "shell"));
@@ -476,7 +496,7 @@ public class BuilderTask {
             } else if (sqlFullSuite && config.isSqlFullSuiteBatch()) {
                 runFullSuiteInBatches(builtPackages, tests, workerIps, workerCapacities, workerPeakCaps,
                     dispatchCounts, finalBuildType, testRequestId, testersUsed, false);
-            } else if (config.isSmartSchedulingEnabled()) {
+            } else if (config.isSmartSchedulingEnabled() || regression != null) {
                 taskLogger.info("Using SMART SCHEDULING for test distribution");
                 distributeTestsWithSmartScheduling(
                     builtPackages,
@@ -494,7 +514,8 @@ public class BuilderTask {
             }
             
             // Failed shell cases once more, alone (off unless shell_rerun_failed_alone_max > 0)
-            if (!consumerMode && !(sqlFullSuite && config.isSqlFullSuiteBatch())) {
+            // A regression run's runner decides itself what runs again
+            if (!consumerMode && regression == null && !(sqlFullSuite && config.isSqlFullSuiteBatch())) {
                 rerunFailedShellCasesAlone(builtPackages, workerIps, finalBuildType, testRequestId, testersUsed);
             }
 
@@ -508,7 +529,9 @@ public class BuilderTask {
             long duration = System.currentTimeMillis() - startTime;
             this.currentPhase = "callback";
             checkCancelled("before_callback");
-            sendCallback(callbackUrl, duration);
+            if (!callbackUrl.isEmpty()) {
+                sendCallback(callbackUrl, duration);
+            }
             this.currentPhase = "done";
             
         } catch (CancelledException e) {
@@ -516,8 +539,11 @@ public class BuilderTask {
             taskLogger.warning("Builder task cancelled: " + e.getMessage());
         } catch (Exception e) {
             taskLogger.log(Level.SEVERE, "Builder task failed: " + taskId, e);
+            this.failure = e.getMessage() != null ? e.getMessage() : e.toString();
             try {
-                sendErrorCallback(request.getString("callbackUrl"), e.getMessage());
+                if (regression == null || !request.optString("callbackUrl", "").isEmpty()) {
+                    sendErrorCallback(request.getString("callbackUrl"), e.getMessage());
+                }
             } catch (Exception ex) {
                 taskLogger.log(Level.SEVERE, "Failed to send error callback", ex);
             }
@@ -1205,7 +1231,8 @@ public class BuilderTask {
         List<String> order = new ArrayList<>();
         for (String version : versions) {
             String commit = OfficialBuilds.commitOf(version);
-            String url = OfficialBuilds.packageUrl(store, version, buildType);
+            String url = regression != null ? regression.options.packageUrl
+                : OfficialBuilds.packageUrl(store, version, buildType);
             packages.put(commit, url);
             order.add(commit);
             progress.put(commit, 100);
@@ -2554,6 +2581,10 @@ public class BuilderTask {
                 }
             } catch (Exception ignore) { }
 
+            if (regression != null) {
+                testRequest.put(RegressionOptions.FIELD, regression.options.forTester());
+            }
+
             checkCancelled("before_test_request_send");
             // Read timeout must cover the FULL /test request duration.
             // With retry modes (until-pass/until-fail) the tester may run up to max_runs attempts,
@@ -2715,6 +2746,10 @@ public class BuilderTask {
                 // Log tester response payload for visibility
                 try {
                     String payload = response.length() == 0 ? "{}" : response.toString();
+                    if (regression != null && payload.length() > 2000) {
+                        // the case's console is in it, and the journal has it
+                        payload = payload.substring(0, 2000) + "... (" + payload.length() + " characters)";
+                    }
                     taskLogger.info("Tester response payload for '" + testName + "' on " + host + ":" + port + ": " + payload);
                 } catch (Exception ignore) { }
                 
@@ -2744,6 +2779,9 @@ public class BuilderTask {
                 .put("status", responseJson.optString("status", "unknown"))
                 .put("message", responseJson.optString("message", ""));
 
+            if (regression != null && responseJson.has(RegressionOptions.FIELD)) {
+                result.put(RegressionOptions.FIELD, responseJson.getJSONObject(RegressionOptions.FIELD));
+            }
             if (responseJson.has("storageRuns")) {
                 result.put("shellStorage", request.optString("shellStorage", "disk"));
                 result.put("storageRuns", responseJson.getJSONArray("storageRuns"));
@@ -4988,6 +5026,12 @@ public class BuilderTask {
         }
     }
 
+    /** Keeps the result of a test that was sent to a tester. */
+    private void addResult(Assignment a, JSONObject result) {
+        results.add(regression == null ? result
+            : regression.finished(a.getTargetNodeId(), a.getTestKey(), result, System.currentTimeMillis()));
+    }
+
     /**
      * Smart scheduling distribution: uses scheduler for intelligent test placement.
      */
@@ -5050,7 +5094,8 @@ public class BuilderTask {
             // This request's view: its testers, and only those with a free slot in the ledger that take
             // the test now (no heavy test beside a compile on the same host; a VM kept for its request)
             NodeDirectory nodeDirectory = sharedDirectory.view(schedulerNodes,
-                (node, test) -> arbiter.canPlace(node, slotRequest, test, false));
+                (node, test) -> arbiter.canPlace(node, slotRequest, test, false)
+                    && (regression == null || regression.admits(node, arbiter.held(slotRequest, node), System.currentTimeMillis())));
             if (nodeDirectory.getHealthyNodes().isEmpty()) {
                 try {
                     Thread.sleep(Math.max(1000, config.getSchedulingNodePollIntervalSeconds() * 1000));
@@ -5227,6 +5272,9 @@ public class BuilderTask {
             if (totalPeak <= 0) {
                 totalPeak = Math.max(1, workerIps.size());
             }
+            if (regression != null && regression.options.maxPerTester > 0) {
+                totalPeak = Math.min(totalPeak, regression.options.maxPerTester * schedulerNodes.size());
+            }
             SmartDispatch dispatch = new SmartDispatch(slotRequest, schedulerNodes, scheduler, arbiter, totalPeak,
                 TimeUnit.SECONDS.toMillis(config.getSchedulingStallTimeoutSeconds()), miceThreshold,
                 this::isCancelRequested, taskLogger, this::releaseSlot);
@@ -5250,12 +5298,12 @@ public class BuilderTask {
                         a.getTestKey(), workerIp, this.baselineKey, buildType, a.getTest());
                     released = !testResult.optBoolean(RESPONSE_UNCERTAIN, false);
                     testResult.remove(RESPONSE_UNCERTAIN);
-                    results.add(testResult);
+                    addResult(a, testResult);
                 } catch (CancelledException e) {
                     taskLogger.warning("Cancellation requested; stopping smart scheduling test");
                 } catch (Exception e) {
                     taskLogger.log(Level.WARNING, "[Smart Scheduling] Test execution error", e);
-                    results.add(new JSONObject()
+                    addResult(a, new JSONObject()
                         .put("commit", a.getCommit())
                         .put("test", a.getTestKey())
                         .put("status", "error")
@@ -5267,6 +5315,11 @@ public class BuilderTask {
                     nodeDirectory.recordCompletion(a.getTargetNodeId(), a.getTest(), released);
                 }
             }, (unplaced, reason) -> {
+                if (regression != null) {
+                    // They have no result, and the runner sends them again
+                    failure = unplaced.size() + " case(s) not run: " + reason;
+                    return;
+                }
                 for (TestInstance t : unplaced) {
                     results.add(new JSONObject()
                         .put("commit", t.getCommit())

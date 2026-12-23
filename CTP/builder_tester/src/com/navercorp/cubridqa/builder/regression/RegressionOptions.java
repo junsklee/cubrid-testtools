@@ -1,0 +1,107 @@
+package com.navercorp.cubridqa.builder.regression;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.regex.Pattern;
+
+/**
+ * The "regression" object of a request: a regression run whose results a runner collects one by one
+ * (docs/QAHOME_REGRESSION.md, section 6). A request without it behaves as ever.
+ */
+public final class RegressionOptions {
+    /** Request field, and the field of a tester's answer that holds what it saw. */
+    public static final String FIELD = "regression";
+
+    private static final Pattern RUN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,99}");
+    private static final Pattern PACKAGE = Pattern.compile("https?://[^\\s'\"\\\\$`]+\\.tar\\.gz");
+    private static final Pattern ENV_NAME = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
+    private static final long MINUTE = 60_000L;
+
+    /** The run the results belong to; crash archives of one run share it. */
+    public final String run;
+    /** The build under test, as the message names it (11.5.0.2856-1b26459). */
+    public final String build;
+    /** Where testers download the package. */
+    public final String packageUrl;
+    /** At most this many cases of the request at once on one tester; 0: as many as the tester takes. */
+    public final int maxPerTester;
+    /** A case that runs longer is ended as CTP ends it. */
+    public final int caseTimeoutMinutes;
+    /** The case's scratch layer stays in the tester's work directory, whatever shell_scratch_dir says. */
+    public final boolean scratchOnDisk;
+    /** The request ends when nobody asked for its results for this long. */
+    public final long leaseMs;
+    /** Crashes with one SUMMARY that are kept as full archives. */
+    public final int crashFullArchives;
+    /** What CTP's configuration sets for every case (TEST_BIG_SPACE and the like). */
+    public final Map<String, String> caseEnv;
+
+    private RegressionOptions(JSONObject o, JSONArray builds) {
+        run = o.optString("run", "").trim();
+        require(RUN.matcher(run).matches(), "run must be an id of letters, digits, '_', '.', '-'");
+        require(builds != null && builds.length() == 1, "a regression request tests exactly one official build");
+        build = String.valueOf(builds.get(0)).trim();
+        packageUrl = o.optString("packageUrl", "").trim();
+        require(PACKAGE.matcher(packageUrl).matches(), "packageUrl must be the http address of a .tar.gz package");
+        maxPerTester = intIn(o, "maxPerTester", 0, 0, 1000);
+        caseTimeoutMinutes = intIn(o, "caseTimeoutMinutes", 90, 1, 24 * 60);
+        String scratch = o.optString("scratch", "disk");
+        require("disk".equals(scratch) || "tester".equals(scratch), "scratch must be disk or tester");
+        scratchOnDisk = "disk".equals(scratch);
+        double lease = o.optDouble("leaseMinutes", 30);
+        require(lease > 0 && lease <= 24 * 60, "leaseMinutes must be above 0 and at most 1440");
+        leaseMs = Math.max(1_000L, (long) (lease * MINUTE));
+        crashFullArchives = intIn(o, "crashFullArchives", 3, 1, 1000);
+        caseEnv = new TreeMap<>();
+        JSONObject env = o.optJSONObject("caseEnv");
+        if (env != null) {
+            for (String name : env.keySet()) {
+                require(ENV_NAME.matcher(name).matches(), "caseEnv has a bad name: " + name);
+                String value = String.valueOf(env.get(name));
+                require(value.length() <= 1000 && value.matches("[\\x20-\\x7e]*"), "caseEnv." + name + " is not printable ASCII");
+                caseEnv.put(name, value);
+            }
+        }
+    }
+
+    /** The options of request, or null when it is not a regression request. */
+    public static RegressionOptions of(JSONObject request) {
+        if (request == null || !request.has(FIELD)) {
+            return null;
+        }
+        JSONObject o = request.optJSONObject(FIELD);
+        require(o != null, "must be an object");
+        return new RegressionOptions(o, request.optJSONArray("officialBuilds"));
+    }
+
+    /** What a tester needs to know, sent with every case. */
+    public JSONObject forTester() {
+        return new JSONObject()
+            .put("run", run)
+            .put("build", build)
+            .put("caseTimeoutMinutes", caseTimeoutMinutes)
+            .put("scratch", scratchOnDisk ? "disk" : "tester")
+            .put("crashFullArchives", crashFullArchives)
+            .put("caseEnv", new JSONObject(caseEnv));
+    }
+
+    private static int intIn(JSONObject o, String name, int byDefault, int min, int max) {
+        if (!o.has(name)) {
+            return byDefault;
+        }
+        Object raw = o.get(name);
+        require(raw instanceof Integer, name + " must be a whole number");
+        int value = (Integer) raw;
+        require(value >= min && value <= max, name + " must be between " + min + " and " + max);
+        return value;
+    }
+
+    private static void require(boolean ok, String problem) {
+        if (!ok) {
+            throw new IllegalArgumentException("'" + FIELD + "': " + problem);
+        }
+    }
+}

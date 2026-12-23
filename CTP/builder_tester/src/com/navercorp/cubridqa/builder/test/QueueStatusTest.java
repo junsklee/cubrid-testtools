@@ -118,6 +118,8 @@ public class QueueStatusTest {
         setField(builder, "logRotationManager", new LogRotationManager(logConfig));
         // Field initializers do not run under allocateInstance
         setField(builder, "endedRequests", java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, JSONObject>()));
+        setField(builder, "regressions", new com.navercorp.cubridqa.builder.regression.RegressionRequests(
+            new java.io.File(logConfig.getLogRootDir(), "regression"), null));
         return builder;
     }
 

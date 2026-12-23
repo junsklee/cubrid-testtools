@@ -170,6 +170,8 @@ public class ConcurrentAdmissionTest {
         setField(builder, "logConfig", logConfig);
         setField(builder, "logRotationManager", new LogRotationManager(logConfig));
         setField(builder, "endedRequests", java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, JSONObject>()));
+        setField(builder, "regressions", new com.navercorp.cubridqa.builder.regression.RegressionRequests(
+            new java.io.File(logConfig.getLogRootDir(), "regression"), null));
         return builder;
     }
 
