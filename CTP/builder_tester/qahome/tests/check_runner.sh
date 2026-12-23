@@ -2,11 +2,12 @@
 # The runner end to end on this machine: run_shell_docker.sh with the runner's jar (build_runner.sh), a real Builder
 # (port ${QDR_BUILDER_PORT:-18089}) against fake testers, the local CUBRID 9.3 database and the local QAHome's import.
 #
-#   check_runner.sh     a normal run; a run whose runner is killed (SIGKILL) and started again in continue mode;
-#                       the first message once more. Rows, retry log, shell_main, verify_main/verify_item, failure page.
+#   check_runner.sh     a normal run; runs whose runner is killed (SIGKILL): started again by the script, by the
+#                       consumer's continue mode, and by hand (--resume); the first message once more.
+#                       Rows, retry log, shell_main, verify_main/verify_item, failure page, mails.
 #
 # Needs (environment or local.env): QDR_CTP (CTP develop tree, for its cubrid_jdbc.jar), QDR_DB_URL, QDR_QAHOME_PORT,
-# a running database and local_qahome.sh. About two minutes. Work directory under ${QDR_WORK:-/tmp}.
+# a running database and local_qahome.sh. About a minute. Work directory under ${QDR_WORK:-/tmp}.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 [ -f "${QDR_LOCAL_ENV:-$here/local.env}" ] && . "${QDR_LOCAL_ENV:-$here/local.env}"
@@ -52,7 +53,10 @@ printf '#!/bin/bash\ncd %s && exec java -Duser.home=%s/home -cp "%s:%s/classes" 
     "$work" "$work" "$cp" "$work" "$work" "$work" > start_builder.sh
 mkdir e2e && javac -nowarn -encoding UTF-8 -cp "$bt/lib/json.jar" -d e2e "$here/tester/RunnerE2E.java"
 bash "$here/../build_runner.sh" "$work/qahome_runner.jar"
-# CTP_HOME of the runner: only common/lib/cubrid_jdbc.jar is read from it
+# CTP_HOME of the runner: common/lib/cubrid_jdbc.jar, and a run_mail_send that keeps the mail here
+mkdir -p "$work/ctp/common/script"
+printf '#!/bin/bash\necho "$@" >> %s/mail.txt\n' "$work" > "$work/ctp/common/script/run_mail_send"
+chmod +x "$work/ctp/common/script/run_mail_send"
 ln -s "$QDR_CTP/common/lib/cubrid_jdbc.jar" "$work/ctp/common/lib/cubrid_jdbc.jar"
 bash start_builder.sh & builder=$!
 # set -e must not stop the cleanup half way

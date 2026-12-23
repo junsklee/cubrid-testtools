@@ -2,6 +2,7 @@ package com.navercorp.cubridqa.builder.scheduler;
 
 import com.navercorp.cubridqa.builder.concurrency.BuildGate;
 
+import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -25,6 +26,9 @@ import java.util.function.Predicate;
  *       while it keeps them busy: switching requests reinstalls CUBRID, CTP and the databases on the
  *       VM (minutes each). Another request gets the tester once the current one has left it idle for
  *       vm_tester_affinity_idle_seconds, or after vm_tester_affinity_max_minutes.</li>
+ *   <li><b>Quiet testers.</b> A request may ask that its testers run few tests at once while it runs,
+ *       whoever sent them ({@link #keepQuiet}): a regression run's failed cases run again at low load.
+ *       Running tests are left alone; the tester drains to that number.</li>
  * </ol>
  */
 public final class TesterLimits implements SlotArbiter.Limits {
@@ -62,6 +66,8 @@ public final class TesterLimits implements SlotArbiter.Limits {
     private final Map<String, Boolean> colocatedNodes = new ConcurrentHashMap<>();
     private final Set<String> sawHeavy = ConcurrentHashMap.newKeySet();
     private final Map<String, Affinity> affinity = new ConcurrentHashMap<>();
+    // node -> request -> most tests at once on the node while the request runs
+    private final Map<String, Map<String, Integer>> quiet = new ConcurrentHashMap<>();
     // The highest ramped limit while the node stays in use: as before, a tester that ramped up
     // for a request stays up for it (unless a request with heavy tests to place comes)
     private final Map<String, Integer> ramped = new ConcurrentHashMap<>();
@@ -114,6 +120,31 @@ public final class TesterLimits implements SlotArbiter.Limits {
         }
     }
 
+    /** From now on nodes run at most maxTests tests at once, until {@link #quietEnds} for requestId. */
+    public void keepQuiet(String requestId, Collection<String> nodes, int maxTests) {
+        for (String node : nodes) {
+            quiet.computeIfAbsent(node, n -> new ConcurrentHashMap<>()).put(requestId, Math.max(1, maxTests));
+        }
+    }
+
+    public void quietEnds(String requestId) {
+        for (Map<String, Integer> requests : quiet.values()) {
+            requests.remove(requestId);
+        }
+    }
+
+    /** The lowest number a running request asked for on node, or -1. */
+    public int quietLimit(String node) {
+        int least = -1;
+        Map<String, Integer> requests = quiet.get(node);
+        if (requests != null) {
+            for (int n : requests.values()) {
+                least = least < 0 ? n : Math.min(least, n);
+            }
+        }
+        return least;
+    }
+
     public Caps caps(String node) {
         Caps c = caps.get(node);
         return c != null ? c : DEFAULT_CAPS;
@@ -156,6 +187,10 @@ public final class TesterLimits implements SlotArbiter.Limits {
         if (isThrottledByBuild(node)) {
             int during = buildShare <= 0.0 ? 0 : Math.max(1, (int) Math.floor(c.heavy * buildShare));
             limit = Math.min(limit, during);
+        }
+        int most = quietLimit(node);
+        if (most >= 0) {
+            limit = Math.min(limit, most);
         }
         return Math.max(0, limit);
     }

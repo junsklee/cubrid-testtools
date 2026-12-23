@@ -26,9 +26,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The runner end to end on this machine (check_runner.sh): run_shell_docker.sh with the runner's jar, a real
- * Builder, fake testers, the local CUBRID 9.3 database and the local QAHome's import. Three runs:
- * a normal one, one whose runner is killed with SIGKILL mid-run and started again in continue mode, and the
- * first message once more (nothing new may happen).
+ * Builder, fake testers, the local CUBRID 9.3 database and the local QAHome's import. A normal run; runs whose
+ * runner is killed with SIGKILL mid-run and goes on because the script starts it again, in the consumer's continue
+ * mode after the script died too, and with --resume by hand; and the first message once more (nothing new may happen).
  *
  * <p>args: builderPort runScript ctpHome workDir dbUrl qahomeUrl jar tcCommit
  */
@@ -167,44 +167,109 @@ public class RunnerE2E {
         String stamp = String.valueOf(System.currentTimeMillis() % 1_000_000_000L);
         String m1 = "qdr-e2e-" + stamp + "-1";
         String m2 = "qdr-e2e-" + stamp + "-2";
+        String m4 = "qdr-e2e-" + stamp + "-4";
+        String m5 = "qdr-e2e-" + stamp + "-5";
 
-        // 1. a normal run
-        Process p = start(m1, false);
-        int rc = p.waitFor();
-        check(rc == 0, "run 1: exit 0 (imported): " + rc + tail(m1));
-        rows(m1, "run 1");
-
-        // 2. killed with SIGKILL while cases run, then continue mode
-        Process p2 = start(m2, false);
-        int main2 = 0;
-        long t0 = System.currentTimeMillis();
-        int items = 0;
-        while (System.currentTimeMillis() - t0 < 120_000 && items < 3) {
-            Thread.sleep(200);
-            main2 = mainId(m2);
-            items = main2 == 0 ? 0 : count("select count(*) from shell_items where main_id=? and is_skipped='0'", main2);
-        }
-        check(items >= 3 && items < 8, "run 2: some rows before the kill: " + items);
-        int killed = killRunner(m2);
-        p2.waitFor();
-        check(killed > 0, "run 2: the runner's java killed with SIGKILL (" + killed + ")");
-        check(count("select count(*) from verify_main where src_id=? and src_tb='shell_main'", main2) == 0, "run 2: not imported before the kill");
-        Process p3 = start(m2, true);
-        rc = p3.waitFor();
-        check(rc == 0, "run 2 in continue mode: exit 0: " + rc + tail(m2));
-        rows(m2, "run 2 after the kill");
-        String log2 = new String(Files.readAllBytes(new File(work, "logs/" + m2 + ".log").toPath()), StandardCharsets.UTF_8);
-        check(log2.contains("going on with shell_main " + main2), "run 2: the restarted runner goes on with the same shell_main");
+        // Two at a time: a normal run beside one whose runner alone is killed, then one whose controller dies
+        // beside one that is resumed by hand
+        both(() -> {
+            int rc = start(m1, "", "").waitFor();
+            check(rc == 0, "run 1: exit 0 (imported): " + rc + tail(m1));
+            rows(m1, "run 1");
+        }, () -> {
+            // 4. the runner's java dies, run_shell_docker.sh lives: it starts the runner again and tells the owner
+            Process p = start(m4, "", "runner_restart_pause_seconds=1\nowner_email=owner@localhost\n");
+            midRun(m4, "run 4");
+            killRunner(m4, "run 4");
+            int rc = p.waitFor();
+            check(rc == 0, "run 4: the script starts the runner again, exit 0: " + rc + tail(m4));
+            rows(m4, "run 4 after the runner's death");
+            String mail = read(new File(work, "mail.txt"));
+            check(mail.contains("stopped with work left (runner exit 137)") && mail.contains("needs a look (runner exit 0, started again 1 time(s))")
+                && mail.contains("-to owner@localhost") && mail.contains("Outcome: IMPORTED"), "run 4: the owner gets both mails with the report: " + mail);
+        });
+        both(() -> {
+            // 2. the controller dies: runner and script killed with SIGKILL while cases run, then continue mode
+            Process p = start(m2, "", "");
+            int main2 = midRun(m2, "run 2");
+            new ProcessBuilder("kill", "-STOP", String.valueOf(pid(p))).start().waitFor();   // it must not start the runner again first
+            killRunner(m2, "run 2");
+            p.destroyForcibly().waitFor();
+            check(count("select count(*) from verify_main where src_id=? and src_tb='shell_main'", main2) == 0, "run 2: not imported before the kill");
+            int rc = start(m2, "YES", "").waitFor();
+            check(rc == 0, "run 2 in continue mode: exit 0: " + rc + tail(m2));
+            rows(m2, "run 2 after the kill");
+            check(log(m2).contains("going on with shell_main " + main2), "run 2: the restarted runner goes on with the same shell_main");
+        }, () -> {
+            // 5. the runner dies and may not be started again: --resume by hand, without the message's environment
+            Process p = start(m5, "", "runner_restarts=0\n");
+            midRun(m5, "run 5");
+            killRunner(m5, "run 5");
+            int rc = p.waitFor();
+            check(rc == 137 && log(m5).contains("run_shell_docker.sh --resume " + m5), "run 5: given up, with the command to go on: " + rc);
+            rc = start(m5, "--resume", "").waitFor();
+            check(rc == 0, "run 5 resumed by hand: exit 0: " + rc + tail(m5));
+            rows(m5, "run 5 after --resume");
+        });
 
         // 3. the first message again: nothing new, no second import
         int before = count("select count(*) from shell_items where main_id=?", mainId(m1));
         int casesBefore = testers.get(0).cases.get() + testers.get(1).cases.get();
-        rc = start(m1, true).waitFor();
+        int rc = start(m1, "YES", "").waitFor();
         check(rc == 0, "run 1 again: exit 0");
         check(count("select count(*) from shell_items where main_id=?", mainId(m1)) == before
             && testers.get(0).cases.get() + testers.get(1).cases.get() == casesBefore, "run 1 again: no new row, no case run");
         check(count("select count(*) from verify_main where src_id=? and src_tb='shell_main'", mainId(m1)) == 1, "run 1 again: one import");
         store.stop(0);
+    }
+
+    private interface Scenario {
+        void run() throws Exception;
+    }
+
+    private static void both(Scenario... all) throws Exception {
+        List<Thread> threads = new ArrayList<>();
+        for (Scenario s : all) {
+            Thread t = new Thread(() -> {
+                try {
+                    s.run();
+                } catch (Throwable e) {
+                    e.printStackTrace();
+                    check(false, "a scenario failed: " + e);
+                }
+            });
+            threads.add(t);
+            t.start();
+        }
+        for (Thread t : threads) t.join();
+    }
+
+    /** Waits until the run has a few rows, not all; returns its main_id. */
+    static int midRun(String msg, String what) throws Exception {
+        long t0 = System.currentTimeMillis();
+        int main = 0;
+        int items = 0;
+        while (System.currentTimeMillis() - t0 < 60_000 && items < 3) {
+            Thread.sleep(200);
+            main = mainId(msg);
+            items = main == 0 ? 0 : count("select count(*) from shell_items where main_id=? and is_skipped='0'", main);
+        }
+        check(items >= 3 && items < 8, what + ": some rows before the kill: " + items);
+        return main;
+    }
+
+    static long pid(Process p) throws Exception {
+        java.lang.reflect.Field f = p.getClass().getDeclaredField("pid");
+        f.setAccessible(true);
+        return f.getLong(p);
+    }
+
+    static String read(File f) throws IOException {
+        return f.isFile() ? new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8) : "";
+    }
+
+    static String log(String msg) throws IOException {
+        return read(new File(work, "logs/" + msg + ".log"));
     }
 
     /** The rows of a finished run against EXPECTED, its retry log, and QAHome's import. */
@@ -256,7 +321,8 @@ public class RunnerE2E {
 
     // ------------------------------------------------------------------ the runner
 
-    static Process start(String msg, boolean continueMode) throws IOException {
+    /** @param mode "", YES (continue mode) or --resume; moreConf: lines for its shell_docker.conf, once per message */
+    static Process start(String msg, String mode, String moreConf) throws IOException {
         File conf = new File(work, "conf/" + msg + ".conf");
         conf.getParentFile().mkdirs();
         String host = dbUrl.split(":")[2], port = dbUrl.split(":")[3], name = dbUrl.split(":")[4];
@@ -266,22 +332,28 @@ public class RunnerE2E {
         t.append("builder_url=").append(builderUrl).append('\n')
             .append("testers=").append(ips).append('\n')
             .append("runner_jar=").append(jar).append('\n')
-            .append("state_dir=").append(new File(work, "state")).append('\n')
+            // runs side by side: with one state directory, one would take the other for a dead earlier run
+            .append("state_dir=").append(new File(work, "state-" + msg)).append('\n')
             .append("feedback_db_host=").append(host).append('\n')
             .append("feedback_db_port=").append(port).append('\n')
             .append("feedback_db_name=").append(name).append('\n')
             .append("feedback_db_user=dba\nfeedback_db_pwd=\n")
             .append("feedback_notice_qahome_url=").append(qahomeUrl).append("/shellImportAction.nhn?main_id=<MAINID>\n")
             .append("infra_wait_minutes=2\nalone_budget_minutes=10\nlease_minutes=5\ncase_timeout_minutes=5\nmax_per_tester=1\n")
-            .append("case_env.TEST_BIG_SPACE=/tmp/qdr_big\n");
+            .append("case_env.TEST_BIG_SPACE=/tmp/qdr_big\n").append(moreConf);
         Files.write(conf.toPath(), t.toString().getBytes(StandardCharsets.UTF_8));
         File log = new File(work, "logs/" + msg + ".log");
         log.getParentFile().mkdirs();
         ProcessBuilder pb = new ProcessBuilder("bash", runScript);
-        if (continueMode) pb.command().add("YES");
+        if (!mode.isEmpty()) pb.command().add(mode);
         Map<String, String> env = pb.environment();
         env.put("CTP_HOME", ctpHome);
         env.put("SHELL_DOCKER_CONF", conf.getPath());
+        pb.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log));
+        if (mode.equals("--resume")) {
+            pb.command().add(msg);
+            return pb.start();
+        }
         env.put("BUILD_ID", BUILD);
         env.put("BUILD_SCENARIOS", "shell");
         env.put("url", pkgUrl);
@@ -289,16 +361,14 @@ public class RunnerE2E {
         env.put("TC_PIN_BRANCH", "develop");
         env.put("TC_PIN_CUBRID_TESTCASES_PRIVATE_EX", tcCommit);
         env.remove("TC_PIN_ERROR");
-        pb.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log));
         return pb.start();
     }
 
-    /** SIGKILL to the runner's java (found by its conf file); how many were killed. */
-    static int killRunner(String msg) throws Exception {
+    /** SIGKILL to the runner's java, found by its conf file. */
+    static void killRunner(String msg, String what) throws Exception {
         String conf = new File(work, "conf/" + msg + ".conf").getPath();
         Process p = new ProcessBuilder("pkill", "-9", "-f", "qahome_runner.jar " + conf).start();
-        p.waitFor();
-        return p.exitValue() == 0 ? 1 : 0;
+        check(p.waitFor() == 0, what + ": the runner's java killed with SIGKILL");
     }
 
     static String tail(String msg) {

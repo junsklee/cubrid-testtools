@@ -113,7 +113,10 @@ public final class BuilderClient {
         return p;
     }
 
-    /** POST /build: the request's taskId. */
+    /**
+     * POST /build: the request's taskId. A {@link Refused} that is {@link Refused#permanent} says that the
+     * Builder did not take it. After any other failure it may have: send it again with the same regression.key.
+     */
     public String submit(JSONObject request) throws IOException {
         JSONObject a = ok(call("POST", "/build", request, readMs));
         String status = a.optString("status");
@@ -201,14 +204,22 @@ public final class BuilderClient {
         return null;
     }
 
-    /** What the report must say about a usable tester, or null (a core setting that hides cores). */
+    /** What the report must say about a usable tester, or null: cores are not found there, or not kept. */
     public static String testerWarning(JSONObject health) {
         JSONObject r = health == null ? null : health.optJSONObject("regression");
-        JSONObject cores = r == null ? null : r.optJSONObject("cores");
-        if (cores != null && !cores.optBoolean("ok", true)) {
-            return "core files are not found there (" + cores.optString("problem") + "): crashes only through FATAL ERROR lines";
+        if (r == null) {
+            return null;
         }
-        return null;
+        List<String> w = new ArrayList<>();
+        JSONObject cores = r.optJSONObject("cores");
+        if (cores != null && !cores.optBoolean("ok", true)) {
+            w.add("core files are not found there (" + cores.optString("problem") + "): crashes only through FATAL ERROR lines");
+        }
+        JSONObject archives = r.optJSONObject("crashes");
+        if (archives != null && !archives.optBoolean("ok", true)) {
+            w.add("crash archives are not kept there (" + archives.optString("problem") + ")");
+        }
+        return w.isEmpty() ? null : String.join("; ", w);
     }
 
     /** HEAD of the package: null when it is there, else why not. */

@@ -14,14 +14,29 @@ import java.util.Map;
  * read. It changes only through {@link #apply} of ledger events, in the same way when the runner works
  * and when a restarted runner replays its ledger, so both reach the same state and decisions.
  *
- * <p>Events: {@code plan} (the case plan), {@code request} (cases submitted to a Builder request),
- * {@code entry} (an entry of a request's journal, with the number of usable testers at that time),
- * {@code ended} (a request is over: its cases without a result are open again, no try counted; after
- * {@code 3 * infra_max_tries} such ends a case is "not tested", Judge.unplaced),
- * {@code budget} (the time for alone runs is up), {@code giveup} (nothing could run for too long: every open
- * case is "not tested"). Other events of the ledger are the runner's own: {@link #isStateEvent}.
+ * <p>Events: {@code plan} (the case plan); {@code submit} (cases about to be sent to the Builder, under a key),
+ * then {@code request} (the Builder took them: its request id) or {@code refused}; {@code entry} (an entry of a
+ * request's journal, with the number of usable testers at that time); {@code ended} (a request is over: its cases
+ * without a result are open again); {@code budget} (the time for alone runs is up); {@code giveup} (nothing could
+ * run for too long). Other events of the ledger are the runner's own: {@link #isStateEvent}.
+ *
+ * <p>Between submit and its answer nobody knows whether the Builder has the request (the answer can get lost, the
+ * runner can die). It is sent again under the same key until the Builder says so: the Builder runs a key once.
  */
 public final class RunState {
+    /** Cases sent to the Builder, its answer not known yet. */
+    public static final class Submission {
+        public final String key;
+        public final Judge.Phase phase;
+        public final List<String> cases;
+
+        Submission(String key, Judge.Phase phase, List<String> cases) {
+            this.key = key;
+            this.phase = phase;
+            this.cases = Collections.unmodifiableList(cases);
+        }
+    }
+
     private final Judge judge;
     private final Map<String, Judge.CaseState> cases = new LinkedHashMap<>();
     private final List<String> skippedByMacro = new ArrayList<>();
@@ -32,15 +47,21 @@ public final class RunState {
     /** request -> the number of the last journal entry read */
     private final Map<String, Integer> read = new LinkedHashMap<>();
     private final Map<String, String> ended = new LinkedHashMap<>();
-    private final Map<String, String> phaseOf = new LinkedHashMap<>();
+    private final Map<String, Judge.Phase> phaseOf = new LinkedHashMap<>();
+    private Submission pending;
+    private int submissions;
     private boolean budgetOver;
 
     public RunState(Judge judge) {
         this.judge = judge;
     }
 
-    /** Applies an event; returns what the runner must do because of it (rows to write, cases given up). */
-    public List<Judge.Decision> apply(JSONObject event) {
+    /**
+     * Applies an event; returns what the runner must do because of it (rows to write, cases given up).
+     *
+     * @param at where the ledger has the event
+     */
+    public List<Judge.Decision> apply(JSONObject event, long at) {
         String e = event.getString("e");
         switch (e) {
             case "plan":
@@ -52,14 +73,27 @@ public final class RunState {
                 skippedByMacro.addAll(strings(event.optJSONArray("macro")));
                 skippedByList.addAll(strings(event.optJSONArray("list")));
                 return Collections.emptyList();
-            case "request": {
-                String task = event.getString("taskId");
-                phaseOf.put(task, event.getString("phase"));
-                read.putIfAbsent(task, 0);
-                for (String t : strings(event.getJSONArray("cases"))) {
-                    if (!cases.containsKey(t)) throw new IllegalArgumentException("not a case of the plan: " + t);
-                    inFlight.put(t, task);
+            case "submit": {
+                if (pending != null) {
+                    throw new IllegalStateException("submission " + pending.key + " has no answer yet");
                 }
+                List<String> sent = strings(event.getJSONArray("cases"));
+                for (String t : sent) {
+                    if (!cases.containsKey(t)) throw new IllegalArgumentException("not a case of the plan: " + t);
+                }
+                submissions++;
+                pending = new Submission(event.getString("key"), Judge.Phase.valueOf(event.getString("phase")), sent);
+                return Collections.emptyList();
+            }
+            case "refused":
+                answered(event);
+                return Collections.emptyList();
+            case "request": {
+                Submission s = answered(event);
+                String task = event.getString("taskId");
+                phaseOf.put(task, s.phase);
+                read.putIfAbsent(task, 0);
+                for (String t : s.cases) inFlight.put(t, task);
                 return Collections.emptyList();
             }
             case "entry": {
@@ -70,45 +104,54 @@ public final class RunState {
                 String test = entry.optString("test", "");
                 Judge.CaseState s = cases.get(test);
                 if (s == null) {
-                    return Collections.singletonList(new Judge.Decision(Judge.Action.IGNORE, null, "not a case of the plan: " + test));
+                    return Collections.singletonList(new Judge.Decision(Judge.Action.IGNORE, null,
+                        test.isEmpty() ? "an entry without a case: " + entry.optString("unreadable") : "not a case of the plan: " + test));
                 }
                 if (task.equals(inFlight.get(test))) {
                     inFlight.remove(test);
                 }
-                return Collections.singletonList(judge.apply(s, entry, event.optInt("testers", 1)));
+                return Collections.singletonList(judge.apply(s, entry, event.optInt("testers", 1), at));
             }
             case "ended": {
                 String task = event.getString("taskId");
-                ended.put(task, event.optString("state", "done"));
+                String how = event.optString("state", "done");
+                ended.put(task, how);
                 List<Judge.Decision> out = new ArrayList<>();
                 for (java.util.Iterator<Map.Entry<String, String>> it = inFlight.entrySet().iterator(); it.hasNext(); ) {
                     Map.Entry<String, String> f = it.next();
                     if (!task.equals(f.getValue())) continue;
                     it.remove();
-                    Judge.Decision d = judge.unplaced(cases.get(f.getKey()));
+                    Judge.Decision d = "done".equals(how) ? judge.unplaced(cases.get(f.getKey())) : null;
                     if (d != null) out.add(d);
                 }
                 return out;
             }
             case "budget": {
                 budgetOver = true;
+                if (pending != null && pending.phase == Judge.Phase.ALONE) pending = null;
                 List<Judge.Decision> out = new ArrayList<>();
                 for (Judge.CaseState s : cases.values()) {
                     if (inFlight.containsKey(s.test)) continue;   // its alone run is going; its result decides
-                    Judge.Decision d = judge.budgetEnded(s);
+                    Judge.Decision d = judge.notAlone(s, event.optString("reason", "the time for alone runs was up"));
                     if (d != null) out.add(d);
                 }
                 return out;
             }
             case "giveup": {
-                // nothing could run for infra_wait_minutes: every open case is "not tested" (section 5)
+                // nothing could run for infra_wait_minutes: a case that never ran on a healthy tester is "not
+                // tested" (section 5), one that failed there is recorded from that run
                 String why = event.optString("reason", "no tester could run it");
+                pending = null;
                 List<Judge.Decision> out = new ArrayList<>();
                 for (Judge.CaseState s : cases.values()) {
                     if (!s.open()) continue;
-                    s.phase = Judge.Phase.NOT_TESTED;
-                    s.lastFault = why + (s.lastFault == null ? "" : "; before: " + s.lastFault);
-                    out.add(new Judge.Decision(Judge.Action.NOT_TESTED, null, s.lastFault));
+                    Judge.Decision d = judge.notAlone(s, why);
+                    if (d == null) {
+                        s.phase = Judge.Phase.NOT_TESTED;
+                        s.lastFault = why + (s.lastFault == null ? "" : "; before: " + s.lastFault);
+                        d = new Judge.Decision(Judge.Action.NOT_TESTED, s.test, s.lastFault);
+                    }
+                    out.add(d);
                 }
                 inFlight.clear();
                 for (String task : read.keySet()) ended.putIfAbsent(task, "given up");
@@ -119,10 +162,20 @@ public final class RunState {
         }
     }
 
+    private Submission answered(JSONObject event) {
+        String key = event.getString("key");
+        if (pending == null || !pending.key.equals(key)) {
+            throw new IllegalStateException("no submission " + key + " waits for an answer");
+        }
+        Submission s = pending;
+        pending = null;
+        return s;
+    }
+
     /** Whether an event of the ledger is for this class (the others are the runner's own). */
     public static boolean isStateEvent(JSONObject event) {
         switch (event.optString("e")) {
-            case "plan": case "request": case "entry": case "ended": case "budget": case "giveup":
+            case "plan": case "submit": case "request": case "refused": case "entry": case "ended": case "budget": case "giveup":
                 return true;
             default:
                 return false;
@@ -142,13 +195,23 @@ public final class RunState {
         return cases.get(test);
     }
 
-    /** Cases in this phase that need a run and are in no request. */
+    /** Cases in this phase that need a run and are in no request; none while a submission waits for its answer. */
     public List<String> toSubmit(Judge.Phase phase) {
         List<String> out = new ArrayList<>();
         for (Judge.CaseState s : cases.values()) {
-            if (s.phase == phase && !inFlight.containsKey(s.test)) out.add(s.test);
+            if (pending == null && s.phase == phase && !inFlight.containsKey(s.test)) out.add(s.test);
         }
         return out;
+    }
+
+    /** The submission without an answer, or null. */
+    public Submission pending() {
+        return pending;
+    }
+
+    /** The key for the next submission; no submission of the run had it. */
+    public String nextKey() {
+        return "s" + (submissions + 1);
     }
 
     /** Requests that have not ended, with the number of the last entry read. */
@@ -160,7 +223,7 @@ public final class RunState {
         return out;
     }
 
-    public String phaseOfRequest(String taskId) {
+    public Judge.Phase phaseOfRequest(String taskId) {
         return phaseOf.get(taskId);
     }
 

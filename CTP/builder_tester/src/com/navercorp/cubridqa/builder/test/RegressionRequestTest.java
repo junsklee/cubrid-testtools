@@ -33,6 +33,7 @@ public class RegressionRequestTest {
             journalWakesItsReader(dir);
             testersRestAfterFaults(dir);
             resultsOfEveryState(dir);
+            keysAreTakenOnce(dir);
             leaseCancels(dir);
             oldJournalsArePacked(dir);
         } finally {
@@ -237,6 +238,63 @@ public class RegressionRequestTest {
             refused = true;
         }
         check(refused, "an id that is a path is refused");
+    }
+
+    /** A request whose answer got lost comes again under its key: it is the first one, whoever asks and whenever. */
+    private static void keysAreTakenOnce(Path dir) throws Exception {
+        Path home = dir.resolve("keys");
+        RegressionRequests all = new RegressionRequests(home.toFile(), null);
+        RegressionOptions first = keyed("run-1", "s1");
+        check(all.known(first) == null && all.claim(first, "req_1") == null, "a new key");
+        check("req_1".equals(all.known(first)) && "req_1".equals(all.claim(first, "req_2")), "the key again: the first request");
+        check(all.claim(keyed("run-1", "s2"), "req_3") == null && all.claim(keyed("run-2", "s1"), "req_4") == null,
+            "another key, or another run: a request of its own");
+        check(all.claim(keyed("run-1", ""), "req_5") == null && all.known(keyed("run-1", "")) == null, "without a key nothing is remembered");
+        RegressionRequests afterRestart = new RegressionRequests(home.toFile(), null);
+        check("req_1".equals(afterRestart.known(first)) && "req_4".equals(afterRestart.claim(keyed("run-2", "s1"), "req_6")), "a restarted Builder knows them");
+        File key = home.resolve("keys/run-1~s1").toFile();
+        check(key.isFile() && key.setLastModified(System.currentTimeMillis() - 15 * 24 * 60 * MIN), "age one");
+        afterRestart.accept("req_7", request());
+        check(!key.exists() && home.resolve("keys/run-1~s2").toFile().isFile(), "deleted after two weeks");
+        for (String bad : new String[] {"../x", "a~b", "a b"}) {
+            boolean refused = false;
+            try {
+                keyed("run-1", bad);
+            } catch (IllegalArgumentException e) {
+                refused = true;
+            }
+            check(refused, "a key that is no id is refused: " + bad);
+        }
+        // two at the same moment: one wins, both get its id
+        for (int round = 0; round < 20; round++) {
+            RegressionOptions o = keyed("run-3", "r" + round);
+            java.util.Set<String> ids = java.util.concurrent.ConcurrentHashMap.newKeySet();
+            java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+            Thread[] threads = new Thread[6];
+            for (int t = 0; t < threads.length; t++) {
+                String id = "req_" + round + "_" + t;
+                threads[t] = new Thread(() -> {
+                    try {
+                        go.await();
+                        String before = all.claim(o, id);
+                        ids.add(before == null ? id : before);
+                    } catch (Exception e) {
+                        ids.add(e.toString());
+                    }
+                });
+                threads[t].start();
+            }
+            go.countDown();
+            for (Thread t : threads) t.join();
+            if (ids.size() != 1) check(false, "claims at the same moment: " + ids);
+        }
+        check(true, "claims at the same moment: one request");
+    }
+
+    private static RegressionOptions keyed(String run, String key) {
+        JSONObject r = request();
+        r.getJSONObject("regression").put("run", run).put("key", key);
+        return RegressionOptions.of(r);
     }
 
     private static void leaseCancels(Path dir) throws Exception {

@@ -45,6 +45,7 @@ public class SlotArbiterTest {
         compileShareZeroStopsColocatedTester();
         singleSlotTesterStaysWithItsRequest();
         heavyBacklogKeepsHeavyLimit();
+        quietTesterDrains();
         buildGateOneAtATime();
         buildGateCancelWhileWaiting();
         System.out.println("\n=== SlotArbiterTest: " + passed + " checks passed ===");
@@ -470,6 +471,31 @@ public class SlotArbiterTest {
         arbiter.unregister("req_h");
         dir.updateSnapshot("t1:8090", snapshot("t1:8090", 4, 6, 4, 0));
         check(arbiter.limit("t1:8090") == 4, "no request uses the tester any more: the next one starts from the heavy limit");
+    }
+
+    /** A request that wants quiet testers: no new test of anybody until few run, then it has its turn. */
+    private static void quietTesterDrains() throws Exception {
+        TesterLimits limits = limits(new BuildGate(), "none", 0.5);
+        limits.recordCaps("t1:8090", 6, 6);
+        limits.recordCaps("t2:8090", 6, 6);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        List<SlotArbiter.Lease> others = new java.util.ArrayList<>();
+        for (int i = 0; i < 5; i++) others.add(arbiter.acquire("req_dev", "t1:8090", false, null));
+        limits.keepQuiet("req_alone", Collections.singletonList("t1:8090"), 2);
+        check(arbiter.limit("t1:8090") == 2 && arbiter.limit("t2:8090") == 6, "quiet: the request's testers only");
+        check(!arbiter.hasFreeSlot("t1:8090"), "quiet: five running tests stay, no new one starts");
+        for (int i = 0; i < 3; i++) others.remove(0).release();
+        check(!arbiter.hasFreeSlot("t1:8090"), "quiet: two still run");
+        others.remove(0).release();
+        SlotArbiter.Lease alone = arbiter.acquire("req_alone", "t1:8090", false, null);
+        check(arbiter.inflight("t1:8090") == 2 && !arbiter.hasFreeSlot("t1:8090"), "quiet: one of the others and the one that runs alone");
+        limits.keepQuiet("req_other", Collections.singletonList("t1:8090"), 1);
+        check(arbiter.limit("t1:8090") == 1, "quiet: the lowest number counts");
+        limits.quietEnds("req_other");
+        alone.release();
+        limits.quietEnds("req_alone");
+        check(arbiter.limit("t1:8090") == 6 && limits.quietLimit("t1:8090") == -1, "quiet: over with the request");
+        others.get(0).release();
     }
 
     private static void buildGateOneAtATime() throws Exception {

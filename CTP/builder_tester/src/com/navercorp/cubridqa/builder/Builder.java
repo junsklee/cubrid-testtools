@@ -392,6 +392,13 @@ public class Builder {
                 String requestBody = readRequestBody(exchange);
                 JSONObject request = new JSONObject(requestBody);
                 
+                // A runner that did not get its answer sends its request again: the first one goes on
+                String takenBefore = regressions.known(RegressionOptions.of(request));
+                if (takenBefore != null) {
+                    sendTakenBefore(exchange, takenBefore);
+                    return;
+                }
+
                 // Add request ID to the request object
                 request.put("requestId", requestId);
 
@@ -484,6 +491,14 @@ public class Builder {
                     }
                 }
                 
+                if (regression) {
+                    takenBefore = regressions.claim(RegressionOptions.of(request), requestId);
+                    if (takenBefore != null) {
+                        sendTakenBefore(exchange, takenBefore);
+                        return;
+                    }
+                }
+
                 // Record the request in metadata (with secrets redacted) once it is accepted: recording
                 // it before the checks above left a request folder behind for every rejected request.
                 logRotationManager.recordRequest(requestId, sanitizeRequestForLog(request));
@@ -585,6 +600,13 @@ public class Builder {
                 sendJsonResponse(exchange, clientError ? 400 : 500, error);
             }
         }
+    }
+
+    /** The answer to a regression request this Builder has under the same run and key. */
+    private void sendTakenBefore(HttpExchange exchange, String taskId) throws IOException {
+        logger.info("[" + taskId + "] Its runner sent it again; nothing new is started");
+        sendJsonResponse(exchange, 202, new JSONObject().put("status", "accepted").put("taskId", taskId)
+            .put("message", "This Builder took the request before"));
     }
 
     /**

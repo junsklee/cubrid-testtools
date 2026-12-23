@@ -117,6 +117,10 @@ public final class ClusterScheduler {
                     n.put("throttledByBuild", true);
                 }
             }
+            int most = limits.quietLimit(node);
+            if (most >= 0) {
+                n.put("quietLimit", most);
+            }
             String owner = limits.affinityOwner(node);
             if (owner != null && c.peak <= 1) {
                 n.put("keptFor", owner);

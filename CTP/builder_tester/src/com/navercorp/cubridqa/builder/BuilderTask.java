@@ -5090,6 +5090,9 @@ public class BuilderTask {
         };
 
         cluster.useNodes(schedulerNodes);
+        if (regression != null && regression.options.testerMaxTests > 0) {
+            testerLimits.keepQuiet(slotRequest, schedulerNodes, regression.options.testerMaxTests);
+        }
         try {
             NodeDirectory sharedDirectory = cluster.directory();
             // Seed snapshots before offering thousands of tests
@@ -5334,6 +5337,8 @@ public class BuilderTask {
 
             taskLogger.info("[Smart Scheduling] Completed: assigned " + outcome.assigned + " tests");
         } finally {
+            testerLimits.quietEnds(slotRequest);
+            arbiter.kick();
             cluster.releaseNodes(schedulerNodes);
         }
     }

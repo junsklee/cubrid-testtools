@@ -1,6 +1,8 @@
 package com.navercorp.cubridqa.builder.test;
 
+import com.navercorp.cubridqa.builder.qahome.CaseRow;
 import com.navercorp.cubridqa.builder.qahome.Judge;
+import com.navercorp.cubridqa.builder.qahome.Patience;
 import com.navercorp.cubridqa.builder.qahome.RunLedger;
 import com.navercorp.cubridqa.builder.qahome.RunState;
 import com.navercorp.cubridqa.builder.tester.SafeIo;
@@ -27,6 +29,7 @@ public class RunnerCoreTest {
     public static void main(String[] args) throws Exception {
         table();
         faults();
+        patience();
         Path dir = Files.createTempDirectory("runner_core_test");
         try {
             ledger(dir);
@@ -52,109 +55,154 @@ public class RunnerCoreTest {
             .put("result", new JSONObject().put("status", "execution_error").put("regression", new JSONObject().put("fault", why)));
     }
 
+    /** The entries of a test, as a ledger would have them: a decision names one by its position. */
+    private static final List<JSONObject> LEDGER = new ArrayList<>();
+
+    static Judge.Decision judge(Judge judge, Judge.CaseState s, JSONObject entry, int testers) {
+        LEDGER.add(entry);
+        return judge.apply(s, entry, testers, LEDGER.size() - 1);
+    }
+
+    static Judge.Decision judge(Judge.CaseState s, JSONObject entry, int testers) {
+        return judge(JUDGE, s, entry, testers);
+    }
+
+    static CaseRow row(Judge.Decision d) {
+        return Judge.row(LEDGER.get((int) d.at), d.retryCount);
+    }
+
     static void table() {
         Judge.CaseState s = new Judge.CaseState(T);
-        Judge.Decision d = JUDGE.apply(s, ran("bug_1-1 : OK\n", false), 2);
-        check(d.action == Judge.Action.RECORD && d.row.passed() && d.row.retryCount() == 0, "passed: OK row " + d);
-        check(d.row.caseFile().equals("cubrid-testcases-private-ex/" + T), "CTP's case_file");
-        check(d.row.envNode().equals("EnvId=154[qa@192.168.2.154:22]"), "CTP's env_node: " + d.row.envNode());
+        Judge.Decision d = judge(s, ran("bug_1-1 : OK\n", false), 2);
+        check(d.action == Judge.Action.RECORD && row(d).passed() && row(d).retryCount() == 0, "passed: OK row " + d);
+        check(d.test.equals(T) && row(d).caseFile().equals("cubrid-testcases-private-ex/" + T), "CTP's case_file");
+        check(row(d).envNode().equals("EnvId=154[qa@192.168.2.154:22]"), "CTP's env_node: " + row(d).envNode());
         check(s.phase() == Judge.Phase.DONE, "done");
-        check(JUDGE.apply(s, ran("bug_1-1 : NOK\n", false), 2).action == Judge.Action.IGNORE, "a late duplicate changes nothing");
+        check(judge(s, ran("bug_1-1 : NOK\n", false), 2).action == Judge.Action.IGNORE, "a late duplicate changes nothing");
 
         s = new Judge.CaseState(T);
-        d = JUDGE.apply(s, ran("bug_1-1 : NOK\n", false), 2);
-        check(d.action == Judge.Action.FIRST_FAILURE && !d.row.passed() && d.row.retryCount() == 0, "failed once: retry log row " + d);
-        check(d.row.resultCont().contains("CONSOLE OUTPUT") && d.row.resultCont().contains("the console"), "a failure keeps its console");
-        check(s.phase() == Judge.Phase.ALONE && s.firstFailure() == d.row, "then alone");
-        d = JUDGE.apply(s, ran("bug_1-1 : OK\n", false), 2);
-        check(d.action == Judge.Action.RECORD && d.row.passed() && d.row.retryCount() == 1, "passed alone: OK row, retry_count 1 (U1)");
+        d = judge(s, ran("bug_1-1 : NOK\n", false), 2);
+        check(d.action == Judge.Action.FIRST_FAILURE && !row(d).passed() && row(d).retryCount() == 0, "failed once: retry log row " + d);
+        check(row(d).resultCont().contains("CONSOLE OUTPUT") && row(d).resultCont().contains("the console"), "a failure keeps its console");
+        check(s.phase() == Judge.Phase.ALONE && s.firstFailureAt() == d.at, "then alone");
+        d = judge(s, ran("bug_1-1 : OK\n", false), 2);
+        check(d.action == Judge.Action.RECORD && row(d).passed() && row(d).retryCount() == 1, "passed alone: OK row, retry_count 1 (U1)");
 
         s = new Judge.CaseState(T);
-        JUDGE.apply(s, ran("bug_1-1 : NOK\n", false), 2);
-        d = JUDGE.apply(s, ran("bug_1-1 : NOK\n", false), 2);
-        check(d.action == Judge.Action.RECORD && !d.row.passed() && d.row.retryCount() == 1, "failed alone too: NOK row, retry_count 1");
+        judge(s, ran("bug_1-1 : NOK\n", false), 2);
+        d = judge(s, ran("bug_1-1 : NOK\n", false), 2);
+        check(d.action == Judge.Action.RECORD && !row(d).passed() && row(d).retryCount() == 1, "failed alone too: NOK row, retry_count 1");
 
         s = new Judge.CaseState(T);
-        d = JUDGE.apply(s, ran("bug_1-1 : OK\n: NOK found core file on host 192.168.2.154(/home/qa/ERROR_BACKUP/AUTO_x)\n", false), 2);
-        check(d.action == Judge.Action.RECORD && d.row.core() && !d.row.passed() && d.row.retryCount() == 0, "a crash: NOK row with core, never again");
+        d = judge(s, ran("bug_1-1 : OK\n: NOK found core file on host 192.168.2.154(/home/qa/ERROR_BACKUP/AUTO_x)\n", false), 2);
+        check(d.action == Judge.Action.RECORD && row(d).core() && !row(d).passed() && row(d).retryCount() == 0, "a crash: NOK row with core, never again");
 
         s = new Judge.CaseState(T);
-        d = JUDGE.apply(s, ran("", false), 2);
-        check(d.action == Judge.Action.FIRST_FAILURE && d.row.resultCont().contains("NOK blank result"), "a blank result fails, as CTP");
+        d = judge(s, ran("", false), 2);
+        check(d.action == Judge.Action.FIRST_FAILURE && row(d).resultCont().contains("NOK blank result"), "a blank result fails, as CTP");
 
         s = new Judge.CaseState(T);
-        d = JUDGE.apply(s, ran("bug_1-1 : OK\n", true), 2);
-        check(d.action == Judge.Action.FIRST_FAILURE && d.row.timedOut() && d.row.resultCont().startsWith(" : NOK timeout"),
+        d = judge(s, ran("bug_1-1 : OK\n", true), 2);
+        check(d.action == Judge.Action.FIRST_FAILURE && row(d).timedOut() && row(d).resultCont().startsWith(" : NOK timeout"),
             "a timeout fails with CTP's line and runs alone (D8)");
         Judge noAlone = new Judge(new Judge.Rules(4, false));
         s = new Judge.CaseState(T);
-        check(noAlone.apply(s, ran("", true), 2).action == Judge.Action.RECORD, "alone_timeouts=no: recorded at once, as CTP");
+        check(judge(noAlone, s, ran("", true), 2).action == Judge.Action.RECORD, "alone_timeouts=no: recorded at once, as CTP");
 
         s = new Judge.CaseState(T);
-        Judge.Decision first = JUDGE.apply(s, ran("bug_1-1 : NOK\n", false), 2);
-        d = JUDGE.budgetEnded(s);
-        check(d != null && d.action == Judge.Action.RECORD && d.row == first.row && d.row.retryCount() == 0 && s.phase() == Judge.Phase.DONE,
-            "the time for alone runs is up: recorded from the first run");
-        check(JUDGE.budgetEnded(new Judge.CaseState(T)) == null, "only cases waiting to run alone");
+        Judge.Decision first = judge(s, ran("bug_1-1 : NOK\n", false), 2);
+        d = JUDGE.notAlone(s, "the time was up");
+        check(d != null && d.action == Judge.Action.RECORD && d.at == first.at && d.retryCount == 0 && s.phase() == Judge.Phase.DONE
+            && d.reason.equals("not run alone: the time was up"), "the time for alone runs is up: recorded from the first run");
+        check(JUDGE.notAlone(new Judge.CaseState(T), "") == null, "only cases waiting to run alone");
     }
 
     static void faults() {
         Judge.CaseState s = new Judge.CaseState(T);
         for (int i = 1; i <= 3; i++) {
-            check(JUDGE.apply(s, fault("a:8090", "disk full"), 2).action == Judge.Action.AGAIN, "fault " + i + ": again");
+            check(judge(s, fault("a:8090", "disk full"), 2).action == Judge.Action.AGAIN, "fault " + i + ": again");
         }
-        check(JUDGE.apply(s, fault("a:8090", "disk full"), 2).action == Judge.Action.AGAIN, "4 faults on one of two testers: again");
-        Judge.Decision d = JUDGE.apply(s, fault("b:8090", "oom"), 2);
-        check(d.action == Judge.Action.NOT_TESTED && s.phase() == Judge.Phase.NOT_TESTED && d.row == null,
+        check(judge(s, fault("a:8090", "disk full"), 2).action == Judge.Action.AGAIN, "4 faults on one of two testers: again");
+        Judge.Decision d = judge(s, fault("b:8090", "oom"), 2);
+        check(d.action == Judge.Action.NOT_TESTED && s.phase() == Judge.Phase.NOT_TESTED && d.at == -1,
             "faults on two testers: not tested, no row " + d);
         check(d.reason.contains("5 system faults") && d.reason.contains("oom on b:8090"), "the reason names the last fault");
 
         s = new Judge.CaseState(T);
-        for (int i = 1; i <= 3; i++) JUDGE.apply(s, fault("a:8090", "x"), 1);
-        check(JUDGE.apply(s, fault("a:8090", "x"), 1).action == Judge.Action.NOT_TESTED, "with one tester: 4 faults");
+        for (int i = 1; i <= 3; i++) judge(s, fault("a:8090", "x"), 1);
+        check(judge(s, fault("a:8090", "x"), 1).action == Judge.Action.NOT_TESTED, "with one tester: 4 faults");
 
         s = new Judge.CaseState(T);
         Judge.Action last = null;
         int n = 0;
         while (last != Judge.Action.NOT_TESTED && n < 20) {
-            last = JUDGE.apply(s, fault("a:8090", "x"), 3).action;
+            last = judge(s, fault("a:8090", "x"), 3).action;
             n++;
         }
         check(n == 8, "never more than twice the limit on one tester: " + n);
 
         s = new Judge.CaseState(T);
         JSONObject noAnswer = new JSONObject().put("test", T).put("node", "a").put("result", new JSONObject().put("status", "rejected"));
-        check(JUDGE.apply(s, noAnswer, 2).action == Judge.Action.AGAIN && s.lastFault().contains("no answer from the tester (rejected"),
+        check(judge(s, noAnswer, 2).action == Judge.Action.AGAIN && s.lastFault().contains("no answer from the tester (rejected"),
             "a result without the tester's answer is a fault");
         JSONObject notRan = ran("bug_1-1 : OK\n", false);
         notRan.getJSONObject("result").getJSONObject("regression").put("caseRan", false);
-        check(JUDGE.apply(s, notRan, 2).action == Judge.Action.AGAIN, "an answer of a case that did not run to its end");
+        check(judge(s, notRan, 2).action == Judge.Action.AGAIN, "an answer of a case that did not run to its end");
 
         // A fault during the alone run stays alone
         s = new Judge.CaseState(T);
-        JUDGE.apply(s, ran("x : NOK\n", false), 2);
-        JUDGE.apply(s, fault("a", "x"), 2);
+        judge(s, ran("x : NOK\n", false), 2);
+        judge(s, fault("a", "x"), 2);
         check(s.phase() == Judge.Phase.ALONE, "a fault in the alone run: still to run alone");
+    }
+
+    /** Opens the ledger and returns its events with their positions as "at". */
+    static List<JSONObject> events(Path f) throws Exception {
+        List<JSONObject> out = new ArrayList<>();
+        RunLedger.open(f, (e, at) -> out.add(e.put("at", at))).close();
+        return out;
     }
 
     static void ledger(Path dir) throws Exception {
         Path f = dir.resolve("run/run.jsonl");
-        try (RunLedger l = RunLedger.open(f)) {
-            check(l.entries().isEmpty(), "a new ledger");
-            l.append(new JSONObject().put("e", "a").put("text", "한글\nline"));
-            l.append(new JSONObject().put("e", "b"));
+        char[] many = new char[300_000];
+        Arrays.fill(many, '\uD55C');
+        String big = new String(many);
+        long a;
+        long b;
+        long c;
+        try (RunLedger l = RunLedger.open(f, (e, at) -> check(false, "a new ledger has an event"))) {
+            check(l.events() == 0, "a new ledger");
+            a = l.append(new JSONObject().put("e", "a").put("text", "\uD55C\uAE00\nline"));
+            b = l.append(new JSONObject().put("e", "b").put("text", big));
+            c = l.append(new JSONObject().put("e", "c"));
+            check(a == 0 && l.read(b).getString("text").equals(big) && l.read(c).getString("e").equals("c") && l.read(a).getString("e").equals("a"),
+                "an event is read again by its position, whatever its size");
+            try {
+                l.read(c + 5);
+                check(false, "a position inside an event is refused");
+            } catch (java.io.IOException e) {
+                check(e.getMessage().contains("no event at"), "a position inside an event is refused: " + e.getMessage());
+            }
         }
         // a crash in the middle of a line
-        Files.write(f, "{\"e\":\"c\",\"half".getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
-        try (RunLedger l = RunLedger.open(f)) {
-            check(l.entries().size() == 2 && l.dropped() == 1, "the torn last line is dropped: " + l.entries().size());
-            check(l.entries().get(0).getString("text").equals("한글\nline"), "text survives");
-            l.append(new JSONObject().put("e", "d"));
+        Files.write(f, "{\"e\":\"d\",\"half".getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
+        List<JSONObject> seen = new ArrayList<>();
+        try (RunLedger l = RunLedger.open(f, (e, at) -> seen.add(e.put("at", at)))) {
+            check(l.events() == 3 && seen.size() == 3 && l.dropped() == 1, "the torn last line is dropped: " + l.events());
+            check(seen.get(0).getString("text").equals("\uD55C\uAE00\nline"), "text survives");
+            check(seen.get(1).getLong("at") == b && seen.get(2).getLong("at") == c, "the same positions when it is opened again");
+            long d = l.append(new JSONObject().put("e", "d"));
+            check(l.read(d).getString("e").equals("d"), "a new event after the cut");
         }
-        try (RunLedger l = RunLedger.open(f)) {
-            check(l.entries().size() == 3 && l.entries().get(2).getString("e").equals("d") && l.dropped() == 0,
-                "appends after the cut are whole");
+        check(events(f).size() == 4 && events(f).get(3).getString("e").equals("d"), "appends after the cut are whole");
+        // a line that is broken in the middle is skipped, the ones after it keep their positions
+        Path g = dir.resolve("run/broken.jsonl");
+        Files.write(g, "{\"e\":\"a\"}\n{\"e\":\n{\"e\":\"b\"}\n".getBytes(StandardCharsets.UTF_8));
+        try (RunLedger l = RunLedger.open(g, (e, at) -> { })) {
+            check(l.events() == 2 && l.dropped() == 1, "a broken line in the middle is skipped");
         }
+        check(events(g).get(1).getLong("at") == 16, "the event after it is where it was: " + events(g).get(1));
     }
 
     /** A random run applied live (with the ledger) and replayed from the ledger: same state, same decisions. */
@@ -167,25 +215,30 @@ public class RunnerCoreTest {
             RunState live = new RunState(JUDGE);
             List<String> liveDecisions = new ArrayList<>();
             int task = 0;
-            try (RunLedger l = RunLedger.open(f)) {
+            try (RunLedger l = RunLedger.open(f, (e, at) -> { })) {
                 JSONObject plan = new JSONObject().put("e", "plan").put("tcCommit", "abc").put("run", new JSONArray(tests))
                     .put("macro", new JSONArray().put("shell/_x/m/cases/m.sh")).put("list", new JSONArray());
-                l.append(plan);
-                live.apply(plan);
+                live.apply(plan, l.append(plan));
                 for (int step = 0; step < 12 && !live.finished(); step++) {
                     Judge.Phase phase = live.toSubmit(Judge.Phase.SUITE).isEmpty() ? Judge.Phase.ALONE : Judge.Phase.SUITE;
                     if (step == 8) {
                         JSONObject b = new JSONObject().put("e", "budget");
-                        l.append(b);
-                        for (Judge.Decision d : live.apply(b)) liveDecisions.add(d.toString());
+                        for (Judge.Decision d : live.apply(b, l.append(b))) liveDecisions.add(d + " " + d.test + " " + d.at + " " + d.retryCount);
                     }
                     List<String> batch = live.toSubmit(phase);
                     if (batch.isEmpty()) continue;
                     String id = "req_" + (++task);
-                    JSONObject req = new JSONObject().put("e", "request").put("taskId", id).put("phase", phase.name())
+                    String key = live.nextKey();
+                    JSONObject sub = new JSONObject().put("e", "submit").put("key", key).put("phase", phase.name())
                         .put("cases", new JSONArray(batch));
-                    l.append(req);
-                    live.apply(req);
+                    live.apply(sub, l.append(sub));
+                    if (r.nextInt(6) == 0) {
+                        JSONObject no = new JSONObject().put("e", "refused").put("key", key);
+                        live.apply(no, l.append(no));
+                        continue;
+                    }
+                    JSONObject req = new JSONObject().put("e", "request").put("key", key).put("taskId", id);
+                    live.apply(req, l.append(req));
                     int n = 0;
                     for (String t : batch) {
                         if (r.nextInt(10) == 0) continue;   // no result: the request ends first
@@ -194,41 +247,152 @@ public class RunnerCoreTest {
                             : "x : OK\n: NOK found core file on host h(/x)\n", r.nextInt(8) == 0);
                         entry.put("test", t);
                         JSONObject ev = new JSONObject().put("e", "entry").put("taskId", id).put("n", ++n).put("testers", 2).put("entry", entry);
-                        l.append(ev);
-                        for (Judge.Decision d : live.apply(ev)) liveDecisions.add(d.toString());
+                        for (Judge.Decision d : live.apply(ev, l.append(ev))) liveDecisions.add(d + " " + d.test + " " + d.at + " " + d.retryCount);
                     }
-                    JSONObject end = new JSONObject().put("e", "ended").put("taskId", id).put("state", "done");
-                    l.append(end);
-                    live.apply(end);
+                    JSONObject end = new JSONObject().put("e", "ended").put("taskId", id).put("state", r.nextBoolean() ? "done" : "error");
+                    live.apply(end, l.append(end));
+                }
+                if (round % 5 == 0) {
+                    JSONObject g = new JSONObject().put("e", "giveup").put("reason", "nothing could run");
+                    for (Judge.Decision d : live.apply(g, l.append(g))) liveDecisions.add(d + " " + d.test + " " + d.at + " " + d.retryCount);
                 }
             }
             RunState again = new RunState(JUDGE);
             List<String> replayed = new ArrayList<>();
-            try (RunLedger l = RunLedger.open(f)) {
-                for (JSONObject ev : l.entries()) for (Judge.Decision d : again.apply(ev)) replayed.add(d.toString());
-            }
+            RunLedger.open(f, (ev, at) -> {
+                for (Judge.Decision d : again.apply(ev, at)) replayed.add(d + " " + d.test + " " + d.at + " " + d.retryCount);
+            }).close();
             boolean same = liveDecisions.equals(replayed) && live.phases().equals(again.phases())
                 && live.notTested().equals(again.notTested()) && live.toSubmit(Judge.Phase.SUITE).equals(again.toSubmit(Judge.Phase.SUITE))
-                && live.toSubmit(Judge.Phase.ALONE).equals(again.toSubmit(Judge.Phase.ALONE));
+                && live.toSubmit(Judge.Phase.ALONE).equals(again.toSubmit(Judge.Phase.ALONE)) && live.nextKey().equals(again.nextKey());
             if (!same) check(false, "round " + round + ": the replay differs: " + live.phases() + " vs " + again.phases());
         }
         check(true, "30 random runs: the replay reaches the same decisions and state");
 
         // A request that ends without results gives its cases back, without counting a try
+        String other = "shell/_x/b/cases/b.sh";
         RunState s = new RunState(JUDGE);
-        s.apply(new JSONObject().put("e", "plan").put("tcCommit", "abc").put("run", new JSONArray(Arrays.asList(T, "shell/_x/b/cases/b.sh"))));
-        s.apply(new JSONObject().put("e", "request").put("taskId", "req_1").put("phase", "SUITE").put("cases", new JSONArray().put(T)));
-        check(s.toSubmit(Judge.Phase.SUITE).equals(Arrays.asList("shell/_x/b/cases/b.sh")) && s.inFlight() == 1, "in flight");
+        apply(s, new JSONObject().put("e", "plan").put("tcCommit", "abc").put("run", new JSONArray(Arrays.asList(T, other))));
+        check(s.nextKey().equals("s1"), "the first key");
+        submit(s, Judge.Phase.SUITE, T);
+        check(s.pending() != null && s.pending().key.equals("s1") && s.pending().cases.equals(Arrays.asList(T)) && s.following().isEmpty(),
+            "submitted, the answer not known");
+        check(s.toSubmit(Judge.Phase.SUITE).isEmpty(), "nothing else is sent before the answer");
+        apply(s, new JSONObject().put("e", "request").put("key", "s1").put("taskId", "req_1"));
+        check(s.pending() == null && s.toSubmit(Judge.Phase.SUITE).equals(Arrays.asList(other)) && s.inFlight() == 1, "in flight");
         check(s.following().equals(java.util.Collections.singletonMap("req_1", 0)), "followed from entry 0");
-        s.apply(new JSONObject().put("e", "ended").put("taskId", "req_1").put("state", "interrupted"));
+        check(s.phaseOfRequest("req_1") == Judge.Phase.SUITE && s.nextKey().equals("s2"), "its phase, the next key");
+        ended(s, "req_1", "interrupted");
         check(s.toSubmit(Judge.Phase.SUITE).size() == 2 && s.state(T).faults() == 0 && s.following().isEmpty(),
             "interrupted: open again, no try counted");
+        submit(s, Judge.Phase.SUITE, T);
+        apply(s, new JSONObject().put("e", "refused").put("key", "s2"));
+        check(s.toSubmit(Judge.Phase.SUITE).size() == 2 && s.pending() == null && s.nextKey().equals("s3"), "refused: open again, its key is spent");
         try {
-            s.apply(new JSONObject().put("e", "request").put("taskId", "req_2").put("phase", "SUITE").put("cases", new JSONArray().put("shell/nope.sh")));
+            submit(s, Judge.Phase.SUITE, "shell/nope.sh");
             check(false, "a case outside the plan was accepted");
         } catch (IllegalArgumentException expected) {
             check(true, "only cases of the plan");
         }
+        try {
+            apply(s, new JSONObject().put("e", "request").put("key", "s9").put("taskId", "req_9"));
+            check(false, "an answer to no submission was accepted");
+        } catch (IllegalStateException expected) {
+            check(true, "an answer belongs to the submission that waits");
+        }
+
+        // Only a request the Builder calls done counts against a case it gave no result of
+        for (int i = 0; i < 20; i++) {
+            submit(s, Judge.Phase.SUITE, T, other);
+            apply(s, new JSONObject().put("e", "request").put("key", s.pending().key).put("taskId", "e" + i));
+            ended(s, "e" + i, i % 3 == 0 ? "error" : i % 3 == 1 ? "cancelled" : "interrupted");
+        }
+        check(s.toSubmit(Judge.Phase.SUITE).size() == 2, "20 requests that failed or were cut short: no case is given up for them");
+        for (int i = 1; i <= 12; i++) {
+            check(s.state(T).open(), "open before the 12th request without its result: " + i);
+            submit(s, Judge.Phase.SUITE, T);
+            apply(s, new JSONObject().put("e", "request").put("key", s.pending().key).put("taskId", "d" + i));
+            ended(s, "d" + i, "done");
+        }
+        check(s.state(T).phase() == Judge.Phase.NOT_TESTED && s.notTested().get(T).startsWith("no result in 12 requests"),
+            "never run by a Builder that says done: not tested " + s.notTested());
+
+        // Nothing can run any more: what failed on a healthy tester is recorded, what never ran is not tested
+        submit(s, Judge.Phase.SUITE, other);
+        apply(s, new JSONObject().put("e", "request").put("key", s.pending().key).put("taskId", "g"));
+        JSONObject failed = ran("x : NOK\n", false).put("test", other);
+        long at = LEDGER.size();
+        apply(s, new JSONObject().put("e", "entry").put("taskId", "g").put("n", 1).put("testers", 1).put("entry", failed));
+        ended(s, "g", "done");
+        submit(s, Judge.Phase.ALONE, other);
+        List<Judge.Decision> d = apply(s, new JSONObject().put("e", "giveup").put("reason", "nothing could run for 120 min"));
+        check(d.size() == 1 && d.get(0).action == Judge.Action.RECORD && d.get(0).at == at && d.get(0).retryCount == 0
+            && d.get(0).reason.equals("not run alone: nothing could run for 120 min"), "given up: the failed case is recorded from its first run " + d);
+        check(s.finished() && s.pending() == null && s.following().isEmpty(), "given up: nothing is open");
+    }
+
+    static List<Judge.Decision> apply(RunState s, JSONObject event) {
+        LEDGER.add(event);
+        return s.apply(event, LEDGER.size() - 1);
+    }
+
+    static void submit(RunState s, Judge.Phase phase, String... cases) {
+        apply(s, new JSONObject().put("e", "submit").put("key", s.nextKey()).put("phase", phase.name()).put("cases", new JSONArray(Arrays.asList(cases))));
+    }
+
+    static void ended(RunState s, String task, String how) {
+        apply(s, new JSONObject().put("e", "ended").put("taskId", task).put("state", how));
+    }
+
+    /** When the runner stops waiting for a result; minutes as ms. */
+    static void patience() {
+        Judge.Phase suite = Judge.Phase.SUITE;
+        Judge.Phase alone = Judge.Phase.ALONE;
+        Patience p = new Patience(0, 120, 1, 60);
+        p.passed(100, Patience.Builder.IDLE);
+        check(!p.over() && p.lostMs() == 100, "patience: 100 of 120 without the Builder");
+        p.result(suite);
+        check(p.lostMs() == 0, "patience: a result starts it again");
+        p.passed(1000, Patience.Builder.QUEUED);
+        check(p.lostMs() == 0, "patience: waiting in the Builder's queue costs nothing");
+        p.passed(1090, Patience.Builder.RUNNING);
+        check(p.lostMs() == 0 && p.silentMs() == 90, "patience: a running request may be silent");
+        p.result(suite);
+        check(p.silentMs() == 0, "patience: until its first result");
+        p.passed(1140, Patience.Builder.RUNNING);
+        p.fault();
+        check(p.lostMs() == 50 && !p.over(), "patience: a system fault says the time was lost");
+        p.passed(1210, Patience.Builder.RUNNING);
+        p.fault();
+        check(p.lostMs() == 110, "patience: one fault takes at most half of it: " + p.lostMs());
+        p.passed(1220, Patience.Builder.RUNNING);
+        p.fault();
+        check(p.over(), "patience: only faults for 120: over");
+
+        p = new Patience(0, 120, 1, 60);
+        int requests = 0;
+        long t = 0;
+        // every request fails after 1 without a result: 12 of them used to be the end of the whole run
+        while (!p.over()) {
+            check(!p.pausing(t, suite), "patience: no pause left at " + t);
+            t++;
+            p.passed(t, Patience.Builder.RUNNING);
+            p.ended(t, suite, false);
+            requests++;
+            while (p.pausing(t, suite) && !p.over()) {
+                check(!p.pausing(t, alone), "patience: the other phase does not wait");
+                t++;
+                p.passed(t, Patience.Builder.IDLE);
+            }
+        }
+        check(t == 120 && requests == 7, "patience: requests that fail at once: a doubling pause, over after 120: " + requests + " requests, " + t);
+        p = new Patience(0, 1_000_000, 1, 60);
+        for (int i = 0; i < 40; i++) p.ended(0, suite, false);
+        check(p.pausing(59, suite) && !p.pausing(60, suite), "patience: the pause ends at its maximum");
+        p.ended(0, suite, true);
+        check(p.pausing(59, suite), "patience: a request that ended keeps the pause until a result");
+        p.result(suite);
+        check(!p.pausing(1, suite), "patience: a result ends the pause");
     }
 
     static void check(boolean ok, String what) {

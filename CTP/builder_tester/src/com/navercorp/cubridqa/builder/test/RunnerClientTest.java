@@ -2,6 +2,7 @@ package com.navercorp.cubridqa.builder.test;
 
 import com.navercorp.cubridqa.builder.qahome.BuilderClient;
 import com.navercorp.cubridqa.builder.qahome.RunnerConfig;
+import com.navercorp.cubridqa.builder.regression.RegressionOptions;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.json.JSONArray;
@@ -12,6 +13,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -152,6 +155,10 @@ public class RunnerClientTest {
             check(lastQuery.get().equals("ips=10.0.0.1%3A8090%2C10.0.0.2%3A8090%2C10.0.0.3%3A8090"), "testers: the list is sent: " + lastQuery.get());
             check(BuilderClient.testerProblem(t.get("10.0.0.1:8090")) == null, "testers: a healthy one is usable");
             check(BuilderClient.testerWarning(t.get("10.0.0.1:8090")).contains("FATAL ERROR"), "testers: hidden cores are a warning, not a problem");
+            JSONObject noStore = new JSONObject().put("regression", new JSONObject().put("cores", new JSONObject().put("ok", true))
+                .put("crashes", new JSONObject().put("ok", false).put("problem", "cannot write to /home/qa/ERROR_BACKUP")));
+            check(BuilderClient.testerProblem(noStore) == null && BuilderClient.testerWarning(noStore).contains("cannot write to"),
+                "testers: crash archives that cannot be kept are a warning: " + BuilderClient.testerWarning(noStore));
             check(BuilderClient.testerProblem(t.get("10.0.0.2:8090")).startsWith("does not answer"), "testers: one that does not answer");
             check(BuilderClient.testerProblem(t.get("10.0.0.3:8090")) != null, "testers: one the Builder did not report");
             check(BuilderClient.testerProblem(new JSONObject().put("status", "healthy")).contains("without regression"), "testers: an old tester");
@@ -212,7 +219,7 @@ public class RunnerClientTest {
         return e;
     }
 
-    static void config() {
+    static void config() throws IOException {
         RunnerConfig c = RunnerConfig.of(conf(), env());
         check(c.buildType().equals("debug") && c.testers.size() == 2, "config: shell_debug is a debug build; two testers");
         check(c.runDir().getPath().equals("/home/qa/CTP/result/shell_docker/261223-193000-012-000001"), "config: the run's directory " + c.runDir());
@@ -220,14 +227,22 @@ public class RunnerClientTest {
             && c.aloneTimeouts && c.extraExcludes.equals(Collections.singletonList("shell/_25_unstable")), "config: the defaults of section 4");
         check(!c.toString().contains("secret-pwd"), "config: no password in its text");
 
-        JSONObject r = c.request(Arrays.asList("shell/a/cases/a.sh"), c.testers, false);
+        JSONObject r = c.request("s1", Arrays.asList("shell/a/cases/a.sh"), c.testers, false);
         JSONObject reg = r.getJSONObject("regression");
         check(r.getString("tcSource").equals("commit") && r.getString("tcCommit").equals(COMMIT) && r.getString("shellTcBranch").equals("develop")
             && r.getJSONArray("officialBuilds").length() == 1 && r.getString("buildType").equals("debug") && !r.has("callbackUrl"),
             "request: one build at the pinned commit, no callback");
-        check(reg.getString("run").equals("261223-193000-012-000001") && !reg.has("maxPerTester")
-            && reg.getJSONObject("caseEnv").getString("TEST_BIG_SPACE").equals("/home/qa/big_space"), "request: run, no maxPerTester by default, caseEnv");
-        check(c.request(Arrays.asList("x"), c.testers, true).getJSONObject("regression").getInt("maxPerTester") == 1, "request alone: one per tester");
+        check(reg.getString("run").equals("261223-193000-012-000001") && reg.getString("key").equals("s1") && !reg.has("maxPerTester")
+            && !reg.has("testerMaxTests") && !reg.has("coreExcludes")
+            && reg.getJSONObject("caseEnv").getString("TEST_BIG_SPACE").equals("/home/qa/big_space"),
+            "request: run and key, no limits by default, caseEnv: " + reg);
+        JSONObject alone = c.request("s2", Arrays.asList("x"), c.testers, true).getJSONObject("regression");
+        check(alone.getInt("maxPerTester") == 1 && alone.getInt("testerMaxTests") == 4, "request alone: one per tester, few tests of anybody there");
+        Properties loud = conf();
+        loud.setProperty("alone_tester_max_tests", "0");
+        check(!RunnerConfig.of(loud, env()).request("s2", Arrays.asList("x"), c.testers, true).getJSONObject("regression").has("testerMaxTests"),
+            "request alone: alone_tester_max_tests=0 sets no limit");
+        coreExcludes();
 
         bad("TC_PIN_ERROR", "1", "TC_PIN_ERROR");
         bad(RunnerConfig.TC_PIN_VAR, "", RunnerConfig.TC_PIN_VAR + " is not set");
@@ -250,8 +265,27 @@ public class RunnerClientTest {
         check(RunnerConfig.of(conf(), e).packageUrl.equals("http://store/p.tar.gz"), "config: BUILD_URLS when url is not set");
         Properties p = conf();
         p.setProperty("max_per_tester", "12");
-        check(RunnerConfig.of(p, env()).request(Arrays.asList("x"), Arrays.asList("a:1"), false).getJSONObject("regression").getInt("maxPerTester") == 12,
+        check(RunnerConfig.of(p, env()).request("s1", Arrays.asList("x"), Arrays.asList("a:1"), false).getJSONObject("regression").getInt("maxPerTester") == 12,
             "request: max_per_tester");
+    }
+
+    /** core_exclude_file: sent with every request, without the empty lines that would hide every crash. */
+    static void coreExcludes() throws IOException {
+        Path f = Files.createTempFile("core_excludes", ".txt");
+        try {
+            Files.write(f, "css_master_loop\n\n  \nlogpb_.*recovery\n".getBytes(StandardCharsets.UTF_8));
+            Properties p = conf();
+            p.setProperty("core_exclude_file", f.toString());
+            RunnerConfig c = RunnerConfig.of(p, env());
+            JSONObject reg = c.request("s1", Arrays.asList("x"), c.testers, false).getJSONObject("regression");
+            check(reg.getString("coreExcludes").equals("css_master_loop\nlogpb_.*recovery\n"), "core excludes: sent, empty lines left out: " + reg);
+            check(c.notes.size() == 1 && c.notes.get(0).startsWith("2 blank line(s)"), "core excludes: and said so: " + c.notes);
+            RegressionOptions o = RegressionOptions.of(new JSONObject().put("officialBuilds", new JSONArray().put("11.5.0.3390-d0cfb4d")).put("regression", reg));
+            check(o.coreExcludes.equals(c.coreExcludes) && o.key.equals("s1"), "the Builder reads the request as the runner wrote it");
+        } finally {
+            Files.delete(f);
+        }
+        badConf("core_exclude_file", f.toString(), "core_exclude_file cannot be read");
     }
 
     static void bad(String name, String value, String expect) {

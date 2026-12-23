@@ -4,6 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -26,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -54,7 +56,9 @@ public final class QahomeRunner {
         /** Stopped with work left (database away, ledger not writable, another runner): run again to go on. */
         STOPPED(3),
         /** The import did not go through: the rows are complete, the import must be called by hand. */
-        IMPORT_FAILED(4);
+        IMPORT_FAILED(4),
+        /** The runner itself failed (an exception, no memory): run again to go on. */
+        FAILED(5);
 
         public final int code;
 
@@ -74,6 +78,12 @@ public final class QahomeRunner {
         public long pollWaitMs = 20_000;
         /** A pause when there is nothing to follow, or the Builder is away. */
         public long pauseMs = 5_000;
+        /** The longest pause after requests that brought nothing (it starts at pauseMs and doubles). */
+        public long maxPauseMs = 5 * 60_000L;
+        /** How long the start waits for the testers that are not usable (tester_wait_minutes). */
+        public long testerWaitMs;
+        /** A request that runs without a result for this long is cancelled: the Builder waits no longer for a case. */
+        public long stuckMs = Long.MAX_VALUE;
         /** How often the testers' health is asked again. */
         public long testerCheckMs = 5 * 60_000L;
         /** Without progress for this long the open cases are given up (infra_wait_minutes). */
@@ -88,12 +98,12 @@ public final class QahomeRunner {
         public static Timing of(RunnerConfig c) {
             Timing t = new Timing();
             t.infraWaitMs = c.infraWaitMinutes * 60_000L;
+            t.testerWaitMs = c.testerWaitMinutes * 60_000L;
+            t.stuckMs = (c.caseTimeoutMinutes + 240) * 60_000L;   // RegressionOptions.readTimeoutMs and an hour
             t.aloneBudgetMs = c.aloneBudgetMinutes * 60_000L;
             return t;
         }
     }
-
-    private static final String NOT_RUN_ALONE = "not run alone";
 
     private final RunnerConfig cfg;
     private final BuilderClient builder;
@@ -113,16 +123,22 @@ public final class QahomeRunner {
     private int mainId;
     private long aloneStart;
     private boolean imported;
-    private int budgetCut;
+    /** Failed cases that did not run alone, by the reason. */
+    private final Map<String, Integer> notAlone = new LinkedHashMap<>();
+    private final CrashReport crashes = new CrashReport();
     /** Rows decided before this start, written once the writer is ready. */
-    private final Map<String, CaseRow> replayedRows = new LinkedHashMap<>();
-    private final Map<String, CaseRow> replayedFirst = new LinkedHashMap<>();
+    private final Map<String, Judge.Decision> replayedRows = new LinkedHashMap<>();
+    private final Map<String, Judge.Decision> replayedFirst = new LinkedHashMap<>();
 
     // what this start saw
     private List<String> usable = new ArrayList<>();
     private final Map<String, String> excluded = new LinkedHashMap<>();
     private final Map<String, String> warnings = new LinkedHashMap<>();
     private String trouble;
+    private Patience patience;
+    /** Requests that gave a case its result, and those cancelled because they gave none for too long. */
+    private final Set<String> gave = new HashSet<>();
+    private final Set<String> stuck = new HashSet<>();
     private long lastProgressLine;
     private int appended;
     private final List<String> accountingProblems = new ArrayList<>();
@@ -152,9 +168,16 @@ public final class QahomeRunner {
             System.exit(Outcome.NOT_STARTED.code);
             return;
         }
-        QahomeDatabase database = QahomeDatabase.of(new File(System.getenv().getOrDefault("CTP_HOME", ".")), cfg.ctpConf());
-        Outcome o = new QahomeRunner(cfg, new BuilderClient(cfg.builderUrl), database, database, QahomeRunner::httpGet,
-            Timing.of(cfg), System.out).run();
+        Outcome o;
+        try {
+            QahomeDatabase database = QahomeDatabase.of(new File(System.getenv().getOrDefault("CTP_HOME", ".")), cfg.ctpConf());
+            o = new QahomeRunner(cfg, new BuilderClient(cfg.builderUrl), database, database, QahomeRunner::httpGet,
+                Timing.of(cfg), System.out).run();
+        } catch (Throwable e) {
+            // java's own exit code for this would be that of NOT_STARTED
+            e.printStackTrace(System.out);
+            o = Outcome.FAILED;
+        }
         System.out.println("[runner] " + o + " (exit " + o.code + ")");
         System.exit(o.code);
     }
@@ -170,10 +193,15 @@ public final class QahomeRunner {
                 log("another runner works on " + dir + ": stopping");
                 return Outcome.STOPPED;
             }
-            ledger = RunLedger.open(new File(dir, "run.jsonl").toPath());
+            state = new RunState(new Judge(cfg.rules()));
+            ledger = RunLedger.open(new File(dir, "run.jsonl").toPath(), this::replay);
+            Files.deleteIfExists(new File(dir, NO_OPEN_REQUESTS).toPath());
             try {
                 Outcome o = work();
                 report(o);
+                if (state.following().isEmpty() && state.pending() == null) {
+                    noOpenRequests(dir);
+                }
                 return o;
             } catch (LedgerBroken e) {
                 log("the ledger cannot be written (" + e.getMessage() + "): stopping; run again to go on");
@@ -189,13 +217,25 @@ public final class QahomeRunner {
     private Outcome work() throws IOException, InterruptedException {
         String version = QahomeRunner.class.getPackage() == null ? null : QahomeRunner.class.getPackage().getImplementationVersion();
         log("runner " + (version == null ? "(no jar version)" : version) + ", run of " + cfg);
-        state = new RunState(new Judge(cfg.rules()));
-        replay();
-        cancelEarlierRuns();
+        for (String note : cfg.notes) log("NOTE: " + note);
+        if (ledger.dropped() > 0) {
+            log("the ledger had " + ledger.dropped() + " unreadable line(s), dropped");
+        }
+        if (ledger.events() > 0) {
+            log("ledger: " + ledger.events() + " events read; " + state.phases() + (mainId > 0 ? ", shell_main " + mainId : ""));
+        }
+        earlierRuns();
 
         String problem = waitFor("a usable tester", this::refreshTesters);
         if (problem != null && mainId == 0) {
             return notStarted("no usable tester for " + minutes(timing.infraWaitMs) + ": " + problem);
+        }
+        if (mainId == 0 && !excluded.isEmpty()) {
+            // The suite's request names its testers once: one that comes a minute later would not take part
+            waitFor("the other testers", timing.testerWaitMs, () -> {
+                refreshTesters();
+                return excluded.isEmpty() ? null : excluded.toString();
+            }, () -> false);
         }
         if (mainId == 0) {
             problem = waitFor("the package", () -> builder.packageProblem(cfg.packageUrl));
@@ -262,138 +302,172 @@ public final class QahomeRunner {
         return null;
     }
 
-    /** Submits, follows and decides until every case has its end. */
+    /** Submits, follows and decides until every case has its end. One request at a time. */
     private void follow() throws IOException, InterruptedException {
-        long lastProgress = System.currentTimeMillis();
-        long lastTesters = System.currentTimeMillis();
+        long lastTesters = now();
+        patience = new Patience(now(), timing.infraWaitMs, timing.pauseMs, timing.maxPauseMs);
         while (!state.finished()) {
-            long now = System.currentTimeMillis();
-            boolean progress = false;
-            if (usable.isEmpty() || now - lastTesters >= timing.testerCheckMs) {
-                lastTesters = now;
+            if (usable.isEmpty() || now() - lastTesters >= timing.testerCheckMs) {
+                lastTesters = now();
                 try {
                     refreshTesters();
                 } catch (IOException e) {
                     trouble = "the Builder does not answer: " + e.getMessage();
                 }
             }
-            Map<String, Integer> following = state.following();
-            for (Map.Entry<String, Integer> r : following.entrySet()) {
-                progress |= read(r.getKey(), r.getValue(), following.size() == 1 ? timing.pollWaitMs : Math.min(1_000, timing.pollWaitMs));
+            boolean answered = false;
+            for (Map.Entry<String, Integer> r : state.following().entrySet()) {
+                answered = read(r.getKey(), r.getValue());
+            }
+            if (!answered) {
+                patience.passed(now(), Patience.Builder.IDLE);
             }
             budget();
-            progress |= submit();
-            now = System.currentTimeMillis();
-            if (progress) {
-                lastProgress = now;
-                trouble = null;
-            } else if (now - lastProgress >= timing.infraWaitMs) {
-                giveUp(now - lastProgress);
+            submit();
+            if (patience.over() && !state.finished()) {
+                giveUp();
             }
-            progressLine(now);
-            if (!progress && state.following().isEmpty() && !state.finished()) {
+            progressLine();
+            if (!state.finished() && (state.following().isEmpty() || !answered)) {
                 Thread.sleep(timing.pauseMs);
             }
         }
     }
 
-    /** Reads a page of a request's journal; true when the Builder is working on it or gave results. */
-    private boolean read(String task, int after, long waitMs) throws IOException {
+    /** Reads a page of a request's journal; false when the Builder did not give it. */
+    private boolean read(String task, int after) throws IOException {
         BuilderClient.Page p;
         try {
-            p = builder.results(task, after, waitMs);
+            p = builder.results(task, after, timing.pollWaitMs);
         } catch (IOException e) {
-            if (e instanceof LedgerBroken) throw e;
             trouble = "the Builder does not give the results of " + task + ": " + e.getMessage();
             return false;
         }
+        Judge.Phase phase = state.phaseOfRequest(task);
+        patience.passed(now(), "queued".equals(p.state) ? Patience.Builder.QUEUED
+            : stuck.contains(task) ? Patience.Builder.IDLE : Patience.Builder.RUNNING);
         for (int i = 0; i < p.entries.size(); i++) {
-            apply(new JSONObject().put("e", "entry").put("taskId", task).put("n", p.numbers.get(i))
-                .put("testers", Math.max(1, usable.size())).put("entry", p.entries.get(i)));
+            JSONObject entry = p.entries.get(i);
+            if (!entry.has("at")) entry.put("at", System.currentTimeMillis());
+            for (Judge.Decision d : apply(new JSONObject().put("e", "entry").put("taskId", task).put("n", p.numbers.get(i))
+                    .put("testers", Math.max(1, usable.size())).put("entry", entry))) {
+                if (d.action == Judge.Action.RECORD || d.action == Judge.Action.FIRST_FAILURE) {
+                    patience.result(phase);
+                    gave.add(task);
+                    trouble = null;
+                } else if (d.action != Judge.Action.IGNORE) {
+                    patience.fault();
+                    trouble = "system fault: " + d.reason;
+                }
+            }
         }
         if (p.over()) {
             String how = p.end != null ? p.end.optString("end", p.state) : p.state;
-            apply(new JSONObject().put("e", "ended").put("taskId", task).put("state", how).put("message", p.message));
-            log("request " + task + " (" + state.phaseOfRequest(task) + ") ended " + how + (p.message.isEmpty() ? "" : ": " + p.message)
+            String message = p.end != null ? p.end.optString("message", p.message) : p.message;
+            apply(new JSONObject().put("e", "ended").put("taskId", task).put("state", how).put("message", message));
+            log("request " + task + " (" + phase + ") ended " + how + (message.isEmpty() ? "" : ": " + message)
                 + "; " + state.phases());
-            return true;
+            boolean useful = gave.remove(task);
+            if (!useful && !"done".equals(how)) {
+                trouble = "a request ended " + how + " without any result" + (message.isEmpty() ? "" : ": " + message);
+            }
+            patience.ended(now(), phase, useful);
+        } else if (patience.silentMs() > timing.stuckMs && !stuck.contains(task)) {
+            log("request " + task + " gave no result for " + minutes(patience.silentMs()) + ": cancelling it");
+            if (cancel(task)) stuck.add(task);
         }
-        return !p.entries.isEmpty() || "running".equals(p.state) || "queued".equals(p.state);
+        return true;
+    }
+
+    private boolean cancel(String task) throws IOException {
+        try {
+            builder.remove(task);
+            return true;
+        } catch (IOException e) {
+            log("cancelling " + task + ": " + e.getMessage());
+            return false;
+        }
     }
 
     /** The time for alone runs: cases still waiting are recorded from their first run. */
     private void budget() throws IOException {
+        JSONObject over = new JSONObject().put("e", "budget")
+            .put("reason", "the time for alone runs (" + minutes(timing.aloneBudgetMs) + ") was up");
         if (state.budgetOver()) {
             if (!state.toSubmit(Judge.Phase.ALONE).isEmpty()) {
-                apply(new JSONObject().put("e", "budget"));   // cases of an alone request that ended after the budget
+                apply(over);   // cases of an alone request that ended after the budget
             }
             return;
         }
         boolean suiteThrough = state.phases().get(Judge.Phase.SUITE) == 0;
         boolean noTime = timing.aloneBudgetMs == 0 && suiteThrough && !state.toSubmit(Judge.Phase.ALONE).isEmpty();
         if (noTime || (aloneStart > 0 && System.currentTimeMillis() - aloneStart >= timing.aloneBudgetMs)) {
-            for (String task : requests(Judge.Phase.ALONE)) {
-                try {
-                    builder.remove(task);
-                } catch (IOException e) {
-                    log("cancelling " + task + " at the end of the alone time: " + e.getMessage());
-                }
+            for (String task : state.following().keySet()) {
+                if (state.phaseOfRequest(task) == Judge.Phase.ALONE) cancel(task);
             }
             log("the time for alone runs (" + minutes(timing.aloneBudgetMs) + ") is up");
-            apply(new JSONObject().put("e", "budget"));
+            apply(over);
         }
     }
 
-    /** Submits what needs a run, one request per phase at a time; true when one was accepted. */
-    private boolean submit() throws IOException {
-        if (usable.isEmpty()) return false;
-        if (requests(Judge.Phase.SUITE).isEmpty()) {
-            List<String> suite = state.toSubmit(Judge.Phase.SUITE);
-            if (!suite.isEmpty()) {
-                return submit(suite, Judge.Phase.SUITE);
-            }
+    /**
+     * What to send next, or null. Failed cases run when no case of the suite is left, or while its rest waits
+     * after a request that brought nothing.
+     */
+    private Judge.Phase next() {
+        if (!state.following().isEmpty()) return null;
+        if (!state.toSubmit(Judge.Phase.SUITE).isEmpty() && !patience.pausing(now(), Judge.Phase.SUITE)) {
+            return Judge.Phase.SUITE;
         }
-        if (state.phases().get(Judge.Phase.SUITE) == 0 && !state.budgetOver() && timing.aloneBudgetMs > 0
-            && requests(Judge.Phase.ALONE).isEmpty()) {
-            List<String> alone = state.toSubmit(Judge.Phase.ALONE);
-            if (!alone.isEmpty()) {
-                boolean ok = submit(alone, Judge.Phase.ALONE);
-                if (ok && aloneStart == 0) {
-                    aloneStart = System.currentTimeMillis();
-                    append(new JSONObject().put("e", "aloneStart").put("at", aloneStart));
-                }
-                return ok;
-            }
+        boolean time = timing.aloneBudgetMs > 0 && !state.budgetOver();
+        if (time && !state.toSubmit(Judge.Phase.ALONE).isEmpty() && !patience.pausing(now(), Judge.Phase.ALONE)) {
+            return Judge.Phase.ALONE;
         }
-        return false;
+        return null;
     }
 
-    private boolean submit(List<String> cases, Judge.Phase phase) throws IOException {
+    /**
+     * Submits what needs a run. The ledger has the submission before the Builder gets it, and until the Builder's
+     * answer is known it is sent again and again under its key: the Builder starts it once, whatever got lost.
+     */
+    private void submit() throws IOException {
+        if (usable.isEmpty()) return;
+        if (state.pending() == null) {
+            Judge.Phase phase = next();
+            if (phase == null) return;
+            apply(new JSONObject().put("e", "submit").put("key", state.nextKey()).put("phase", phase.name())
+                .put("cases", new JSONArray(state.toSubmit(phase))));
+        }
+        RunState.Submission s = state.pending();
+        boolean alone = s.phase == Judge.Phase.ALONE;
         String id;
         try {
-            id = builder.submit(cfg.request(cases, usable, phase == Judge.Phase.ALONE));
+            id = builder.submit(cfg.request(s.key, s.cases, usable, alone));
         } catch (IOException e) {
-            if (e instanceof LedgerBroken) throw e;
-            trouble = "the Builder did not take " + cases.size() + " cases: " + e.getMessage();
+            trouble = "the Builder did not take " + s.cases.size() + " cases: " + e.getMessage();
             log(trouble);
-            return false;
+            if (e instanceof BuilderClient.Refused && ((BuilderClient.Refused) e).permanent()) {
+                apply(new JSONObject().put("e", "refused").put("key", s.key).put("message", String.valueOf(e.getMessage())));
+                patience.ended(now(), s.phase, false);
+            }
+            return;
         }
-        apply(new JSONObject().put("e", "request").put("taskId", id).put("phase", phase.name()).put("cases", new JSONArray(cases)));
-        log("request " + id + ": " + cases.size() + " cases " + (phase == Judge.Phase.ALONE ? "alone" : "in the suite") + " on " + usable);
-        return true;
+        apply(new JSONObject().put("e", "request").put("key", s.key).put("taskId", id));
+        log("request " + id + ": " + s.cases.size() + " cases " + (alone ? "alone" : "in the suite") + " on " + usable);
+        if (alone && aloneStart == 0) {
+            aloneStart = System.currentTimeMillis();
+            append(new JSONObject().put("e", "aloneStart").put("at", aloneStart));
+        }
     }
 
-    /** Nothing could run for infra_wait_minutes: every open case is "not tested" (section 5). */
-    private void giveUp(long quietMs) throws IOException {
-        String why = "nothing could run for " + minutes(quietMs) + (trouble == null ? "" : " (" + trouble + ")");
+    /**
+     * Nothing could run for infra_wait_minutes: a case that never ran on a healthy tester is "not tested"
+     * (section 5), one that failed there is recorded from that run.
+     */
+    private void giveUp() throws IOException {
+        String why = "nothing could run for " + minutes(patience.lostMs()) + (trouble == null ? "" : " (" + trouble + ")");
         log("giving up the open cases: " + why);
-        for (String task : state.following().keySet()) {
-            try {
-                builder.remove(task);
-            } catch (IOException e) {
-                log("cancelling " + task + ": " + e.getMessage());
-            }
-        }
+        for (String task : state.following().keySet()) cancel(task);
         apply(new JSONObject().put("e", "giveup").put("reason", why));
     }
 
@@ -473,9 +547,8 @@ public final class QahomeRunner {
                 b.append("  ").append(e.getKey()).append(": ").append(e.getValue()).append('\n');
             }
         }
-        if (budgetCut > 0) {
-            b.append(budgetCut).append(" failed case(s) were not run alone: the time for alone runs (")
-                .append(minutes(timing.aloneBudgetMs)).append(") was up\n");
+        for (Map.Entry<String, Integer> e : notAlone.entrySet()) {
+            b.append(e.getValue()).append(" failed case(s) were not run alone: ").append(e.getKey()).append('\n');
         }
         for (Map.Entry<String, String> w : warnings.entrySet()) {
             b.append("tester ").append(w.getKey()).append(": ").append(w.getValue()).append('\n');
@@ -548,23 +621,14 @@ public final class QahomeRunner {
 
     // ------------------------------------------------------------------ ledger and decisions
 
-    /** Rebuilds the state from the ledger; rows are written later, once the writer is ready. */
-    private void replay() throws IOException {
-        if (ledger.dropped() > 0) {
-            log("the ledger had " + ledger.dropped() + " unreadable line(s), dropped");
+    /** An event of the ledger that is opened: rebuilds the state. Rows are written later, once the writer is ready. */
+    private void replay(JSONObject e, long at) {
+        if (!RunState.isStateEvent(e)) {
+            own(e);
+            return;
         }
-        int n = 0;
-        for (JSONObject e : ledger.entries()) {
-            n++;
-            if (RunState.isStateEvent(e)) {
-                for (Judge.Decision d : state.apply(e)) decided(d, false);
-            } else {
-                own(e);
-            }
-        }
-        if (n > 0) {
-            log("ledger: " + n + " events read; " + state.phases() + (mainId > 0 ? ", shell_main " + mainId : ""));
-        }
+        for (Judge.Decision d : state.apply(e, at)) decided(d, false);
+        noteCrashes(e);
     }
 
     private void own(JSONObject e) {
@@ -578,50 +642,73 @@ public final class QahomeRunner {
     }
 
     /** Appends to the ledger first, then applies and acts. */
-    private void apply(JSONObject event) throws IOException {
-        append(event);
-        for (Judge.Decision d : state.apply(event)) decided(d, true);
+    private List<Judge.Decision> apply(JSONObject event) throws IOException {
+        long at = append(event);
+        List<Judge.Decision> decisions = state.apply(event, at);
+        for (Judge.Decision d : decisions) decided(d, true);
+        noteCrashes(event);
+        return decisions;
     }
 
-    private void append(JSONObject event) throws IOException {
+    private void noteCrashes(JSONObject event) {
+        if ("entry".equals(event.optString("e"))) {
+            JSONObject entry = event.getJSONObject("entry");
+            JSONObject result = entry.optJSONObject("result");
+            crashes.add(entry, Judge.fault(result, result == null ? null : result.optJSONObject("regression")) == null);
+        }
+    }
+
+    private long append(JSONObject event) throws IOException {
         if (timing.crashBeforeEvent > 0 && ++appended >= timing.crashBeforeEvent) {
             throw new Crash();
         }
         try {
-            ledger.append(event);
+            return ledger.append(event);
         } catch (IOException e) {
             throw new LedgerBroken(e);
         }
     }
 
     private void decided(Judge.Decision d, boolean live) {
-        if (d.reason != null && d.reason.startsWith(NOT_RUN_ALONE)) budgetCut++;
+        if (d.reason != null && d.reason.startsWith(Judge.NOT_RUN_ALONE)) {
+            notAlone.merge(d.reason.substring(Judge.NOT_RUN_ALONE.length()), 1, Integer::sum);
+        }
         switch (d.action) {
             case RECORD:
-                if (live) write(d.row); else replayedRows.put(d.row.caseFile(), d.row);
+                if (live) write(d); else replayedRows.put(d.test, d);
                 break;
             case FIRST_FAILURE:
-                if (live) writeFirst(d.row); else replayedFirst.put(d.row.caseFile(), d.row);
+                if (live) writeFirst(d); else replayedFirst.put(d.test, d);
                 break;
             case NOT_TESTED:
-                if (live) log("not tested: " + d.reason);
+                if (live) log("not tested: " + d.test + ": " + d.reason);
                 break;
             case AGAIN:
-                if (live) log("system fault, again: " + d.reason);
+                if (live) log("system fault, again: " + d.test + ": " + d.reason);
                 break;
             default:
+                if (live) log("ignored: " + (d.test == null ? "" : d.test + ": ") + d.reason);
                 break;
         }
     }
 
-    private void write(CaseRow row) {
-        queue.add("row of " + row.caseFile(), (failures, last) ->
+    private void write(Judge.Decision d) {
+        queue.add("row of " + d.test, (failures, last) ->
             // after a few failures of the last-passed-run statements only, the case's own row goes in without them
-            writer.record(row, !(failures >= 3 && last instanceof QahomeWriter.LastPassException)));
+            writer.record(row(d), !(failures >= 3 && last instanceof QahomeWriter.LastPassException)));
     }
 
-    private void writeFirst(CaseRow row) {
-        queue.add("first run of " + row.caseFile(), (failures, last) -> writer.recordFirstFailure(row));
+    private void writeFirst(Judge.Decision d) {
+        queue.add("first run of " + d.test, (failures, last) -> writer.recordFirstFailure(row(d)));
+    }
+
+    /** The row of a decision, from the ledger: a queue of rows with their texts could take all memory. */
+    private CaseRow row(Judge.Decision d) throws SQLException {
+        try {
+            return Judge.row(ledger.read(d.at).getJSONObject("entry"), d.retryCount);
+        } catch (IOException e) {
+            throw new SQLException("the run's ledger cannot be read: " + e.getMessage(), e);
+        }
     }
 
     /** Rows decided before a restart that the database does not have. */
@@ -635,12 +722,12 @@ public final class QahomeRunner {
             problem = e.getMessage();
         }
         int n = 0;
-        for (CaseRow r : replayedFirst.values()) {
-            if (have == null || !have.contains(r.caseFile())) writeFirst(r);
+        for (Judge.Decision d : replayedFirst.values()) {
+            if (have == null || !have.contains(Judge.CASE_FILE_PREFIX + d.test)) writeFirst(d);
         }
-        for (CaseRow r : replayedRows.values()) {
-            if (have == null || !have.contains(r.caseFile())) {
-                write(r);
+        for (Judge.Decision d : replayedRows.values()) {
+            if (have == null || !have.contains(Judge.CASE_FILE_PREFIX + d.test)) {
+                write(d);
                 n++;
             }
         }
@@ -649,15 +736,30 @@ public final class QahomeRunner {
         replayedFirst.clear();
     }
 
-    /** Unfinished Builder requests of earlier runs: QAHome's cancel kills a runner without telling the Builder. */
-    private void cancelEarlierRuns() {
+    /** In a run's directory: none of its Builder requests is open. */
+    private static final String NO_OPEN_REQUESTS = "no_open_requests";
+
+    private void noOpenRequests(File dir) {
+        try {
+            Files.write(new File(dir, NO_OPEN_REQUESTS).toPath(), (stamp(System.currentTimeMillis()) + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            log("cannot mark " + dir + ": " + e.getMessage());   // the next run looks once more
+        }
+    }
+
+    /**
+     * Cancels the open Builder requests of earlier runs (QAHome's cancel kills a runner without telling the
+     * Builder), and deletes the directories of runs older than state_keep_days.
+     */
+    private void earlierRuns() {
         File[] dirs = cfg.stateRoot.listFiles(File::isDirectory);
         if (dirs == null) return;
         for (File d : dirs) {
-            if (d.getName().equals(cfg.runDir().getName())) continue;
-            File done = new File(d, "requests_cancelled");
             File journal = new File(d, "run.jsonl");
-            if (done.exists() || !journal.isFile()) continue;
+            if (d.getName().equals(cfg.runDir().getName()) || !journal.isFile()) continue;
+            boolean old = System.currentTimeMillis() - journal.lastModified() > cfg.stateKeepDays * 24L * 3_600_000L;
+            boolean closed = new File(d, NO_OPEN_REQUESTS).exists();
+            if (closed && !old) continue;
             try (FileChannel ch = FileChannel.open(new File(d, "lock").toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
                 FileLock l = tryLock(ch);
                 if (l == null) {
@@ -665,17 +767,14 @@ public final class QahomeRunner {
                     continue;
                 }
                 try {
-                    Set<String> open = openRequests(journal);
-                    boolean all = true;
-                    for (String task : open) {
-                        try {
-                            log("cancelling request " + task + " of the earlier run " + d.getName() + ": " + (builder.remove(task) ? "cancelled" : "already over"));
-                        } catch (IOException e) {
-                            all = false;
-                            log("cancelling request " + task + " of the earlier run " + d.getName() + ": " + e.getMessage());
+                    if (!closed) closed = cancelOpenRequests(d, journal);
+                    if (closed && old) {
+                        for (String f : new String[] {"run.jsonl", "report.txt", "message.env", NO_OPEN_REQUESTS, "lock"}) {
+                            Files.deleteIfExists(new File(d, f).toPath());
                         }
+                        Files.delete(d.toPath());
+                        log("the state of run " + d.getName() + " is older than " + cfg.stateKeepDays + " days: deleted");
                     }
-                    if (all) Files.write(done.toPath(), (stamp(System.currentTimeMillis()) + "\n").getBytes(StandardCharsets.UTF_8));
                 } finally {
                     l.release();
                 }
@@ -685,20 +784,38 @@ public final class QahomeRunner {
         }
     }
 
+    private boolean cancelOpenRequests(File dir, File journal) throws IOException {
+        boolean all = true;
+        for (String task : openRequests(journal)) {
+            try {
+                log("cancelling request " + task + " of the earlier run " + dir.getName() + ": "
+                    + (builder.remove(task) ? "cancelled" : "already over"));
+            } catch (IOException e) {
+                all = false;
+                log("cancelling request " + task + " of the earlier run " + dir.getName() + ": " + e.getMessage());
+            }
+        }
+        if (all) noOpenRequests(dir);
+        return all;
+    }
+
     static Set<String> openRequests(File journal) throws IOException {
         Set<String> open = new LinkedHashSet<>();
-        for (String line : Files.readAllLines(journal.toPath(), StandardCharsets.UTF_8)) {
-            JSONObject e;
-            try {
-                e = new JSONObject(line);
-            } catch (JSONException x) {
-                continue;
-            }
-            switch (e.optString("e")) {
-                case "request": open.add(e.getString("taskId")); break;
-                case "ended": open.remove(e.getString("taskId")); break;
-                case "giveup": open.clear(); break;
-                default: break;
+        try (BufferedReader in = Files.newBufferedReader(journal.toPath(), StandardCharsets.UTF_8)) {
+            for (String line; (line = in.readLine()) != null; ) {
+                if (line.contains("\"e\":\"entry\"")) continue;   // the results, some hundred MB in all
+                JSONObject e;
+                try {
+                    e = new JSONObject(line);
+                } catch (JSONException x) {
+                    continue;
+                }
+                switch (e.optString("e")) {
+                    case "request": open.add(e.getString("taskId")); break;
+                    case "ended": open.remove(e.getString("taskId")); break;
+                    case "giveup": open.clear(); break;
+                    default: break;
+                }
             }
         }
         return open;
@@ -733,14 +850,6 @@ public final class QahomeRunner {
         return ok.isEmpty() ? "no usable tester: " + bad : null;
     }
 
-    private List<String> requests(Judge.Phase phase) {
-        List<String> out = new ArrayList<>();
-        for (String task : state.following().keySet()) {
-            if (phase.name().equals(state.phaseOfRequest(task))) out.add(task);
-        }
-        return out;
-    }
-
     // ------------------------------------------------------------------ plumbing
 
     /** A question asked until it has no problem; returns null, or the last problem after infra_wait_minutes. */
@@ -757,7 +866,11 @@ public final class QahomeRunner {
     }
 
     private String waitFor(String what, Check check, Stop stop) throws InterruptedException, IOException {
-        long until = System.currentTimeMillis() + timing.infraWaitMs;
+        return waitFor(what, timing.infraWaitMs, check, stop);
+    }
+
+    private String waitFor(String what, long limitMs, Check check, Stop stop) throws InterruptedException, IOException {
+        long until = now() + limitMs;
         String last = null;
         while (true) {
             String p;
@@ -773,7 +886,7 @@ public final class QahomeRunner {
             }
             if (!p.equals(last)) log("waiting for " + what + ": " + p);
             last = p;
-            if (stop.now() || System.currentTimeMillis() >= until) return p;
+            if (stop.now() || now() >= until) return p;
             Thread.sleep(timing.pauseMs);
         }
     }
@@ -783,9 +896,14 @@ public final class QahomeRunner {
         return Outcome.NOT_STARTED;
     }
 
-    private void progressLine(long now) {
-        if (now - lastProgressLine < timing.progressMs) return;
-        lastProgressLine = now;
+    /** Milliseconds of a clock that nobody sets. */
+    private static long now() {
+        return System.nanoTime() / 1_000_000L;
+    }
+
+    private void progressLine() {
+        if (lastProgressLine != 0 && now() - lastProgressLine < timing.progressMs) return;
+        lastProgressLine = now();
         log("progress: " + state.phases() + ", in flight " + state.inFlight() + ", writes waiting " + (queue == null ? 0 : queue.pending())
             + (queue != null && queue.trouble() != null ? " (" + queue.trouble() + ")" : "") + (trouble == null ? "" : "; " + trouble));
     }
@@ -803,8 +921,12 @@ public final class QahomeRunner {
             Map<String, String> nt = state.notTested();
             b.append("Not tested: ").append(nt.size()).append('\n');
             for (Map.Entry<String, String> e : nt.entrySet()) b.append("  ").append(e.getKey()).append(": ").append(e.getValue()).append('\n');
-            b.append("Not run alone (time was up): ").append(budgetCut).append('\n');
+            for (Map.Entry<String, Integer> e : notAlone.entrySet()) {
+                b.append("Not run alone: ").append(e.getValue()).append(" failed case(s): ").append(e.getKey()).append('\n');
+            }
+            b.append(crashes.text());
         }
+        for (String note : cfg.notes) b.append("Configuration: ").append(note).append('\n');
         for (Map.Entry<String, String> w : warnings.entrySet()) b.append("Tester ").append(w.getKey()).append(": ").append(w.getValue()).append('\n');
         for (Map.Entry<String, String> w : excluded.entrySet()) b.append("Left out ").append(w.getKey()).append(": ").append(w.getValue()).append('\n');
         if (queue != null) for (String f : queue.failed()) b.append("Write given up: ").append(f).append('\n');
@@ -840,7 +962,7 @@ public final class QahomeRunner {
     }
 
     private static String minutes(long ms) {
-        return ms % 60_000 == 0 ? (ms / 60_000) + " min" : (ms / 1000.0) + " s";
+        return ms % 60_000 == 0 || ms >= 600_000 ? Math.round(ms / 60_000.0) + " min" : (ms / 1000.0) + " s";
     }
 
     private static String oneLine(String s) {

@@ -18,6 +18,8 @@ import java.util.Set;
 public final class Judge {
     /** The repository directory CTP puts in front of every case_file. */
     public static final String CASE_FILE_PREFIX = "cubrid-testcases-private-ex/";
+    /** How the reason of a decision about a case that failed once and did not run alone starts. */
+    static final String NOT_RUN_ALONE = "not run alone: ";
 
     /** Where a case is in the run. */
     public enum Phase { SUITE, ALONE, DONE, NOT_TESTED }
@@ -57,8 +59,8 @@ public final class Judge {
         int unplaced;
         final Set<String> faultNodes = new LinkedHashSet<>();
         String lastFault;
-        /** The row of the failed first run, kept until the run alone has its result. */
-        CaseRow firstFailure;
+        /** Where the ledger has the failed first run, until the run alone has its result; -1: no such run. */
+        long firstFailureAt = -1;
 
         public CaseState(String test) {
             this.test = test;
@@ -67,19 +69,32 @@ public final class Judge {
         public Phase phase() { return phase; }
         public int faults() { return faults; }
         public String lastFault() { return lastFault; }
-        public CaseRow firstFailure() { return firstFailure; }
+        public long firstFailureAt() { return firstFailureAt; }
         public boolean open() { return phase == Phase.SUITE || phase == Phase.ALONE; }
     }
 
-    /** What to do with an entry, and the row to write for it. */
+    /**
+     * What to do with a case. A row can hold megabytes of text, so a decision says where the ledger has the
+     * result it comes from ({@link #at}), and {@link #row} makes the row when it is written.
+     */
     public static final class Decision {
         public final Action action;
-        public final CaseRow row;
+        /** The case, or null for an entry of no case of the plan. */
+        public final String test;
+        /** RECORD and FIRST_FAILURE: the ledger position of the entry event with the result, and the row's retry_count. */
+        public final long at;
+        public final int retryCount;
         public final String reason;
 
-        Decision(Action action, CaseRow row, String reason) {
+        Decision(Action action, String test, String reason) {
+            this(action, test, -1, 0, reason);
+        }
+
+        Decision(Action action, String test, long at, int retryCount, String reason) {
             this.action = action;
-            this.row = row;
+            this.test = test;
+            this.at = at;
+            this.retryCount = retryCount;
             this.reason = reason;
         }
 
@@ -100,10 +115,11 @@ public final class Judge {
      *
      * @param testers how many testers the run may use now (a case is not given up while it failed on
      *                only one of two or more)
+     * @param at      where the ledger has the entry
      */
-    public Decision apply(CaseState s, JSONObject entry, int testers) {
+    public Decision apply(CaseState s, JSONObject entry, int testers, long at) {
         if (!s.open()) {
-            return new Decision(Action.IGNORE, null, "the case is " + s.phase);
+            return new Decision(Action.IGNORE, s.test, "the case is " + s.phase);
         }
         JSONObject result = entry.optJSONObject("result");
         JSONObject seen = result == null ? null : result.optJSONObject("regression");
@@ -117,52 +133,65 @@ public final class Judge {
                 && (s.faultNodes.size() >= Math.min(2, Math.max(1, testers)) || s.faults >= 2 * rules.infraMaxTries);
             if (enough) {
                 s.phase = Phase.NOT_TESTED;
-                return new Decision(Action.NOT_TESTED, null, s.faults + " system faults, last: " + s.lastFault);
+                return new Decision(Action.NOT_TESTED, s.test, s.faults + " system faults, last: " + s.lastFault);
             }
-            return new Decision(Action.AGAIN, null, s.lastFault);
+            return new Decision(Action.AGAIN, s.test, s.lastFault);
         }
-        boolean timedOut = seen.optBoolean("timedOut", false);
-        long when = entry.optLong("at", System.currentTimeMillis());
-        ResultText text = new ResultText(CASE_FILE_PREFIX + s.test, seen.optString("result", ""), seen.optString("console", ""),
-            timedOut, new Date(when));
-        String env = envNode(seen);
-        long elapse = seen.optLong("elapseMs", 0);
+        boolean timedOut = timedOut(seen);
+        ResultText text = text(s.test, entry, seen);
         boolean alone = s.phase == Phase.ALONE;
-        CaseRow row = CaseRow.ran(CASE_FILE_PREFIX + s.test, env, elapse, text, timedOut, alone ? 1 : 0, when);
+        int retry = alone ? 1 : 0;
         if (text.passed()) {
             s.phase = Phase.DONE;
-            return new Decision(Action.RECORD, row, alone ? "passed alone" : "passed");
+            return new Decision(Action.RECORD, s.test, at, retry, alone ? "passed alone" : "passed");
         }
         if (text.hasCore()) {
             // A crash on a healthy tester is never run again (an unhealthy one was a fault above)
             s.phase = Phase.DONE;
-            return new Decision(Action.RECORD, row, "crash");
+            return new Decision(Action.RECORD, s.test, at, retry, "crash");
         }
         if (alone || (timedOut && !rules.aloneTimeouts)) {
             s.phase = Phase.DONE;
-            return new Decision(Action.RECORD, row, alone ? "failed alone too" : "timed out");
+            return new Decision(Action.RECORD, s.test, at, retry, alone ? "failed alone too" : "timed out");
         }
         s.phase = Phase.ALONE;
-        s.firstFailure = row;
-        return new Decision(Action.FIRST_FAILURE, row, timedOut ? "timed out in the suite" : "failed in the suite");
+        s.firstFailureAt = at;
+        return new Decision(Action.FIRST_FAILURE, s.test, at, retry, timedOut ? "timed out in the suite" : "failed in the suite");
+    }
+
+    /** The row of a journal entry that {@link #apply} did not take for a fault. */
+    public static CaseRow row(JSONObject entry, int retryCount) {
+        String test = entry.getString("test");
+        JSONObject seen = entry.getJSONObject("result").getJSONObject("regression");
+        return CaseRow.ran(CASE_FILE_PREFIX + test, envNode(seen), seen.optLong("elapseMs", 0), text(test, entry, seen),
+            timedOut(seen), retryCount, entry.getLong("at"));
+    }
+
+    private static boolean timedOut(JSONObject seen) {
+        return seen.optBoolean("timedOut", false);
+    }
+
+    private static ResultText text(String test, JSONObject entry, JSONObject seen) {
+        return new ResultText(CASE_FILE_PREFIX + test, seen.optString("result", ""), seen.optString("console", ""),
+            timedOut(seen), new Date(entry.getLong("at")));
     }
 
     /**
-     * The alone runs' time is up (alone_budget_minutes): a case still waiting is recorded from its first
-     * run, as CTP records a case it does not retry. Null when the case is not waiting to run alone.
+     * The case waits to run alone and will not (the time for alone runs is up, or nothing can run any more): it is
+     * recorded from its first run, as CTP records a case it does not retry. Null when it is not waiting for that.
      */
-    public Decision budgetEnded(CaseState s) {
-        if (s.phase != Phase.ALONE || s.firstFailure == null) {
+    public Decision notAlone(CaseState s, String why) {
+        if (s.phase != Phase.ALONE || s.firstFailureAt < 0) {
             return null;
         }
         s.phase = Phase.DONE;
-        return new Decision(Action.RECORD, s.firstFailure, "not run alone: the time for alone runs was up");
+        return new Decision(Action.RECORD, s.test, s.firstFailureAt, 0, NOT_RUN_ALONE + why);
     }
 
     /**
-     * A request ended without a result of the case: no try is counted (a Builder restart or a full queue is
-     * no fault of the case), but a case the Builder never runs must end too. After
-     * {@code 3 * infra_max_tries} such requests it is "not tested"; null until then.
+     * The Builder says it is done with a request and gave no result of the case. That is no fault of the case,
+     * but a case the Builder never runs must end too: after {@code 3 * infra_max_tries} such requests it is
+     * "not tested"; null until then. (Requests that failed or were cut short do not count here: Patience.)
      */
     public Decision unplaced(CaseState s) {
         if (!s.open()) {
@@ -174,7 +203,7 @@ public final class Judge {
         }
         s.phase = Phase.NOT_TESTED;
         s.lastFault = "no result in " + s.unplaced + " requests" + (s.lastFault == null ? "" : "; before: " + s.lastFault);
-        return new Decision(Action.NOT_TESTED, null, s.lastFault);
+        return new Decision(Action.NOT_TESTED, s.test, s.lastFault);
     }
 
     /** Why a result says nothing about the product, or null (RegressionRequest.isFault, kept apart for check_writer.sh). */

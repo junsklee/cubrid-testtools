@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -34,6 +35,7 @@ public final class RegressionRequests {
     private static final long KEEP_MS = TimeUnit.DAYS.toMillis(14);
     private static final String PLAIN = ".jsonl";
     private static final String PACKED = ".jsonl.gz";
+    private static final String KEYS = "keys";
 
     /** What the Builder does for its regression requests. */
     public interface Host {
@@ -55,6 +57,45 @@ public final class RegressionRequests {
         Thread leases = new Thread(this::watchLeases, "regression-leases");
         leases.setDaemon(true);
         leases.start();
+    }
+
+    /** The request this Builder took under the same run and key before, or null. */
+    public String known(RegressionOptions options) throws IOException {
+        return options == null || options.key.isEmpty() ? null : taskOf(keyFile(options));
+    }
+
+    /**
+     * Notes that id is the request of its run and key, on disk, so it holds over a restart too. Returns null,
+     * or the id of the request that was taken under them before: a runner whose answer got lost sends its
+     * request again, and that must not run the cases twice.
+     */
+    public synchronized String claim(RegressionOptions options, String id) throws IOException {
+        if (options == null || options.key.isEmpty()) {
+            return null;
+        }
+        Path file = keyFile(options);
+        String before = taskOf(file);
+        if (before != null) {
+            return before;
+        }
+        Files.createDirectories(file.getParent());
+        Path part = file.resolveSibling(file.getFileName() + ".part");
+        Files.write(part, id.getBytes(StandardCharsets.UTF_8));
+        Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        return null;
+    }
+
+    /** run and key hold no '~'. */
+    private Path keyFile(RegressionOptions options) {
+        return dir.resolve(KEYS).resolve(options.run + "~" + options.key);
+    }
+
+    private static String taskOf(Path file) throws IOException {
+        if (!Files.isRegularFile(file)) {
+            return null;
+        }
+        String id = new String(Files.readAllBytes(file), StandardCharsets.UTF_8).trim();
+        return id.isEmpty() ? null : id;     // empty: the host stopped while it was written
     }
 
     /** Takes a request that was accepted (again); null when it is not a regression request. */
@@ -131,8 +172,14 @@ public final class RegressionRequests {
         return RequestIds.resolveUnder(dir, id + PLAIN).toFile();
     }
 
-    /** Compresses the journals of requests that ended days ago and deletes the old ones. */
+    /** Compresses the journals of requests that ended days ago and deletes the old ones, and old keys. */
     void tidy(long now) {
+        File[] keys = dir.resolve(KEYS).toFile().listFiles();
+        for (File key : keys == null ? new File[0] : keys) {
+            if (now - key.lastModified() > KEEP_MS && !key.delete()) {
+                LOG.warning("Cannot delete " + key);
+            }
+        }
         File[] files = dir.toFile().listFiles();
         for (File file : files == null ? new File[0] : files) {
             String name = file.getName();

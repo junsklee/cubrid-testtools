@@ -6,6 +6,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -51,16 +52,26 @@ public final class RunnerConfig {
     public final int infraWaitMinutes;
     public final int maxPerTester;
     public final int aloneMaxPerTester;
+    /** While failed cases run alone, tests at once on a tester, those of other requests included; 0: no limit. */
+    public final int aloneTesterMaxTests;
+    /** How long the start waits for the testers that are not usable, when others are. */
+    public final int testerWaitMinutes;
+    /** The directories of older runs are deleted. */
+    public final int stateKeepDays;
     public final int caseTimeoutMinutes;
     public final String scratch;
     public final double leaseMinutes;
     public final int crashFullArchives;
+    /** The patterns of core_exclude_file (CTP_CORE_EXCLUDE_FILE on the nodes); empty: none. */
+    public final String coreExcludes;
     public final Map<String, String> caseEnv;
     /** shell_main.os and .version, as CTP's context gives them. */
     public final String os;
     public final String version;
     /** CTP's import URL (feedback_notice_qahome_url); main_id is appended. */
     public final String importUrl;
+    /** What the owner should know about the configuration; for the log and the report. */
+    public final List<String> notes;
     /** The whole file, for QahomeDatabase.of (feedback_db_*). */
     final Properties conf;
 
@@ -98,10 +109,16 @@ public final class RunnerConfig {
         infraWaitMinutes = num(p, "infra_wait_minutes", 120, 1, 24 * 60);
         maxPerTester = num(p, "max_per_tester", 0, 0, 1000);
         aloneMaxPerTester = num(p, "alone_max_per_tester", 1, 1, 1000);
+        aloneTesterMaxTests = num(p, "alone_tester_max_tests", 4, 0, 1000);
+        testerWaitMinutes = num(p, "tester_wait_minutes", 10, 0, 24 * 60);
+        stateKeepDays = num(p, "state_keep_days", 14, 1, 3650);
         caseTimeoutMinutes = num(p, "case_timeout_minutes", 90, 1, 24 * 60);
         scratch = check("scratch", get(p, "scratch", "disk"), "disk|tester");
         leaseMinutes = num(p, "lease_minutes", 30, 1, 24 * 60);
         crashFullArchives = num(p, "crash_full_archives", 3, 1, 1000);
+        List<String> n = new ArrayList<>();
+        coreExcludes = coreExcludes(get(p, "core_exclude_file", ""), n);
+        notes = Collections.unmodifiableList(n);
         Map<String, String> ce = new TreeMap<>();
         for (String k : p.stringPropertyNames()) {
             if (k.startsWith("case_env.")) {
@@ -116,6 +133,33 @@ public final class RunnerConfig {
         for (String k : new String[]{"feedback_db_host", "feedback_db_port", "feedback_db_name", "feedback_db_user"}) {
             if (get(p, k, "").isEmpty()) throw new IllegalArgumentException(k + " is not set");
         }
+    }
+
+    /**
+     * CTP gives the file to grep -E -f, where an empty line matches everything: every crash of the run would be
+     * left out. Such lines are dropped, with a note.
+     */
+    private static String coreExcludes(String file, List<String> notes) {
+        if (file.isEmpty()) return "";
+        List<String> lines;
+        try {
+            lines = Files.readAllLines(new File(file).toPath(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("core_exclude_file cannot be read: " + e);
+        }
+        StringBuilder b = new StringBuilder();
+        int blank = 0;
+        for (String l : lines) {
+            if (l.trim().isEmpty()) blank++;
+            else b.append(l).append('\n');
+        }
+        if (blank > 0) {
+            notes.add(blank + " blank line(s) of " + file + " left out: as patterns they would hide every crash");
+        }
+        if (b.length() > 64 * 1024) {
+            throw new IllegalArgumentException("core_exclude_file is longer than 64 KB: " + file);
+        }
+        return b.toString();
     }
 
     /** Reads the file and the environment of the message. */
@@ -141,13 +185,20 @@ public final class RunnerConfig {
         return new File(stateRoot, msgId);
     }
 
-    /** The Builder request for these cases; alone runs take at most aloneMaxPerTester per tester. */
-    public JSONObject request(List<String> tests, List<String> onTesters, boolean alone) {
-        JSONObject regression = new JSONObject().put("run", msgId).put("packageUrl", packageUrl)
+    /**
+     * The Builder request for these cases. Alone runs take at most aloneMaxPerTester per tester, and keep the
+     * testers at aloneTesterMaxTests for everybody.
+     *
+     * @param key names the submission: the Builder takes a second request of the run with the same key for the first
+     */
+    public JSONObject request(String key, List<String> tests, List<String> onTesters, boolean alone) {
+        JSONObject regression = new JSONObject().put("run", msgId).put("key", key).put("packageUrl", packageUrl)
             .put("caseTimeoutMinutes", caseTimeoutMinutes).put("scratch", scratch).put("leaseMinutes", leaseMinutes)
             .put("crashFullArchives", crashFullArchives).put("caseEnv", new JSONObject(caseEnv));
+        if (!coreExcludes.isEmpty()) regression.put("coreExcludes", coreExcludes);
         int per = alone ? aloneMaxPerTester : maxPerTester;
         if (per > 0) regression.put("maxPerTester", per);
+        if (alone && aloneTesterMaxTests > 0) regression.put("testerMaxTests", aloneTesterMaxTests);
         return new JSONObject()
             .put("officialBuilds", new JSONArray().put(build)).put("buildType", buildType()).put("testType", "shell")
             .put("tcSource", "commit").put("tcCommit", tcCommit).put("shellTcBranch", tcBranch)

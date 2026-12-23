@@ -22,12 +22,19 @@ public final class RegressionOptions {
 
     /** The run the results belong to; crash archives of one run share it. */
     public final String run;
+    /**
+     * The runner's name for this submission, or empty: a second request with the same run and key is the
+     * first one sent again, because its answer got lost (RegressionRequests.claim).
+     */
+    public final String key;
     /** The build under test, as the message names it (11.5.0.2856-1b26459). */
     public final String build;
     /** Where testers download the package. */
     public final String packageUrl;
     /** At most this many cases of the request at once on one tester; 0: as many as the tester takes. */
     public final int maxPerTester;
+    /** While the request runs, its testers run at most this many tests at once, whoever sent them; 0: no limit of its own. */
+    public final int testerMaxTests;
     /** A case that runs longer is ended as CTP ends it. */
     public final int caseTimeoutMinutes;
     /** The case's scratch layer stays in the tester's work directory, whatever shell_scratch_dir says. */
@@ -44,11 +51,14 @@ public final class RegressionOptions {
     private RegressionOptions(JSONObject o, JSONArray builds) {
         run = o.optString("run", "").trim();
         require(RUN.matcher(run).matches(), "run must be an id of letters, digits, '_', '.', '-'");
+        key = o.optString("key", "").trim();
+        require(key.isEmpty() || RUN.matcher(key).matches(), "key must be an id of letters, digits, '_', '.', '-'");
         require(builds != null && builds.length() == 1, "a regression request tests exactly one official build");
         build = String.valueOf(builds.get(0)).trim();
         packageUrl = o.optString("packageUrl", "").trim();
         require(PACKAGE.matcher(packageUrl).matches(), "packageUrl must be the http address of a .tar.gz package");
         maxPerTester = intIn(o, "maxPerTester", 0, 0, 1000);
+        testerMaxTests = intIn(o, "testerMaxTests", 0, 0, 1000);
         caseTimeoutMinutes = intIn(o, "caseTimeoutMinutes", 90, 1, 24 * 60);
         String scratch = o.optString("scratch", "disk");
         require("disk".equals(scratch) || "tester".equals(scratch), "scratch must be disk or tester");

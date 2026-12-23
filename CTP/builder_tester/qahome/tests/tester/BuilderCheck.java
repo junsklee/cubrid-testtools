@@ -48,6 +48,8 @@ public class BuilderCheck {
         final AtomicInteger tests = new AtomicInteger();
         final Set<String> cancelled = Collections.newSetFromMap(new ConcurrentHashMap<>());
         final Map<String, Integer> perRequest = new ConcurrentHashMap<>();
+        /** How many tests ran when one of the request started, itself included, at most. */
+        final Map<String, Integer> busiest = new ConcurrentHashMap<>();
 
         FakeTester() throws IOException {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -71,6 +73,7 @@ public class BuilderCheck {
                 perRequest.merge(id, 1, Integer::sum);
                 int now = running.incrementAndGet();
                 maxRunning.accumulateAndGet(now, Math::max);
+                busiest.merge(id, now, Math::max);
                 try {
                     long until = System.currentTimeMillis() + caseMs;
                     while (System.currentTimeMillis() < until && !cancelled.contains(id)) {
@@ -147,6 +150,8 @@ public class BuilderCheck {
             plan();
             testers(a, b);
             normalRun(a, b, pkg);
+            sentTwice(a, b, pkg);
+            quiet(a, pkg);
             quarantine(a, b, pkg);
             lease(a, b, pkg);
             restart(a, b, pkg);
@@ -244,6 +249,56 @@ public class BuilderCheck {
         check("not_found".equals(call("GET", "/results?taskId=nope-1&after=0&waitMs=0", null).optString("state")), "an unknown request");
     }
 
+    /** A runner whose answer got lost sends its request again, also several at the same moment. */
+    static void sentTwice(FakeTester a, FakeTester b, String pkg) throws Exception {
+        a.caseMs = 200; b.caseMs = 200;
+        int before = a.tests.get() + b.tests.get();
+        JSONObject req = request(pkg, cases(6), java.util.Arrays.asList(a, b), 2, 30);
+        req.getJSONObject("regression").put("key", "s1");
+        Set<String> ids = Collections.newSetFromMap(new ConcurrentHashMap<>());
+        List<Thread> all = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            Thread t = new Thread(() -> {
+                try {
+                    ids.add(call("POST", "/build", req).optString("taskId"));
+                } catch (IOException e) {
+                    ids.add(e.toString());
+                }
+            });
+            all.add(t);
+            t.start();
+        }
+        for (Thread t : all) t.join();
+        check(ids.size() == 1, "a request sent four times under its key is one request: " + ids);
+        String id = ids.iterator().next();
+        check(((JSONArray) follow(id, 60_000)[0]).length() == 6 && a.tests.get() + b.tests.get() - before == 6, "its cases ran once");
+        check(id.equals(call("POST", "/build", req).optString("taskId")), "after its end too: its runner reads the journal it missed");
+        // a refusal must not hide a request that was taken: the known key is looked up before anything is checked
+        req.put("workerIps", new JSONArray().put("127.0.0.1:1"));
+        check(id.equals(call("POST", "/build", req).optString("taskId")), "even when its testers are away now");
+        req.getJSONObject("regression").put("key", "s2");
+        check("error".equals(call("POST", "/build", req).optString("status")), "a new key with a tester that is away is refused");
+    }
+
+    /** While failed cases run alone, their tester runs few tests of anybody. */
+    static void quiet(FakeTester a, String pkg) throws Exception {
+        a.caseMs = 1_500;
+        JSONObject busy = request(pkg, cases(12), Collections.singletonList(a), 0, 30);
+        busy.getJSONObject("regression").put("run", "another-run");
+        String other = call("POST", "/build", busy).getString("taskId");
+        long t0 = System.currentTimeMillis();
+        while (a.running.get() < 8 && System.currentTimeMillis() - t0 < 30_000) Thread.sleep(50);
+        check(a.running.get() == 8, "another request fills the tester: " + a.running.get());
+        JSONObject alone = request(pkg, cases(3), Collections.singletonList(a), 1, 30);
+        alone.getJSONObject("regression").put("testerMaxTests", 2);
+        String id = call("POST", "/build", alone).getString("taskId");
+        Object[] r = follow(id, 60_000);
+        check(((JSONArray) r[0]).length() == 3, "the cases that run alone have their results");
+        check(a.busiest.getOrDefault(id, 99) <= 2, "testerMaxTests 2: at most " + a.busiest.get(id) + " tests ran when one of them started");
+        check(((JSONArray) follow(other, 60_000)[0]).length() == 12, "the other request goes on to its end");
+        a.caseMs = 300;
+    }
+
     static void quarantine(FakeTester a, FakeTester b, String pkg) throws Exception {
         a.mode = "ok"; b.mode = "fault"; a.caseMs = 300; b.caseMs = 100;
         JSONObject accepted = call("POST", "/build", request(pkg, cases(12), java.util.Arrays.asList(a, b), 1, 30));
@@ -287,8 +342,9 @@ public class BuilderCheck {
 
     static void restart(FakeTester a, FakeTester b, String pkg) throws Exception {
         a.mode = "ok"; b.mode = "ok"; a.caseMs = 1_500; b.caseMs = 20_000;
-        JSONObject accepted = call("POST", "/build", request(pkg, cases(6), java.util.Arrays.asList(a, b), 1, 30));
-        String id = accepted.getString("taskId");
+        JSONObject req = request(pkg, cases(6), java.util.Arrays.asList(a, b), 1, 30);
+        req.getJSONObject("regression").put("key", "s9");
+        String id = call("POST", "/build", req).getString("taskId");
         // until a few results are in
         int have = 0;
         long t0 = System.currentTimeMillis();
@@ -298,6 +354,7 @@ public class BuilderCheck {
         check(have >= 2, "results before the restart: " + have);
         killBuilder();
         startBuilder();
+        check(id.equals(call("POST", "/build", req).optString("taskId")), "sent again after the restart: still the first request");
         Object[] r = follow(id, 60_000);
         JSONObject last = (JSONObject) r[1];
         JSONArray entries = (JSONArray) r[0];

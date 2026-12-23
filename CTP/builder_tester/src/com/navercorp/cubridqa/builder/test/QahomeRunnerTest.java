@@ -32,7 +32,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * The runner (QahomeRunner) against a fake Builder over HTTP and QAHome's tables in memory: the table of
  * section 4 end to end, a crash before every ledger event and a restart, the alone budget, testers that
- * only fault, no usable tester, a case the Builder never places, a failed import and earlier runs' requests.
+ * only fault, no usable tester, a case the Builder never places, answers that get lost, requests that fail at
+ * once, a Builder that is away or hangs, crashes in the report, a failed import and earlier runs' requests.
  */
 public class QahomeRunnerTest {
     private static int checks;
@@ -51,6 +52,13 @@ public class QahomeRunnerTest {
             onlyFaults();
             noTester();
             neverPlaced();
+            lostAnswers();
+            requestsFail();
+            nothingRuns();
+            aloneFails();
+            builderAway();
+            stuckRequest();
+            crashReport();
             importFails();
             earlierRuns();
         } finally {
@@ -75,6 +83,17 @@ public class QahomeRunnerTest {
         final List<String> plan = new ArrayList<>(CASES);
         volatile String testers = "ok";      // ok | error
         volatile boolean onlyFaults;
+        /** The next n requests are taken, but their answer gets lost. */
+        final AtomicInteger loseAnswers = new AtomicInteger();
+        /** The next n requests are refused (HTTP 400); end at once with an error; hang without a result. */
+        final AtomicInteger refuse = new AtomicInteger();
+        final AtomicInteger failSuite = new AtomicInteger();
+        final AtomicInteger failAlone = new AtomicInteger();
+        final AtomicInteger hang = new AtomicInteger();
+        volatile boolean away;
+        final AtomicInteger calls = new AtomicInteger();
+        final Map<String, String> keys = new ConcurrentHashMap<>();
+        final List<JSONObject> bodies = Collections.synchronizedList(new ArrayList<>());
         final Set<String> neverPlaced = ConcurrentHashMap.newKeySet();
         final Set<String> faultedOnce = ConcurrentHashMap.newKeySet();
         final Map<String, Req> requests = new ConcurrentHashMap<>();
@@ -90,6 +109,8 @@ public class QahomeRunnerTest {
             final List<JSONObject> journal = new ArrayList<>();
             volatile String state = "running";
             volatile boolean cancel;
+            String fails;
+            boolean hangs;
 
             Req(String id, List<String> tests, boolean alone) {
                 this.id = id;
@@ -99,8 +120,9 @@ public class QahomeRunnerTest {
 
             void work() {
                 try {
+                    while (hangs && !cancel) Thread.sleep(5);
                     for (String t : tests) {
-                        if (cancel) break;
+                        if (cancel || fails != null) break;
                         if (neverPlaced.contains(name(t))) continue;
                         Thread.sleep(caseMs);
                         if (cancel) break;
@@ -116,8 +138,8 @@ public class QahomeRunnerTest {
                     // ends
                 }
                 synchronized (this) {
-                    state = cancel ? "cancelled" : "done";
-                    journal.add(new JSONObject().put("end", state).put("message", ""));
+                    state = cancel ? "cancelled" : fails != null ? "error" : "done";
+                    journal.add(new JSONObject().put("end", state).put("message", fails == null ? "" : fails));
                     notifyAll();
                 }
             }
@@ -140,13 +162,21 @@ public class QahomeRunnerTest {
                 .put("address", new JSONObject().put("host", "10.0.0.1").put("port", 22).put("user", "qa"));
             if (onlyFaults || ("fault1".equals(n) && faultedOnce.add(n))) {
                 return new JSONObject().put("status", "execution_error").put("regression", new JSONObject().put("caseRan", false)
-                    .put("fault", "free disk space fell to 10 MB"));
+                    .put("fault", "free disk space fell to 10 MB").put("address", seen.getJSONObject("address"))
+                    .put("crashes", crash("AUTO_f_20261223_120000", "full", "Core dumped in on_a_full_disk")));
             }
             String r = n + "-1 : OK\n";
             switch (n) {
                 case "flaky": r = alone ? r : n + "-1 : NOK\n"; break;
                 case "fail": r = n + "-1 : NOK\n"; break;
-                case "core": r = n + "-1 : OK\n : NOK found core file on host 10.0.0.1(AUTO_x.tar.gz)\n"; break;
+                case "core":
+                    r = n + "-1 : OK\n : NOK found core file on host 10.0.0.1(AUTO_x.tar.gz)\n";
+                    seen.put("crashes", crash("AUTO_x_20261223_120000", "full", "Core dumped in qexec_execute at query_executor.c:1"));
+                    break;
+                case "core2":
+                    r = n + "-1 : OK\n : NOK found core file on host 10.0.0.1(AUTO_y.tar.gz)\n";
+                    seen.put("crashes", crash("AUTO_y_20261223_120500", "none", "Core dumped in qexec_execute at query_executor.c:1"));
+                    break;
                 case "slow":
                     if (!alone) {
                         seen.put("timedOut", true);
@@ -156,6 +186,11 @@ public class QahomeRunnerTest {
                 default: break;
             }
             return new JSONObject().put("status", "x").put("regression", seen.put("result", r));
+        }
+
+        static JSONArray crash(String archive, String kept, String key) {
+            return new JSONArray().put(new JSONObject().put("archive", archive).put("kept", kept).put("reason", "none".equals(kept) ? "tar failed" : "")
+                .put("keys", new JSONArray().put(key)));
         }
 
         FakeBuilder() throws IOException {
@@ -177,17 +212,42 @@ public class QahomeRunnerTest {
             });
             server.createContext("/build", ex -> {
                 JSONObject b = new JSONObject(body(ex));
-                List<String> tests = new ArrayList<>();
-                for (int i = 0; i < b.getJSONArray("tests").length(); i++) tests.add(b.getJSONArray("tests").getString(i));
-                String id = "req_" + ids.incrementAndGet();
-                Req r = new Req(id, tests, b.getJSONObject("regression").optInt("maxPerTester", 0) == 1);
-                requests.put(id, r);
-                Thread t = new Thread(r::work, "fake-" + id);
-                t.setDaemon(true);
-                t.start();
+                bodies.add(b);
+                if (refuse.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                    send(ex, 400, new JSONObject().put("status", "error").put("message", "tester not reachable"));
+                    return;
+                }
+                String id;
+                synchronized (keys) {
+                    JSONObject o = b.getJSONObject("regression");
+                    String key = o.getString("run") + "~" + o.getString("key");
+                    id = keys.get(key);
+                    if (id == null) {
+                        List<String> tests = new ArrayList<>();
+                        for (int i = 0; i < b.getJSONArray("tests").length(); i++) tests.add(b.getJSONArray("tests").getString(i));
+                        id = "req_" + ids.incrementAndGet();
+                        Req r = new Req(id, tests, o.optInt("maxPerTester", 0) == 1);
+                        if ((r.alone ? failAlone : failSuite).getAndUpdate(n -> Math.max(0, n - 1)) > 0) r.fails = "package download failed: HTTP 503";
+                        r.hangs = hang.getAndUpdate(n -> Math.max(0, n - 1)) > 0;
+                        keys.put(key, id);
+                        requests.put(id, r);
+                        Thread t = new Thread(r::work, "fake-" + id);
+                        t.setDaemon(true);
+                        t.start();
+                    }
+                }
+                if (loseAnswers.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                    ex.close();
+                    return;
+                }
                 send(ex, 200, new JSONObject().put("status", "accepted").put("taskId", id));
             });
             server.createContext("/results", ex -> {
+                calls.incrementAndGet();
+                if (away) {
+                    ex.close();
+                    return;
+                }
                 Map<String, String> q = new HashMap<>();
                 for (String kv : ex.getRequestURI().getRawQuery().split("&")) q.put(kv.split("=")[0], kv.split("=", 2)[1]);
                 Req r = requests.get(q.get("taskId"));
@@ -263,6 +323,7 @@ public class QahomeRunnerTest {
             cfg = RunnerConfig.of(p, env);
             timing.pollWaitMs = 200;
             timing.pauseMs = 20;
+            timing.maxPauseMs = 100;
             timing.testerCheckMs = 60_000;
             timing.infraWaitMs = 3_000;
             timing.aloneBudgetMs = cfg.aloneBudgetMinutes == 0 ? 0 : 60_000;
@@ -393,8 +454,161 @@ public class QahomeRunnerTest {
                 r.stop();
             }
         }
-        check(executionsMax <= 2 * 10, "crashes: a restart runs cases again only when the dead runner's request was not in its ledger: max "
+        check(executionsMax == 10, "crashes: no case runs again because of a restart, wherever the runner died: max "
             + executionsMax + " executions");
+    }
+
+    /** The Builder takes a request and its answer gets lost, twice in a row and again for the alone runs. */
+    static void lostAnswers() throws Exception {
+        Run r = new Run("msg-lost", new Properties());
+        try {
+            r.builder.loseAnswers.set(2);
+            r.builder.refuse.set(2);
+            QahomeRunner.Outcome o = r.go();
+            check(o == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "lost answers: the same rows: " + o + " " + r.items());
+            check(r.builder.executions.get() == 10, "lost answers: every case ran as often as without: " + r.builder.executions.get());
+            check(r.builder.requests.size() == 3, "lost answers: three requests: " + r.builder.requests.keySet());
+            List<String> keys = new ArrayList<>();
+            for (JSONObject b : r.builder.bodies) keys.add(b.getJSONObject("regression").getString("key"));
+            check(keys.equals(Arrays.asList("s1", "s2", "s3", "s3", "s3", "s4", "s5")), "lost answers: a refused key is spent, a lost one is sent again: " + keys);
+        } finally {
+            r.stop();
+        }
+    }
+
+    /** 15 requests in a row fail at once (a package store that is away for a while): no case is given up for them. */
+    static void requestsFail() throws Exception {
+        Run r = new Run("msg-fails", new Properties());
+        try {
+            r.builder.failSuite.set(15);
+            QahomeRunner.Outcome o = r.go();
+            check(o == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "requests fail: then every case has its row: " + o + " " + r.items());
+            check(r.main().get("comment") == null || String.valueOf(r.main().get("comment")).isEmpty(), "requests fail: nothing to say in the end: "
+                + r.main().get("comment"));
+            check(r.log().contains("ended error: package download failed"), "requests fail: the log has the Builder's reason");
+        } finally {
+            r.stop();
+        }
+    }
+
+    static void nothingRuns() throws Exception {
+        Run r = new Run("msg-nothing", new Properties());
+        try {
+            r.builder.failSuite.set(Integer.MAX_VALUE);
+            r.timing.infraWaitMs = 1_500;
+            long start = System.currentTimeMillis();
+            QahomeRunner.Outcome o = r.go();
+            long took = System.currentTimeMillis() - start;
+            check(o == QahomeRunner.Outcome.NOTHING_TESTED && took >= 1_400 && took < 6_000, "nothing runs: given up after infra_wait_minutes: " + o + " " + took);
+            int sent = r.builder.requests.size();
+            check(sent >= 5 && sent <= 25, "nothing runs: the requests come with pauses: " + sent);
+            String comment = String.valueOf(r.main().get("comment"));
+            check(comment.startsWith("6 case(s) could not be tested") && comment.contains("package download failed: HTTP 503"),
+                "nothing runs: the comment has the reason: " + comment);
+        } finally {
+            r.stop();
+        }
+    }
+
+    /** The suite runs, then no request for the failed cases does: they are recorded from the suite, not dropped. */
+    static void aloneFails() throws Exception {
+        Run r = new Run("msg-alone", new Properties());
+        try {
+            r.builder.failAlone.set(Integer.MAX_VALUE);
+            r.timing.infraWaitMs = 1_000;
+            QahomeRunner.Outcome o = r.go();
+            Map<String, String> expected = new TreeMap<>(EXPECTED);
+            expected.put("flaky", "NOK/0/N/N");
+            expected.put("fail", "NOK/0/N/N");
+            expected.put("slow", "NOK/0/Y/N");
+            check(o == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(expected)), "alone runs fail: recorded from the suite: " + r.items());
+            String comment = String.valueOf(r.main().get("comment"));
+            check(comment.startsWith("3 failed case(s) were not run alone: nothing could run for"), "alone runs fail: the comment says so: " + comment);
+        } finally {
+            r.stop();
+        }
+        // one case of the suite is left that nobody can run: the failed cases do not wait for it
+        r = new Run("msg-leftover", new Properties());
+        try {
+            r.builder.plan.add("lost");
+            r.builder.neverPlaced.add("lost");
+            QahomeRunner.Outcome o = r.go();
+            List<String> alone = new ArrayList<>();
+            int n = 0;
+            int first = 0;
+            for (JSONObject b : r.builder.bodies) {
+                n++;
+                if (b.getJSONObject("regression").has("maxPerTester")) {
+                    first = first == 0 ? n : first;
+                    alone.add(b.getJSONObject("regression").optInt("testerMaxTests") + "/" + b.getJSONArray("tests").length());
+                }
+            }
+            check(o == QahomeRunner.Outcome.IMPORTED && alone.equals(Arrays.asList("4/3")) && first <= 4,
+                "a leftover of the suite: the failed cases run meanwhile, at low load: " + alone + " request " + first + " of " + n);
+        } finally {
+            r.stop();
+        }
+    }
+
+    static void builderAway() throws Exception {
+        Run r = new Run("msg-away", new Properties());
+        try {
+            r.builder.caseMs = 60;
+            Thread t = new Thread(() -> {
+                try {
+                    Thread.sleep(250);
+                    r.builder.calls.set(0);
+                    r.builder.away = true;
+                    Thread.sleep(600);
+                    r.builder.away = false;
+                } catch (InterruptedException ignore) {
+                    // ends
+                }
+            });
+            t.start();
+            QahomeRunner.Outcome o = r.go();
+            t.join();
+            check(o == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "Builder away: the same rows: " + o + " " + r.items());
+            check(r.builder.calls.get() < 80, "Builder away: asked with pauses: " + r.builder.calls.get());
+            check(r.builder.executions.get() == 10, "Builder away: nothing ran twice: " + r.builder.executions.get());
+        } finally {
+            r.stop();
+        }
+    }
+
+    static void stuckRequest() throws Exception {
+        Run r = new Run("msg-stuck", new Properties());
+        try {
+            r.builder.hang.set(1);
+            r.timing.stuckMs = 400;
+            QahomeRunner.Outcome o = r.go();
+            check(o == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)) && r.builder.removed.size() == 1,
+                "a request that hangs: cancelled, its cases sent again: " + o + " " + r.builder.removed);
+        } finally {
+            r.stop();
+        }
+    }
+
+    static void crashReport() throws Exception {
+        Run r = new Run("msg-cores", new Properties());
+        try {
+            r.builder.plan.add("core2");
+            check(r.go() == QahomeRunner.Outcome.IMPORTED, "crash report: imported");
+            // a restart reads the crashes from its ledger
+            for (int i = 0; i < 2; i++) {
+                String report = new String(Files.readAllBytes(new File(r.cfg.runDir(), "report.txt").toPath()), StandardCharsets.UTF_8);
+                check(report.contains("Crashes found: 3, 2 different\n"), "crash report: how many: " + report);
+                check(report.contains("  2x Core dumped in qexec_execute at query_executor.c:1\n     full: qa@10.0.0.1:22 ~/ERROR_BACKUP/AUTO_x_20261223_120000.tar.gz\n     case: "
+                    + path("core") + "\n     case: " + path("core2") + "\n"), "crash report: by SUMMARY, with the full archive: " + report);
+                check(report.contains("\nCrash without an archive: " + path("core2") + ": Core dumped in qexec_execute at query_executor.c:1 (tar failed)\n"),
+                    "crash report: a crash whose archive failed: " + report);
+                check(report.contains("\nCrash on a tester that was not healthy, not in QAHome: " + path("fault1") + ": Core dumped in on_a_full_disk, qa@10.0.0.1:22 ~/ERROR_BACKUP/AUTO_f_20261223_120000.tar.gz\n"),
+                    "crash report: a crash during a system fault: " + report);
+                check(r.go() == QahomeRunner.Outcome.IMPORTED, "crash report: the message again");
+            }
+        } finally {
+            r.stop();
+        }
     }
 
     static void budget() throws Exception {
@@ -513,7 +727,8 @@ public class QahomeRunnerTest {
             check(o == QahomeRunner.Outcome.IMPORTED, "earlier runs: this run is imported");
             check(r.builder.removed.contains("req_b") && !r.builder.removed.contains("req_a"), "earlier runs: their open request is cancelled: "
                 + r.builder.removed);
-            check(new File(old, "requests_cancelled").isFile(), "earlier runs: marked, not asked again");
+            check(new File(old, "no_open_requests").isFile() && new File(state, "msg-new/no_open_requests").isFile(),
+                "earlier runs: marked, not asked again, as is a run that ended");
             int before = r.builder.removed.size();
             Run r2 = new Run("msg-new2", shared);
             try {
@@ -523,6 +738,18 @@ public class QahomeRunnerTest {
                 r2.stop();
             }
             check(before >= 1, "earlier runs: removed " + before);
+            check(old.isDirectory(), "earlier runs: a young one stays");
+            File journal = new File(old, "run.jsonl");
+            File mine = new File(state, "not-a-run");
+            mine.mkdirs();
+            check(journal.setLastModified(System.currentTimeMillis() - 15 * 86_400_000L) && mine.setLastModified(1_000_000_000_000L), "earlier runs: made old");
+            Run r3 = new Run("msg-new3", shared);
+            try {
+                r3.go();
+                check(!old.exists() && new File(state, "msg-new2").isDirectory() && mine.isDirectory(), "earlier runs: deleted after state_keep_days, only runs");
+            } finally {
+                r3.stop();
+            }
         } finally {
             r.stop();
         }
