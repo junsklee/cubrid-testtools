@@ -1,0 +1,164 @@
+package com.navercorp.cubridqa.builder.test;
+
+import com.navercorp.cubridqa.builder.cache.BuildCache;
+import com.navercorp.cubridqa.builder.config.Config;
+import com.navercorp.cubridqa.builder.exec.RegressionExecutor;
+import com.navercorp.cubridqa.builder.git.ShellTcSync;
+import com.navercorp.cubridqa.builder.tester.SafeIo;
+import com.navercorp.cubridqa.builder.tester.TestRequest;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.logging.Logger;
+import java.util.stream.Stream;
+
+/**
+ * RegressionExecutor beside its cases: what is left and removed when a tester is killed. "docker" is a stand-in, first in the
+ * PATH of a Java process of its own for each step.
+ */
+public class RegressionExecutorTest {
+    private static final Logger LOG = Logger.getLogger("regression-executor-test");
+    private static final String CASE = "shell/_01/x/cases/x.sh";
+    private static int checks;
+
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            step(args[0], new File(args[1]).toPath());
+            System.exit(0);
+        }
+        Path root = Files.createTempDirectory("regression_executor_test");
+        try {
+            killedBeforeDockerRun(root.resolve("killed"));
+        } finally {
+            SafeIo.deleteDirectory(root.toFile());
+        }
+        System.out.println("RegressionExecutorTest: " + checks + " checks passed");
+    }
+
+    // ------------------------------------------------------------------ the stage
+
+    /** Directories, a configuration and the docker of a tester. */
+    private static void stage(Path dir, String docker) throws Exception {
+        for (String d : new String[] {"bin", "home/cubrid-testtools/CTP/shell/init_path", "work", "cases/shell/_01/x/cases", "src"}) {
+            Files.createDirectories(dir.resolve(d));
+        }
+        write(dir.resolve("home/cubrid-testtools/CTP/shell/init_path/shell_utils.sh"), "true\n");
+        write(dir.resolve("cases/" + CASE), "true\n");
+        write(dir.resolve("tester.conf"), "work_dir=" + dir.resolve("work") + "\ncubrid_src_dir=" + dir.resolve("src") + "\nshell_tc_dir="
+            + dir.resolve("cases") + "\ntester_port=18990\ntester_advertised_address=executor-test:18990\nregression_ssh_host=10.9.8.7\n"
+            + "tc_checkout_mode=shared\n");
+        write(dir.resolve("bin/docker"), "#!/bin/bash\ncd " + dir + "\necho \"$*\" >> docker.log\ncase \"$1\" in\n" + docker + "\ninfo) echo /;;\nesac\n");
+        dir.resolve("bin/docker").toFile().setExecutable(true);
+    }
+
+    /** Runs {@link #step} in a process of its own; returns its exit code. */
+    private static int run(String step, Path dir) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-ea", "-Duser.home=" + dir.resolve("home"),
+            "-cp", System.getProperty("java.class.path"), RegressionExecutorTest.class.getName(), step, dir.toString());
+        pb.environment().put("PATH", dir.resolve("bin") + ":" + System.getenv("PATH"));
+        File out = dir.resolve(step + ".out").toFile();
+        int exit = pb.redirectErrorStream(true).redirectOutput(out).start().waitFor();
+        System.out.print(text(out.toPath()));
+        return exit;
+    }
+
+    public static class Images {
+        private final Runnable build;
+
+        Images(Runnable build) {
+            this.build = build;
+        }
+
+        public Boolean hasImage(String commit, String variant) {
+            return Boolean.TRUE;
+        }
+
+        public String getOrBuildImage(String commit, String variant, Path pkg) {
+            build.run();
+            return "the-image";
+        }
+    }
+
+    private static RegressionExecutor executor(Path dir, Runnable build) throws Exception {
+        Config config = new Config(dir.resolve("tester.conf").toString());
+        ShellTcSync cases = new ShellTcSync(config) {
+            @Override
+            public Path prepareSharedCheckout(Logger l, String r, String b, String c) {
+                return dir.resolve("cases");
+            }
+        };
+        return new RegressionExecutor(config, new BuildCache(dir.resolve("work")), cases, new Images(build), null);
+    }
+
+    private static TestRequest request() {
+        return new TestRequest(new JSONObject().put("testName", CASE).put("testPath", CASE).put("testScript", "x.sh").put("requestId", "r1")
+            .put("commit", "unknown").put("commitShort", "unknown").put("buildType", "release")
+            .put("buildPackage", "http://localhost/CUBRID-1-Linux.x86_64.tar.gz")
+            .put("regression", new JSONObject().put("run", "run1").put("build", "1").put("caseTimeoutMinutes", 1)));
+    }
+
+    // ------------------------------------------------------------------ killed before docker run
+
+    private static void killedBeforeDockerRun(Path dir) throws Exception {
+        stage(dir, "ps) ;;");
+        check(run("killed", dir) == 9, "the tester is killed while it builds the image");
+        List<Path> left = caseDirectories(dir);
+        JSONObject owner = new JSONObject(text(left.get(0).resolve(".regression_owner")));
+        check(left.size() == 1 && owner.getString("tester").equals("executor-test:18990") && !owner.getString("process").isEmpty()
+            && owner.getString("image").isEmpty() && owner.getString("scratch").isEmpty(), "its case's directory says whose it is: " + owner);
+        // another tester's, and one that is not known to be anybody's
+        for (String[] other : new String[][] {{"other", new JSONObject(owner.toString()).put("tester", "executor-test:18991").toString()}, {"nobody", "{\"tes"}}) {
+            Path d = Files.createDirectories(dir.resolve("work/test_" + other[0] + "/regression_1"));
+            write(d.resolve(".regression_owner"), other[1]);
+        }
+        check(run("next", dir) == 0, "the next tester starts");
+        check(!Files.exists(left.get(0).getParent()), "it removes the directory");
+        check(Files.exists(dir.resolve("work/test_other/regression_1")) && Files.exists(dir.resolve("work/test_nobody/regression_1")), "and nothing else");
+    }
+
+    private static List<Path> caseDirectories(Path dir) throws Exception {
+        List<Path> all = new ArrayList<>();
+        try (Stream<Path> s = Files.walk(dir.resolve("work"), 2)) {
+            s.filter(p -> p.getFileName().toString().startsWith("regression_")).forEach(all::add);
+        }
+        return all;
+    }
+
+    // ------------------------------------------------------------------ in the process of a step
+
+    private static void step(String step, Path dir) throws Exception {
+        switch (step) {
+            case "killed": {
+                Path work = Files.createTempDirectory(dir.resolve("work"), "test_");
+                executor(dir, () -> Runtime.getRuntime().halt(9)).execute(request(), work, LOG);
+                break;
+            }
+            case "next": {
+                RegressionExecutor next = executor(dir, () -> { });
+                if (!next.removeLeftovers(LOG)) throw new AssertionError("Docker did not answer");
+                break;
+            }
+            default:
+                throw new IllegalArgumentException(step);
+        }
+    }
+
+    private static void write(Path file, String text) throws Exception {
+        Files.write(file, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String text(Path file) throws Exception {
+        return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+    }
+
+    private static void check(boolean ok, String what) {
+        if (!ok) throw new AssertionError("WRONG: " + what);
+        checks++;
+    }
+}

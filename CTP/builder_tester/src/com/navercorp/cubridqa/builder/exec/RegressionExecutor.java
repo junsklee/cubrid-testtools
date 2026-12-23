@@ -32,6 +32,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -337,6 +338,7 @@ public final class RegressionExecutor {
             return "cancelled";
         }
         Path dockerWorkDir = Files.createTempDirectory(workDir, "regression_");
+        own(dockerWorkDir, "", null);
         Path out = dockerWorkDir.resolve("regression");
         Files.createDirectories(out);
         String runId = opts.optString("run", "unknown");
@@ -415,8 +417,7 @@ public final class RegressionExecutor {
             ? ShellScratch.create(config.getShellScratchDir(), dockerWorkDir.getFileName().toString(),
                 config.getShellScratchMaxUsedPercent(), log)
             : null;
-        Files.write(dockerWorkDir.resolve(OWNER_FILE), new JSONObject().put("tester", instance).put("process", process)
-            .put("image", image).put("scratch", scratch == null ? "" : scratch.toString()).toString().getBytes(StandardCharsets.UTF_8));
+        own(dockerWorkDir, image, scratch);
         List<String> cmd = new ArrayList<>(Arrays.asList("docker", "run", "--rm"));
         OptimizedDockerExecutor.addRuntimeLimits(config, request, cmd, log, false);
         if (config.getRegressionMemoryLimitMb() > 0) {
@@ -561,6 +562,14 @@ public final class RegressionExecutor {
             ShellScratch.remove(dockerWorkDir, image, log);   // the script did not give root's files back
         }
         return status;
+    }
+
+    /** Writes whose the case's directory is. image: what can delete root's files in it, empty before a container ran there. */
+    private void own(Path dir, String image, Path scratch) throws IOException {
+        Path part = dir.resolve(OWNER_FILE + ".part");
+        Files.write(part, new JSONObject().put("tester", instance).put("process", process)
+            .put("image", image).put("scratch", scratch == null ? "" : scratch.toString()).toString().getBytes(StandardCharsets.UTF_8));
+        Files.move(part, dir.resolve(OWNER_FILE), StandardCopyOption.ATOMIC_MOVE);
     }
 
     private static int coresFound(Path out) {
