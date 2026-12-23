@@ -93,6 +93,9 @@ public final class ShellPlan {
         }
         List<String> entries = new ArrayList<>();
         if (excludeFile != null && !excludeFile.trim().isEmpty()) {
+            if (git(repo, 0, "ls-tree", commit, "--", excludeFile.trim()).isEmpty()) {
+                throw new IllegalArgumentException("No exclusion list " + excludeFile.trim() + " at " + commit);
+            }
             entries.addAll(Arrays.asList(git(repo, 0, "show", commit + ":" + excludeFile.trim()).split("\n")));
         }
         entries.addAll(extra);

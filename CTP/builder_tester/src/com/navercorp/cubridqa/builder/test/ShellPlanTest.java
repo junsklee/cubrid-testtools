@@ -75,9 +75,9 @@ public class ShellPlanTest {
         ShellPlan none = ShellPlan.of(repo.toFile(), first, "shell", "NO_SUCH_KEY", "", Collections.<String>emptyList());
         check(none.run.size() == 9, "a key no case has is no error");
 
-        check(fails(() -> ShellPlan.of(repo.toFile(), first, "shell", "", "shell/config/missing.conf", Collections.<String>emptyList())),
+        check(refused(() -> ShellPlan.of(repo.toFile(), first, "shell", "", "shell/config/missing.conf", Collections.<String>emptyList())),
             "a missing exclusion list stops the run");
-        check(fails(() -> ShellPlan.of(repo.toFile(), first, "nothing", "", "", Collections.<String>emptyList())),
+        check(refused(() -> ShellPlan.of(repo.toFile(), first, "nothing", "", "", Collections.<String>emptyList())),
             "so does a directory without cases");
         withFix(repo, first);
         fetched(repo, first);
@@ -188,11 +188,12 @@ public class ShellPlanTest {
         void run() throws Exception;
     }
 
-    private static boolean fails(Body body) throws Exception {
+    /** The Builder answers HTTP 400: the runner does not ask again. */
+    private static boolean refused(Body body) throws Exception {
         try {
             body.run();
             return false;
-        } catch (java.io.IOException | IllegalArgumentException expected) {
+        } catch (IllegalArgumentException expected) {
             return true;
         }
     }
