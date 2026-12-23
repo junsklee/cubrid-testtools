@@ -139,31 +139,79 @@ A request carries an object `regression`:
     "maxPerTester": 12,
     "caseTimeoutMinutes": 90,
     "scratch": "disk",
-    "leaseMinutes": 30
+    "leaseMinutes": 30,
+    "crashFullArchives": 3,
+    "caseEnv": {"TEST_BIG_SPACE": "/home/qa/big_space"}
   }
 }
 ```
 
+Exactly one official build; no `callbackUrl` (the runner reads the journal); every case runs once
+(the Builder sets `fixed-runs`, one run, and does not run failed cases again by itself).
+
+### Builder
+
 | Addition | What it does |
 |---|---|
-| `POST /shell-plan` | Lists the cases of a testcase commit: to run, skipped by macro, skipped by list |
-| `GET /results?taskId=&after=&waitMs=` | The journal after entry `after`; waits up to `waitMs` for a new one. It also says whether the request is running, queued, ended or interrupted |
-| Journal | One line per finished case, on disk in the request's log directory before anything else is done with the result. It survives a Builder restart |
-| `maxPerTester` | At most this many cases of the request on one tester |
-| `scratch: disk` | The case's scratch layer stays in the tester's work directory, whatever `shell_scratch_dir` says |
-| Lease | A request whose results nobody asked for in `leaseMinutes` is cancelled |
-| Quarantine | A tester with three system faults in a row gets no new case of the request for 5 minutes, then one to try. A broken tester otherwise swallows the suite in minutes |
-| After a Builder restart | Requests that ran are cancelled at their testers, so nothing runs twice |
+| `POST /shell-plan` | Lists the cases of a testcase commit: `run`, `skippedByMacro`, `skippedByList` (section 9) |
+| `GET /results?taskId=&after=&waitMs=` | The journal's entries after number `after` (a page of at most a few MB, `more` when there is more), waiting up to `waitMs` for one. `state`: `queued`, `running`, or how it ended: `done`, `error`, `cancelled`, `interrupted`. Its **last entry is the end** (`{"end": state, "message": ...}`), not a result. While the Builder holds the request, `testers` counts results, faults and rest per tester; afterwards the runner counts from the entries' `node`. An unknown request: `not_found` |
+| `GET /testers?ips=a,b` | Each tester's `/health`, or `error` for one that does not answer |
+| Journal | `log/regression/<request>.jsonl`, one line per finished case (`test`, `node`, `at`, the tester's whole `result`), written to disk before the result counts anywhere. Its own directory: a tester on the Builder's host deletes the request's log directory at a cancel. Compressed after 3 days, deleted after 14. It survives a Builder restart |
+| `maxPerTester` | At most this many cases of the request at once on one tester |
+| Lease | A request whose results nobody asked for in `leaseMinutes` is cancelled at its testers (checked every 5 s); its journal stays |
+| Rest | A tester with three system faults in a row gets no new case of the request for 5 minutes, then one to try. A broken tester otherwise swallows the suite in minutes |
+| After a Builder restart | Requests that ran end `interrupted`; their cases are stopped at the testers first, so nothing runs twice |
+| Cases without a result | A case the scheduler could not place, or that a tester refused (`rejected`), has no entry: the runner submits it again |
 
-For a case with `regression` set the tester:
+### Tester
 
-- runs `sh <case>.sh 2>&1` between two marker lines, so the console text is exactly what CTP would have
-  read;
-- on a timeout ends the case's processes the way CTP does, then lets CTP's after-case check run and
-  collects the result so far, before it removes the container;
-- runs CTP's after-case check with a real archive (section 8);
-- returns the text of `.result`, the console text, the case's own duration, the timeout flag, the
-  crash, the health facts and its address.
+A case with `regression` set runs in `RegressionExecutor`, never in another executor: whatever fails
+on the tester's side (image, checkout, `docker run`, a container that dies or hangs) is a **system
+fault** in the answer, and the runner sends the case elsewhere.
+
+- **Container.** The optimized executor's image, checkout, set-up script and process and I/O limits,
+  plus `--ulimit core` (`regression_core_limit_mb`, 10 GB) and a label naming the tester instance; a
+  tester that starts removes the containers with its own label left behind (instances share Docker).
+  **No CPU or memory limit from predictions** (D14): CTP gives a case none, and a 512 MB limit had the
+  kernel kill `cub_server` in two of three real cases. `regression_memory_limit_mb` sets one explicitly.
+  `scratch: disk` keeps the case's scratch layer in the work directory.
+- **The case as CTP runs it** (`RegressionScript`, after CTP's `Test.runTestCase_linux`): `caseEnv`,
+  `ulimit -c`, `JAVA_HOME_64BITS`, `TEST_BIG_SPACE` emptied, `.result` emptied, then `sh <case>.sh 2>&1`
+  in the foreground between a start and an end marker with a random token, so the console text is
+  exactly what CTP would have read and nothing a case prints can fake a marker.
+- **CTP's after-case check** (`do_check_more_errors`) runs after the case, from the home directory, with
+  `TEST_SSH_HOST`, `TEST_SSH_PORT`, `USER` and `hostname -i` naming the tester's account
+  (`regression_ssh_host`, `regression_ssh_port`, `regression_ssh_user`), so its links point to the tester
+  host. (Its archive: section 8.)
+- **Timeout** (`caseTimeoutMinutes`, from the start marker): the tester ends the case's processes inside
+  the container the way CTP does (the case's own process tree, `cubrid service stop`, CUBRID's processes
+  by name, shared memory), and the script goes on with the after-case check. The container is removed by
+  force only when that does not end within `regression_finish_minutes` (10).
+- **Health** while the case runs, every 2 s: free space of the work directory, the scratch directory and
+  Docker's root (under `regression_disk_free_min_mb`, 1 GB, is a fault); processes the kernel killed for
+  memory on the host (`/proc/vmstat`) or in the container (its cgroup); hits of the container's process
+  limit. Any of them makes the answer a fault, whatever the verdict.
+- **Console** read with bounded memory: the first and last 2 MB are kept, the bytes in between counted.
+
+The answer, in the field `regression` of the tester's result:
+
+| Field | Meaning |
+|---|---|
+| `caseRan` | The case ran to its end and the after-case check after it |
+| `result` | The case's `.result` after the check (CTP's verdict text) |
+| `console`, `consoleBytes`, `consoleBytesLeftOut` | The case's console, as CTP reads it |
+| `timedOut`, `elapseMs`, `exitCode` | The timeout; the case's own duration, start marker to end marker |
+| `health` | `diskFreeMinMb`, `diskFreeMinPath`, `oomKills`, `pidsLimitHits` |
+| `address`, `tester` | The account QAHome's links name (`host`, `port`, `user`); the tester instance |
+| `fault` | Empty, or why the result says nothing about the product |
+| `finalCheck`, `afterText`, `container` | For the report when something went wrong |
+
+`/health` of a tester has an object `regression`: the account, whether `kernel.core_pattern` leaves core
+files where CTP's check finds them (`cores.ok`, `cores.problem`), and the free space of its work directory.
+
+Checks: `qahome/tests/check_tester.sh` runs cases through the real executor in real containers (stand-ins
+for a fatal error and a hang past its timeout, or real cases); `qahome/tests/check_builder.sh` runs a real
+Builder against fake testers over HTTP.
 
 ## 7. The QAHome writer
 
