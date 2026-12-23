@@ -161,7 +161,7 @@ public class EndToEnd extends LabClient {
     static void crash() throws Exception {
         for (String name : new String[] {"crash", "fatal"}) {
             String t = full(name);
-            Matcher m = Pattern.compile(" : NOK (?:found core file|found fatal error) on host (127\\.0\\.0\\.([12]))\\s*\\(([^)]+)\\)").matcher(t);
+            Matcher m = Pattern.compile("(?m)^ ?: NOK (?:found core file|found fatal error) on host (127\\.0\\.0\\.([12]))\\s*\\(([^)]+)\\)").matcher(t);
             if (!m.find()) {
                 check(false, name + " names its archive as CTP does:" + text(name));
                 continue;
