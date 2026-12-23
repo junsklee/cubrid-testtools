@@ -265,7 +265,11 @@ public final class RegressionRequests {
                 return;
             }
             if (System.nanoTime() - tidied > TimeUnit.MILLISECONDS.toNanos(TIDY_MS)) {
-                tidy(System.currentTimeMillis());
+                try {
+                    tidy(System.currentTimeMillis());
+                } catch (RuntimeException e) {
+                    LOG.warning("Tidying up " + dir + ": " + e);
+                }
                 tidied = System.nanoTime();
             }
             for (RegressionRequest r : held.values()) {
