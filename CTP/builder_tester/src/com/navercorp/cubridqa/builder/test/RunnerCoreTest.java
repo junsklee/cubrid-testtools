@@ -154,6 +154,25 @@ public class RunnerCoreTest {
         judge(s, ran("x : NOK\n", false), 2);
         judge(s, fault("a", "x"), 2);
         check(s.phase() == Judge.Phase.ALONE, "a fault in the alone run: still to run alone");
+
+        // It failed on a healthy tester, and alone it met nothing but faults: that first run is recorded
+        s = new Judge.CaseState(T);
+        for (int i = 1; i <= 3; i++) judge(s, fault("a:8090", "x"), 1);
+        Judge.Decision first = judge(s, ran("x : NOK\n", false), 1);
+        check(first.action == Judge.Action.FIRST_FAILURE && s.faults() == 0, "the run alone has its own tries");
+        for (int i = 1; i <= 3; i++) {
+            check(judge(s, fault("a:8090", "disk full"), 1).action == Judge.Action.AGAIN, "fault " + i + " alone: again");
+        }
+        d = judge(s, fault("a:8090", "disk full"), 1);
+        check(d.action == Judge.Action.RECORD && d.at == first.at && d.retryCount == 0 && s.phase() == Judge.Phase.DONE
+            && d.reason.equals("not run alone: 4 system faults, last: disk full on a:8090"), "4 faults alone: recorded from the first run " + d);
+
+        s = new Judge.CaseState(T);
+        first = judge(s, ran("x : NOK\n", false), 1);
+        for (int i = 1; i <= 11; i++) check(JUDGE.unplaced(s) == null, "alone, request " + i + " without its result");
+        d = JUDGE.unplaced(s);
+        check(d != null && d.action == Judge.Action.RECORD && d.at == first.at && d.reason.equals("not run alone: no result in 12 requests"),
+            "never placed alone: recorded from the first run " + d);
     }
 
     /** Opens the ledger and returns its events with their positions as "at". */

@@ -13,7 +13,8 @@ import java.util.Set;
  *
  * <p>The tester reports facts; only here are they judged. Pass or fail is CTP's rule on the text
  * (ResultText). A system fault never becomes a failure: the case runs again, and after too many faults
- * it is "not tested" (section 5), never NOK.
+ * it is "not tested" (section 5), never NOK. Only a case that had failed on a healthy tester before is then
+ * recorded from that run.
  */
 public final class Judge {
     /** The repository directory CTP puts in front of every case_file. */
@@ -132,8 +133,7 @@ public final class Judge {
             boolean enough = s.faults >= rules.infraMaxTries
                 && (s.faultNodes.size() >= Math.min(2, Math.max(1, testers)) || s.faults >= 2 * rules.infraMaxTries);
             if (enough) {
-                s.phase = Phase.NOT_TESTED;
-                return new Decision(Action.NOT_TESTED, s.test, s.faults + " system faults, last: " + s.lastFault);
+                return givenUp(s, s.faults + " system faults, last: " + s.lastFault);
             }
             return new Decision(Action.AGAIN, s.test, s.lastFault);
         }
@@ -156,6 +156,9 @@ public final class Judge {
         }
         s.phase = Phase.ALONE;
         s.firstFailureAt = at;
+        s.faults = 0;   // the run alone gets the same number of tries
+        s.faultNodes.clear();
+        s.unplaced = 0;
         return new Decision(Action.FIRST_FAILURE, s.test, at, retry, timedOut ? "timed out in the suite" : "failed in the suite");
     }
 
@@ -188,10 +191,20 @@ public final class Judge {
         return new Decision(Action.RECORD, s.test, s.firstFailureAt, 0, NOT_RUN_ALONE + why);
     }
 
+    /** No more tries for the case: recorded from its failed first run when it has one, else "not tested". */
+    private Decision givenUp(CaseState s, String why) {
+        Decision first = notAlone(s, why);
+        if (first != null) {
+            return first;
+        }
+        s.phase = Phase.NOT_TESTED;
+        return new Decision(Action.NOT_TESTED, s.test, why);
+    }
+
     /**
      * The Builder says it is done with a request and gave no result of the case. That is no fault of the case,
      * but a case the Builder never runs must end too: after {@code 3 * infra_max_tries} such requests it is
-     * "not tested"; null until then. (Requests that failed or were cut short do not count here: Patience.)
+     * given up; null until then. (Requests that failed or were cut short do not count here: Patience.)
      */
     public Decision unplaced(CaseState s) {
         if (!s.open()) {
@@ -201,9 +214,8 @@ public final class Judge {
         if (s.unplaced < 3 * rules.infraMaxTries) {
             return null;
         }
-        s.phase = Phase.NOT_TESTED;
         s.lastFault = "no result in " + s.unplaced + " requests" + (s.lastFault == null ? "" : "; before: " + s.lastFault);
-        return new Decision(Action.NOT_TESTED, s.test, s.lastFault);
+        return givenUp(s, s.lastFault);
     }
 
     /** Why a result says nothing about the product, or null (RegressionRequest.isFault, kept apart for check_writer.sh). */

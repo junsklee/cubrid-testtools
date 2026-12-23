@@ -53,11 +53,12 @@ new `regression` object behaves exactly as before.
    `shell_debug`) and starts the runner.
 2. **State.** The runner keeps one directory per message, `result/shell_docker/<message id>/`. A lock
    lets one runner work at a time.
-3. **Earlier runs.** In a normal start, unfinished Builder requests of earlier runs are cancelled
-   first (QAHome's cancel kills the runner with SIGKILL, so it cannot clean up after itself).
-4. **Checks.** Builder reachable, each named tester healthy (Docker, free disk, disk speed, core
-   setting), package present, testcase commit known. A tester that fails is left out and named; with
-   none left the runner waits and asks again. Nothing is written to QAHome yet.
+3. **Earlier runs.** Open Builder requests of earlier runs are cancelled first (QAHome's cancel kills the
+   runner with SIGKILL, so it cannot clean up after itself). Directories older than `state_keep_days` go.
+4. **Checks.** Builder reachable, each named tester healthy (Docker, free disk, core setting), package
+   present, testcase commit known. A tester that cannot take cases is left out and named. The start waits
+   `tester_wait_minutes` (10) for such testers while others are there, and `infra_wait_minutes` when none
+   is. Nothing is written to QAHome yet.
 5. **Plan.** The Builder lists the cases at exactly the run's testcase commit, by CTP's rules
    (section 9). The plan is saved.
 6. **`shell_main`** gets its row and totals, and the skipped cases get theirs.
@@ -65,7 +66,8 @@ new `regression` object behaves exactly as before.
    journal. Every result is judged (section 4) and recorded at once, so QAHome shows progress live.
 8. **Again, until nothing is open.** Cases that a system fault hit are submitted again, on another
    tester when there is one.
-9. **Alone.** When the suite is through, failed cases run once more, one or two at a time per tester.
+9. **Alone.** When the suite is through, failed cases run once more, `alone_max_per_tester` (1) at a time
+   per tester, and at most `alone_tester_max_tests` (4) tests of anybody run on that tester meanwhile.
 10. **Accounting.** Planned = passed + failed + not tested, counted in the database, not in memory.
 11. **Import.** The import URL is called once.
 12. The runner returns, and only now: `start_consumer.sh` marks the message `FINISHED` when it does.
@@ -74,27 +76,45 @@ new `regression` object behaves exactly as before.
 
 | Part | What it is |
 |---|---|
-| `common/ext/run_shell_docker.sh` | Called like `run_shell.sh` (`YES` in continue mode; both modes do the same). Starts `qahome_runner.jar` with `conf/shell_docker.conf`, logs to `result/shell_docker/current_runtime_logs/runtime.log`, mails the report to `owner_email` through CTP's `run_mail_send` when the run did not end clean |
+| `common/ext/run_shell_docker.sh` | Called like `run_shell.sh` (`YES` in continue mode; both modes do the same). Starts `qahome_runner.jar` with `conf/shell_docker.conf`, starts it again when it stopped with work left, logs to `result/shell_docker/current_runtime_logs/runtime.log`, mails the report to `owner_email` through CTP's `run_mail_send` when the run needs a look |
 | `qahome/build_runner.sh` | Builds `qahome_runner.jar`: package `builder.qahome` and org.json, nothing else. The controller's CTP (`develop`) has no `builder_tester` |
 | `qahome/conf/shell_docker.conf` | The settings: Builder, testers, CTP's `feedback_db_*` and import URL, the case set, the rules of section 4, what each request says |
-| `QahomeRunner` | The run. `RunnerConfig` (configuration and message), `BuilderClient` (the Builder's calls), `Judge`, `RunState`, `RunLedger` (section 4 and the ledger), `QahomeWriter`, `WriteQueue` (section 7) |
+| `QahomeRunner` | The run. `RunnerConfig` (configuration and message), `BuilderClient` (the Builder's calls), `Judge`, `RunState`, `RunLedger` (section 4 and the ledger), `Patience` (when to give up), `CrashReport` (section 8), `QahomeWriter`, `WriteQueue` (section 7) |
 
-The run's directory holds `run.jsonl` (the ledger), `lock` and `report.txt`. Every fact goes to the ledger
+A run's directory holds `run.jsonl` (the ledger), `lock`, `report.txt`, `message.env` (what `--resume` needs)
+and `no_open_requests` (a mark: nothing of the run is left at the Builder). Every fact goes to the ledger
 before the runner acts on it, so a runner killed at any moment and started again for the same message goes
 on with the same `shell_main` and the same Builder requests. The rules it adds:
 
-- **One request per phase at a time.** Cases that a fault reopened wait until the suite request ends;
-  the alone request starts when no case is left in the suite.
-- **Progress** is a result, an accepted request, or the Builder holding a request (running or queued).
-  Without any for `infra_wait_minutes` the open cases are "not tested" (section 5). A case that a request
-  ends without a result (not placed, refused, cut short) counts no try, but after `3 x infra_max_tries`
-  such requests it is "not tested" too.
+- **One Builder request at a time.** It carries all open cases of a phase. Cases that a fault reopened wait
+  for its end. The alone request starts when no case is left in the suite, or while the rest of the suite
+  pauses after a request that brought nothing.
+- **A submission runs once.** The ledger has it, with a key (`s1`, `s2`, ...), before the Builder gets it.
+  Until the Builder's answer is known the runner sends it again under the same key, also after a restart.
+  The Builder starts a key once and answers with the first request's id.
+- **Patience** (`infra_wait_minutes`, 120). Time counts as lost while the Builder does nothing for the run.
+  The time of a running request counts (at most half the limit) once the request ends, or a case
+  comes back with a system fault, before any case got its result. Waiting in the Builder's queue costs
+  nothing; a result sets the count to zero. At the limit the run gives up (section 5).
+- **Pauses.** After a request that brought nothing the next one of that phase waits 5 s, then 10 s, and so
+  on up to 5 minutes. A request that is silent for `case_timeout_minutes` + 240 minutes is cancelled.
+- **A case no request places** is given up after `3 x infra_max_tries` requests that ended `done` without
+  a result for it. Requests that were cut short do not count.
 - **Budget.** When the alone time is up, the alone request is cancelled; its cases are recorded from their
   first run (`shell_retry_log` keeps that run as well, D16).
+- **Memory.** The ledger is read line by line, and a row's texts are read back from it when they are
+  written, so neither the number of cases nor a database outage fills the memory.
+- **Restarts.** On exit 3 or 5, or when the runner is killed, the script starts it again: `runner_restarts`
+  (10) times, after 1 to 10 minutes. `run_shell_docker.sh --resume <message id>` goes on by hand after that.
 - **Exit status** of the script: 0 imported, 1 not started (nothing in QAHome), 2 nothing tested (no
-  import), 3 stopped with work left (database away, another runner; run again), 4 import not through.
-- A crash between the Builder taking a request and the ledger noting it leaves that request without a
-  follower: the lease ends it after `lease_minutes` (D18).
+  import), 3 stopped with work left (database away, disk full, another runner), 4 import not through,
+  5 the runner itself failed.
+- **Mail** goes out after the first restart, and at the end when the run was not imported, was started
+  again, or its report has not tested cases, cases not run alone, crashes without an archive or on an
+  unhealthy tester, testers left out or with hidden cores, or an accounting problem.
+
+Two limits. A tester that was away when a request was sent takes part from the next request on. And a
+request that somebody cancels on the Builder's page is sent again: a run is cancelled in QAHome.
 
 ## 4. What a result means
 
@@ -111,7 +131,7 @@ runner applies one table.
 | Core file or fatal error, healthy host | Crash | `NOK` row, `has_core=Y`. Never run again |
 | Anything while the host was not healthy | System fault | Run again; a crash archive is kept and named in the report |
 | No result: container killed, `docker run` failed, tester or Builder gone, image or checkout failed | System fault | Run again |
-| System fault again and again (`infra_max_tries`, default 4, on at least two testers when there are two) | Not tested | No row; the run says so (section 5) |
+| System fault again and again (`infra_max_tries`, default 4, on at least two testers when there are two) | Not tested | No row; the run says so (section 5). If it happens to a run alone: the row of the failed first run |
 
 **Pass or fail is CTP's rule**, applied to the text of the case's `.result`: any line with `NOK` fails,
 and so does a blank result.
@@ -143,8 +163,10 @@ A row with an empty verdict was the alternative. QAHome would list it as `[SKIP]
 regression-window search takes every row that is not `OK` for a failure, and would then name this build
 as the first bad one.
 
-Before giving up the runner waits for testers to come back (`infra_wait_minutes`, default 120). After
-the import a run cannot be completed any more: QAHome refuses a second import.
+Before giving up the runner waits for testers to come back (`infra_wait_minutes`, default 120). When it
+gives up, cases that never ran on a healthy tester are "not tested". A case that already failed in the
+suite is never one of them: when it cannot run alone, for whatever reason, it is recorded from that first
+run, and the comment says how many there are and why. After the import a run cannot be completed any more: QAHome refuses a second import.
 
 If nothing could be tested at all, there is no import. QAHome then shows `START FAILED` or
 `NO RESULT (ENDED)`, as for a VM run that could not start.
@@ -160,13 +182,13 @@ A request carries an object `regression`:
   "tests": ["shell/_06_issues/_10_1h/bug_bts_4633/cases/bug_bts_4633.sh"],
   "workerIps": ["192.168.2.154:8090"],
   "regression": {
-    "run": "261223-193000-012-000001",
+    "run": "261223-193000-012-000001", "key": "s1",
     "packageUrl": "http://.../CUBRID-11.5.0.3390-d0cfb4d-Linux.x86_64-debug.tar.gz",
-    "maxPerTester": 12,
+    "maxPerTester": 12, "testerMaxTests": 0,
     "caseTimeoutMinutes": 90,
     "scratch": "disk",
     "leaseMinutes": 30,
-    "crashFullArchives": 3,
+    "crashFullArchives": 3, "coreExcludes": "",
     "caseEnv": {"TEST_BIG_SPACE": "/home/qa/big_space"}
   }
 }
@@ -183,7 +205,9 @@ Exactly one official build; no `callbackUrl` (the runner reads the journal); eve
 | `GET /results?taskId=&after=&waitMs=` | The journal's entries after number `after` (a page of at most a few MB, `more` when there is more), waiting up to `waitMs` for one. `state`: `queued`, `running`, or how it ended: `done`, `error`, `cancelled`, `interrupted`. Its **last entry is the end** (`{"end": state, "message": ...}`), not a result. While the Builder holds the request, `testers` counts results, faults and rest per tester; afterwards the runner counts from the entries' `node`. An unknown request: `not_found` |
 | `GET /testers?ips=a,b` | Each tester's `/health`, or `error` for one that does not answer |
 | Journal | `log/regression/<request>.jsonl`, one line per finished case (`test`, `node`, `at`, the tester's whole `result`), written to disk before the result counts anywhere. Its own directory: a tester on the Builder's host deletes the request's log directory at a cancel. Compressed after 3 days, deleted after 14. It survives a Builder restart |
+| `key` | A second request with the same `run` and `key` starts nothing: the answer is `accepted` with the first one's `taskId`, also after a Builder restart (`log/regression/keys/`, kept 14 days) |
 | `maxPerTester` | At most this many cases of the request at once on one tester |
+| `testerMaxTests` | While the request runs, its testers take at most this many tests at once, whoever sent them. A busy tester drains to that number first. For alone runs: a developer's 40 tests beside a failed case would make its second run no better than its first. `/status` shows it as `quietLimit` |
 | Lease | A request whose results nobody asked for in `leaseMinutes` is cancelled at its testers (checked every 5 s); its journal stays |
 | Rest | A tester with three system faults in a row gets no new case of the request for 5 minutes, then one to try. A broken tester otherwise swallows the suite in minutes |
 | After a Builder restart | Requests that ran end `interrupted`; their cases are stopped at the testers first, so nothing runs twice |
@@ -196,8 +220,11 @@ on the tester's side (image, checkout, `docker run`, a container that dies or ha
 fault** in the answer, and the runner sends the case elsewhere.
 
 - **Container.** The optimized executor's image, checkout, set-up script and process and I/O limits,
-  plus `--ulimit core` (`regression_core_limit_mb`, 10 GB) and a label naming the tester instance; a
-  tester that starts removes the containers with its own label left behind (instances share Docker).
+  plus `--ulimit core` (`regression_core_limit_mb`, 10 GB) and labels naming the tester instance and its
+  process. A tester that starts removes the containers and work directories that an earlier process of the
+  same instance left behind (instances share Docker, so only its own).
+- **CTP** comes from the repository at the commit the Builder fixed for the request (`shell_ctp_from_repo`).
+  When it cannot be had, that is a system fault: another CTP could change a verdict.
   **No CPU or memory limit from predictions** (D14): CTP gives a case none, and a 512 MB limit had the
   kernel kill `cub_server` in two of three real cases. `regression_memory_limit_mb` sets one explicitly.
   `scratch: disk` keeps the case's scratch layer in the work directory.
@@ -205,14 +232,13 @@ fault** in the answer, and the runner sends the case elsewhere.
   `ulimit -c`, `JAVA_HOME_64BITS`, `TEST_BIG_SPACE` emptied, `.result` emptied, then `sh <case>.sh 2>&1`
   in the foreground between a start and an end marker with a random token, so the console text is
   exactly what CTP would have read and nothing a case prints can fake a marker.
-- **CTP's after-case check** (`do_check_more_errors`) runs after the case, from the home directory, with
-  `TEST_SSH_HOST`, `TEST_SSH_PORT`, `USER` and `hostname -i` naming the tester's account
-  (`regression_ssh_host`, `regression_ssh_port`, `regression_ssh_user`), so its links point to the tester
-  host. (Its archive: section 8.)
+- **CTP's crash checks** run inside the case and after it, with an environment that names the account on
+  the tester host (`regression_ssh_host`, `regression_ssh_port`, `regression_ssh_user`): section 8.
 - **Timeout** (`caseTimeoutMinutes`, from the start marker): the tester ends the case's processes inside
   the container the way CTP does (the case's own process tree, `cubrid service stop`, CUBRID's processes
   by name, shared memory), and the script goes on with the after-case check. The container is removed by
-  force only when that does not end within `regression_finish_minutes` (10).
+  force only when that does not end within `regression_finish_minutes` (10), or `regression_crash_minutes`
+  (60) when the case left a core.
 - **Health** while the case runs, every 2 s: free space of the work directory, the scratch directory and
   Docker's root (under `regression_disk_free_min_mb`, 1 GB, is a fault); processes the kernel killed for
   memory on the host (`/proc/vmstat`) or in the container (its cgroup); hits of the container's process
@@ -228,16 +254,17 @@ The answer, in the field `regression` of the tester's result:
 | `console`, `consoleBytes`, `consoleBytesLeftOut` | The case's console, as CTP reads it |
 | `timedOut`, `elapseMs`, `exitCode` | The timeout; the case's own duration, start marker to end marker |
 | `health` | `diskFreeMinMb`, `diskFreeMinPath`, `oomKills`, `pidsLimitHits` |
+| `coresFound`, `crashes` | Core files at the case's end; per crash its archive, what is kept and why, and the SUMMARY of each core (section 8) |
 | `address`, `tester` | The account QAHome's links name (`host`, `port`, `user`); the tester instance |
 | `fault` | Empty, or why the result says nothing about the product |
 | `finalCheck`, `afterText`, `container` | For the report when something went wrong |
 
 `/health` of a tester has an object `regression`: the account, whether `kernel.core_pattern` leaves core
-files where CTP's check finds them (`cores.ok`, `cores.problem`), and the free space of its work directory.
+files where CTP's check finds them (`cores.ok`, `cores.problem`), whether crash archives can be kept and how
+many there are (`crashes.ok`, `crashes.problem`, `archives`, `mb`, `freeMb`), and the free space of its work
+directory.
 
-Checks: `qahome/tests/check_tester.sh` runs cases through the real executor in real containers (stand-ins
-for a fatal error and a hang past its timeout, or real cases); `qahome/tests/check_builder.sh` runs a real
-Builder against fake testers over HTTP.
+The settings are described in `conf/tester.conf` (keys `regression_*`).
 
 ## 7. The QAHome writer
 
@@ -262,30 +289,51 @@ How equality with CTP is checked:
 
 ## 8. Core files
 
-**Getting them.** `kernel.core_pattern=core` and `kernel.core_uses_pid=1` on every tester (root,
-host-wide), and `--ulimit core=<10 GB>` on `docker run`. A tester whose setting hides cores reports it in
-`/health`, and the runner writes that into its report: such a run finds crashes only through
-`FATAL ERROR` lines.
+**Getting them.** Every tester needs `kernel.core_pattern=core` and `kernel.core_uses_pid=1` (root, for the
+whole host), and `docker run` gets `--ulimit core` (`regression_core_limit_mb`, 10 GB). A tester whose
+setting hides cores says so in `/health`, and the runner writes it into its report and mails it: such a run
+finds crashes only through `FATAL ERROR` lines.
 
-**CTP's check, unchanged.** `do_check_more_errors` runs in the container after every case. Only its
-surroundings differ:
+**CTP's own functions find them.** CTP looks for crashes in three places: `do_check_more_errors` after
+the case, the same function inside a case (CTP's `cubrid` wrapper calls it before every `deletedb`), and
+`do_save_snapshot_by_type` after a failed server start or `checkdb`. `crash_check.sh` runs these functions
+from the case's own CTP, in the container, in a shell of its own; the case's copy of `shell_utils.sh`
+sends the calls inside the case there too. So detection, stacks, SUMMARY lines, links and the text in
+`.result` are CTP's. What differs is around them:
 
-- `HOME`, `USER`, `hostname -i` and `TEST_SSH_PORT` name the tester's account, so the text and the link
-  point to the tester host. QAHome's analysis logs in there.
-- `~/ERROR_BACKUP` in the container is a directory of the run's own on the host. The tester moves a
-  finished archive to the account's real `~/ERROR_BACKUP` under CTP's name.
+| CTP on a VM | Here |
+|---|---|
+| Names the node's address and account in text and links | Names the tester host's (`HOME`, `USER`, `hostname -i`, `TEST_SSH_PORT`): QAHome's analysis logs in there |
+| Copies `$CUBRID`, the case and `init_path` into `~/ERROR_BACKUP`, then packs them | Mounts them there and packs them sparse with `gzip -1`: the copy would need the size of cores and volumes twice |
+| Every archive is full | The tester is asked before anything big is written, and says `full` or `stacks` (below) |
+| The name has the time to the second | The tester gives the next free second when containers crash in the same one |
+| The archive stays in the node's `~/ERROR_BACKUP` | The tester moves it from the case's work directory to the account's `~/ERROR_BACKUP` (`regression_error_backup_dir`) |
+| The analyzer asks QAHome's table `core_issue` | There is no database setting in the container, so its answer for an unknown crash (`NEW ISSUE`, the only one in the real rows) is added |
+| `CTP_CORE_EXCLUDE_FILE` on the node | `core_exclude_file` of the runner's configuration goes with every case. Blank lines are left out with a note: `grep -f` would match everything with one |
 
-**Many crashes.** Before CTP copies anything, the check claims a place for the crash's SUMMARY in a
-directory that all containers of the run on that tester share (`mkdir` is atomic). The first
-`crash_full_archives` (default 3) crashes with a SUMMARY are kept in full. Later ones keep their stacks
-only, and their link gets the first archive's name *and* its core name, because
-`analyze_failure.sh` looks the core up by name.
+**Many crashes.** Per run and tester, the first `crash_full_archives` (3) crashes with the same SUMMARY are
+kept in full. A repeat keeps the full stacks, logs, configuration and the case's script and result; where a
+core was there is a text that names the first archive. Its link opens the first archive *and* that one's
+core, because `analyze_failure.sh` looks a core up by name. It is counted per tester because the link and the
+archive must be on the same host. A repeat that comes while the first archive is still being written keeps
+a link to its own stacks. A crash without a core goes by its first `FATAL ERROR` line, a snapshot by its
+kind and case.
 
-**Analysis on the tester host** uses CTP's `analyze_failure.sh`. It needs no gdb there: the full stacks
-were written in the container with the image's own libraries and are in the archive.
+**A crash always counts.** Its text is in the `.result` before the archive is written. An archive that
+fails, or takes longer than `regression_crash_minutes`, changes nothing in QAHome; the runner's report names
+the crash. The report also lists all crashes by SUMMARY, with their number, full archives and cases, and
+the crashes on a tester that was not healthy, which are not in QAHome (section 4).
 
-**Retention.** Archives older than `crash_keep_days` (15, as CTP's old cleanup) go. When free disk falls
-below `crash_disk_free_min_gb`, the oldest go first, but never one of a run that is still going.
+**Analysis on the tester host** uses CTP's `analyze_failure.sh`. The account needs CTP, `JAVA_HOME`,
+`CTP_HOME` and `dos2unix`, but no gdb: the full stacks were written in the container with the image's own
+libraries and are in the archive. To open a core by hand with these libraries: `qahome/bin/core_gdb.sh`.
+
+**Retention** (`CrashStore`; every 10 minutes, and before a new archive). Archives older than
+`regression_crash_keep_days` (15, as CTP's old cleanup) go. When free disk falls below
+`regression_crash_disk_free_min_gb` (20) the oldest go first, but never one of a run that had a case on this
+tester in the last 3 hours; if that is not enough, a new crash keeps only its stacks. A tester deletes only
+what its own index names (`ERROR_BACKUP/.regression/`), together with the directory that QAHome's analysis
+unpacked next to it.
 
 ## 9. The case set
 
@@ -304,15 +352,21 @@ tests 3,923. Without `_25_unstable` (88 cases) the Docker run tests 3,835. Nothi
 | Event | Noticed by | What happens |
 |---|---|---|
 | Container killed, `docker run` fails | Tester: no result | System fault, run again |
-| Tester process restarts | Builder: connection lost | The cases in flight are system faults. The restarted tester removes the containers it left behind |
+| Case hangs past its timeout | Tester | Its processes are ended as CTP does, the crash check runs, a failure with `is_timeout=Y` |
+| Tester process restarts | Builder: connection lost | The cases in flight are system faults. The restarted tester removes the containers and directories it left behind |
 | Tester host dies | Builder: no answer | Its cases are system faults, new ones go to the other testers |
-| Tester broken but answering | Builder: three faults in a row | Quarantine |
+| Tester broken but answering | Builder: three faults in a row | It rests for 5 minutes, then gets one case to try |
+| No tester left | Runner: patience | Waits, asks again, and after `infra_wait_minutes` section 5 |
 | Builder restarts | Runner: request `interrupted` | The journal is read to its end and the rest submitted again |
-| Runner or controller restarts | `start_consumer.sh`: continue mode | The runner reads its state and the database, and goes on with the same request if the lease still holds |
+| Builder's answer to a submission is lost | Runner | Sent again under the same key; the Builder runs it once |
+| Runner dies or fails | `run_shell_docker.sh` | Started again; it reads its ledger and the database and goes on with the same request |
+| Controller restarts | `start_consumer.sh`: continue mode | The same |
 | QAHome's cancel | Builder: lease ends; or the next run | The request is cancelled |
-| Database down | Runner | Results wait; the run goes on |
+| Database down | Runner | Results wait in the ledger; the run goes on |
+| Import without a clear answer | Runner | It looks for the run in `verify_main`, and calls again only when it is not there |
 | Disk of a tester fills up | Tester: health facts, free-disk floor | No new cases there; cases hit by it are system faults |
 | Disk of a tester gets slow | Tester: disk probe | No new cases while it is slow; running ones go on |
+| No room for a crash archive, or it fails | Tester | The crash counts; stacks only, or the report names it |
 | Accounting does not add up | Runner | Report, `shell_main.comment`, mail |
 
 ## 11. Re-runs from QAHome's failure page
@@ -329,12 +383,15 @@ stays, QAHome gets `ERROR` with the reason, never `FAIL`.
 
 ## 12. Tests
 
+The scripts are in `qahome/tests`; each says what it needs in its first lines.
+
 | Level | What | Needs |
 |---|---|---|
-| Unit tests (`*Test.java`) | Rules of sections 4, 5, 8 and 9, result text, writer against a fake connection, journal, lease, quarantine | Nothing |
-| Writer against CTP (`qahome/tests`) | Section 7 | A local CUBRID and, for the replay, real rows (not in this repository) |
-| Builder over HTTP (`check_builder.sh`) | Section 6: plan, journal, maxPerTester, rest, lease, restart | Nothing |
-| Tester in containers (`check_tester.sh`) | Section 6: real cases through the tester's executor, stand-ins for faults | Docker, an image |
-| Runner (`QahomeRunnerTest`, `check_runner.sh`) | Sections 3 to 5: a crash before every ledger event; the script, a real Builder, fake testers, SIGKILL and continue mode, QAHome's import and failure page | `check_runner.sh`: a local CUBRID and QAHome |
+| Unit tests (`*Test.java`) | Rules of sections 4, 5, 8 and 9, result text, writer against a fake connection, journal, lease, rest, submission keys, patience, the runner with a crash before every ledger event | Nothing |
+| `check_writer.sh` | Section 7: the writer against CTP's `FeedbackDB`, lost connections, finished runs replayed, their import, QAHome's pages | A local CUBRID and QAHome; for the replay real rows (not in this repository) |
+| `check_builder.sh` | Section 6 over HTTP, a real Builder and fake testers: plan, journal, keys, `maxPerTester`, `testerMaxTests`, rest, lease, restart | Nothing |
+| `check_tester.sh` | Sections 6 and 8 in containers, through the tester's executor: a fatal error, a timeout, crashes and repeats, a tester killed while a case runs, real cases | Docker, an image |
+| `check_analysis.sh` | Section 8: CTP's `analyze_failure.sh`, as QAHome calls it, on the archives of `check_tester.sh crash` | The same |
+| `check_runner.sh` | Sections 3 to 5: the script, a real Builder, fake testers; the runner or the controller killed, restarts, `--resume`, QAHome's import and failure page | A local CUBRID and QAHome |
 | End to end | A message in a local broker to imported results in a local QAHome, through `start_consumer.sh` | Docker, broker, QAHome |
 | Faults | Every line of section 10 | The same, two testers |

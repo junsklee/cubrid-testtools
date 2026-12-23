@@ -594,7 +594,7 @@ public final class CrashStore {
         StringBuilder s = new StringBuilder();
         for (Kept k : archives.values()) s.append(k.toJson()).append('\n');
         try {
-            Path tmp = own.resolve("index.tmp");
+            Path tmp = own.resolve(index.getFileName() + ".tmp");   // each tester of the host has its own
             Files.write(tmp, s.toString().getBytes(StandardCharsets.UTF_8));
             Files.move(tmp, index, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
