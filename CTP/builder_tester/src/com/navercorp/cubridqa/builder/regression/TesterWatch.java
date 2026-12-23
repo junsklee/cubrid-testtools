@@ -135,13 +135,25 @@ public final class TesterWatch implements AutoCloseable {
                 LOG.warning(lost.get(0).lost + "; " + lost.size() + " case(s) there are lost");
             }
             for (Sent s : lost) {
-                try {
-                    s.disconnect.run();
-                } catch (RuntimeException e) {
-                    LOG.warning("Cannot close the connection to " + node + ": " + e);
-                }
+                disconnect(node, s.disconnect);
             }
         }
+    }
+
+    /**
+     * Closes a connection to a tester in a thread of its own. Java's disconnect() waits for the thread that reads
+     * an answer; when the tester stopped in the middle of it, that one waits until the read timeout, which is hours.
+     */
+    public static void disconnect(String node, Runnable disconnect) {
+        Thread t = new Thread(() -> {
+            try {
+                disconnect.run();
+            } catch (RuntimeException e) {
+                LOG.warning("Cannot close the connection to " + node + ": " + e);
+            }
+        }, "tester-disconnect-" + node);
+        t.setDaemon(true);
+        t.start();
     }
 
     public synchronized TesterWatch start(String name) {

@@ -662,11 +662,7 @@ public class BuilderTask {
 
     private void closeInFlightConnections() {
         for (HttpURLConnection conn : inflightConnections) {
-            try {
-                conn.disconnect();
-            } catch (Exception ignore) {
-                // ignore
-            }
+            TesterWatch.disconnect(conn.getURL().getAuthority(), conn::disconnect);
         }
     }
 

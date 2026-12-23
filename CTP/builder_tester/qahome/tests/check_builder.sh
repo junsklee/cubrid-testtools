@@ -2,7 +2,8 @@
 # The Builder side of a regression run over HTTP: a real Builder process (port ${QDR_BUILDER_PORT:-18089}, its own
 # home and work directory) against fake testers and a fake package store, with a small testcase repository made here.
 #
-#   check_builder.sh      /shell-plan (also while a remote is away), /testers, /build + /results, maxPerTester, rest of a faulty tester, lease, restart
+#   check_builder.sh      /shell-plan (also while a remote is away), /testers, /build + /results, maxPerTester, rest of a faulty tester,
+#                         a cancel while a tester stops in the middle of an answer, lease, restart
 #
 # Needs nothing else: no Docker, no CUBRID. Takes about two minutes. The work directory is under ${QDR_WORK:-/tmp}.
 set -e

@@ -24,7 +24,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * The Builder side of a regression run over HTTP (check_builder.sh): a real Builder process against
  * fake testers and a fake package store. Checks /shell-plan, /testers, /results and the journal,
- * maxPerTester, the rest of a faulty tester, the lease, and a Builder restart during a request.
+ * maxPerTester, the rest of a faulty tester, a cancel while a tester stops in the middle of an answer, the lease,
+ * and a Builder restart during a request.
  *
  * <p>args: startScript builderPort tcCommit workDirectory
  */
@@ -45,12 +46,13 @@ public class BuilderCheck {
     static final class FakeTester {
         final HttpServer server;
         final String node;
-        volatile String mode = "ok";        // ok | fault | hangup
+        volatile String mode = "ok";        // ok | fault | hangup | stall
         volatile long caseMs = 300;
         volatile String ctp;                // the commit of CTP that the last test came with
         final AtomicInteger running = new AtomicInteger();
         final AtomicInteger maxRunning = new AtomicInteger();
         final AtomicInteger tests = new AtomicInteger();
+        final AtomicInteger stalled = new AtomicInteger();
         final Set<String> cancelled = Collections.newSetFromMap(new ConcurrentHashMap<>());
         final Map<String, Integer> perRequest = new ConcurrentHashMap<>();
         /** How many tests ran when one of the request started, itself included, at most. */
@@ -86,6 +88,15 @@ public class BuilderCheck {
                         Thread.sleep(20);
                     }
                     if ("hangup".equals(mode)) {
+                        ex.close();
+                        return;
+                    }
+                    if ("stall".equals(mode)) {
+                        ex.sendResponseHeaders(200, 3_000_000);
+                        ex.getResponseBody().write(new byte[100_000]);
+                        ex.getResponseBody().flush();
+                        stalled.incrementAndGet();
+                        while ("stall".equals(mode)) Thread.sleep(50);
                         ex.close();
                         return;
                     }
@@ -166,6 +177,7 @@ public class BuilderCheck {
             quiet(a, pkg);
             quarantine(a, b, pkg);
             hangup(a, b, pkg);
+            stall(a, pkg);
             lease(a, b, pkg);
             restart(a, b, pkg);
         } finally {
@@ -395,6 +407,23 @@ public class BuilderCheck {
         check(entries.length() == 8 && faults > 0 && toB == faults, "a broken connection: each case went there once: " + faults
             + " faults, " + toB + " sent (" + why + ")");
         b.mode = "ok";
+    }
+
+    /** The tester stops in the middle of its answer. Java's disconnect() then waits for the thread that reads it: a cancel must not. */
+    static void stall(FakeTester a, String pkg) throws Exception {
+        a.mode = "stall"; a.caseMs = 100;
+        String id = call("POST", "/build", request(pkg, cases(1), Collections.singletonList(a), 1, 30)).getString("taskId");
+        long t0 = System.currentTimeMillis();
+        while (a.stalled.get() == 0 && System.currentTimeMillis() - t0 < 30_000) Thread.sleep(50);
+        Thread.sleep(500);
+        t0 = System.currentTimeMillis();
+        String status = call("POST", "/queue/remove", new JSONObject().put("taskId", id)).optString("status");
+        long took = System.currentTimeMillis() - t0;
+        check(a.stalled.get() == 1 && "cancel_requested".equals(status) && took < 10_000,
+            "a tester stopped in the middle of its answer: the request can be cancelled (" + status + " after " + took + " ms)");
+        JSONObject last = (JSONObject) follow(id, 30_000)[1];
+        check("cancelled".equals(last.optString("state")), "and ends: " + last.optString("state"));
+        a.mode = "ok";
     }
 
     static void lease(FakeTester a, FakeTester b, String pkg) throws Exception {
