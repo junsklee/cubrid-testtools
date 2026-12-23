@@ -474,6 +474,18 @@ public class CrashStoreTest {
         check(s.problem() == null, "repaired without a restart: " + s.problem());
         Case b = done(s, crash(s, "r", "/opt/cubrid/core.1", "f()"));
         check(b.crash.getString("kept").equals("full"), "and used again: " + b.crash);
+
+        SafeIo.deleteDirectory(dir.toFile());   // somebody makes room by hand
+        check(s.problem() == null && Files.isDirectory(dir), "deleted under a running tester, it is made again: " + s.problem());
+        SafeIo.deleteDirectory(dir.toFile());
+        for (int i = 0; i < 3; i++) {
+            Case c = done(s, crash(s, "r", "/opt/cubrid/core.1", "f()"));
+            check(c.crash.getString("kept").equals("full"), "crash " + i + " after that is kept, and the archives that are gone do not count: " + c.crash);
+        }
+        dir.toFile().setWritable(false);
+        check(System.getProperty("user.name").equals("root") || s.problem().contains("cannot write to " + dir), "without the right to write: " + s.problem());
+        dir.toFile().setWritable(true);
+        check(s.problem() == null, "with it again: " + s.problem());
     }
 
     private void twoTesters() throws Exception {

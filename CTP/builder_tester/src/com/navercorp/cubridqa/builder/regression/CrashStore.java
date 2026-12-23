@@ -201,11 +201,10 @@ public final class CrashStore {
 
     /** Why archives cannot be kept here, or null. Before the first case this only looks. */
     public synchronized String problem() {
-        if (opened && problem == null) {
-            return null;
-        }
         if (opened) {
-            open();   // it may have been repaired
+            if (problem != null || !Files.isWritable(dir) || !Files.isWritable(own.resolve("names"))) {
+                open();   // repaired, or deleted under a running tester
+            }
             return problem;
         }
         if (badName() != null) {
@@ -229,8 +228,8 @@ public final class CrashStore {
         }
         try {
             Files.createDirectories(own.resolve("names"));
-            Path probe = Files.createTempFile(own, "probe", null);
-            Files.delete(probe);
+            Files.delete(Files.createTempFile(own, "probe", null));
+            Files.delete(Files.createTempFile(dir, ".probe", null));
         } catch (IOException | SecurityException e) {
             problem = "cannot write to " + dir + ": " + e;
             return;
@@ -384,7 +383,7 @@ public final class CrashStore {
     private List<Kept> complete(String run, String key) {
         List<Kept> out = new ArrayList<>();
         for (Kept k : archives.values()) {
-            if (k.full && k.run.equals(run) && k.keys.contains(key)) out.add(k);
+            if (k.full && k.run.equals(run) && k.keys.contains(key) && Files.exists(dir.resolve(k.name + ".tar.gz"))) out.add(k);
         }
         return out;
     }
