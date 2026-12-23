@@ -17,8 +17,8 @@ import java.util.Map;
  * <p>Events: {@code plan} (the case plan); {@code submit} (cases about to be sent to the Builder, under a key),
  * then {@code request} (the Builder took them: its request id) or {@code refused}; {@code entry} (an entry of a
  * request's journal, with the number of usable testers at that time); {@code ended} (a request is over: its cases
- * without a result are open again); {@code budget} (the time for alone runs is up); {@code giveup} (nothing could
- * run for too long). Other events of the ledger are the runner's own: {@link #isStateEvent}.
+ * without a result are open again); {@code budget} (the time for alone runs is up); {@code giveup} (the open cases of
+ * a phase got no result for too long). Other events of the ledger are the runner's own: {@link #isStateEvent}.
  *
  * <p>Between submit and its answer nobody knows whether the Builder has the request (the answer can get lost, the
  * runner can die). It is sent again under the same key until the Builder says so: the Builder runs a key once.
@@ -142,13 +142,14 @@ public final class RunState {
                 return out;
             }
             case "giveup": {
-                // nothing could run for infra_wait_minutes: a case that never ran on a healthy tester is "not
+                // no result for infra_wait_minutes: a case that never ran on a healthy tester is "not
                 // tested" (section 5), one that failed there is recorded from that run
                 String why = event.optString("reason", "no tester could run it");
-                pending = null;
+                Judge.Phase phase = Judge.Phase.valueOf(event.getString("phase"));
+                if (pending != null && pending.phase == phase) pending = null;
                 List<Judge.Decision> out = new ArrayList<>();
                 for (Judge.CaseState s : cases.values()) {
-                    if (!s.open()) continue;
+                    if (!s.open() || s.phase != phase) continue;
                     Judge.Decision d = judge.notAlone(s, why);
                     if (d == null) {
                         s.phase = Judge.Phase.NOT_TESTED;
@@ -157,8 +158,11 @@ public final class RunState {
                     }
                     out.add(d);
                 }
-                inFlight.clear();
-                for (String task : read.keySet()) ended.putIfAbsent(task, "given up");
+                for (String task : read.keySet()) {
+                    if (phaseOf.get(task) != phase) continue;
+                    ended.putIfAbsent(task, "given up");
+                    inFlight.values().removeIf(task::equals);
+                }
                 return out;
             }
             default:

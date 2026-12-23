@@ -123,10 +123,18 @@ public class QahomeRunnerTest {
         final AtomicInteger ids = new AtomicInteger();
         final AtomicInteger executions = new AtomicInteger();
         volatile long caseMs = 2;
+        /** A case "killer..." takes this long and ends in a system fault, every time. */
+        volatile long killerMs = 2;
         /** An alone request goes on until it is cancelled. */
         volatile boolean aloneHangs;
         /** The answer for a HEAD of the package, and a refusal of the plan (HTTP 400), or null. */
         volatile int packageCode = 200;
+        /** The answers one after the other, instead of packageCode; null: that. */
+        volatile java.util.function.IntSupplier packageCodes;
+        /** The testers hide core files. */
+        volatile boolean coresHidden;
+        /** What comes back of a log capture, instead of a sound one. */
+        volatile String captureTgz;
         volatile String planRefused;
         final List<JSONObject> planBodies = Collections.synchronizedList(new ArrayList<>());
 
@@ -161,7 +169,7 @@ public class QahomeRunnerTest {
                             left |= unplacedIsError;
                             continue;
                         }
-                        Thread.sleep(caseMs);
+                        Thread.sleep(name(t).startsWith("killer") ? killerMs : caseMs);
                         if (cancel) break;
                         executions.incrementAndGet();
                         JSONObject e = new JSONObject().put("test", t).put("node", node).put("at", System.currentTimeMillis())
@@ -169,7 +177,7 @@ public class QahomeRunnerTest {
                         if (!"".equals(e.getJSONObject("result").getJSONObject("regression").optString("fault"))) faultedAt.add(name(t) + "@" + node);
                         if (capture) {
                             e.getJSONObject("result").getJSONObject("regression").put("capture", new JSONObject().put("tgz",
-                                java.util.Base64.getEncoder().encodeToString(("tgz of " + name(t)).getBytes(StandardCharsets.UTF_8))));
+                                captureTgz != null ? captureTgz : java.util.Base64.getEncoder().encodeToString(("tgz of " + name(t)).getBytes(StandardCharsets.UTF_8))));
                         }
                         synchronized (this) {
                             journal.add(e);
@@ -207,6 +215,10 @@ public class QahomeRunnerTest {
             JSONObject seen = new JSONObject().put("caseRan", true).put("console", "console of " + n).put("timedOut", false)
                 .put("elapseMs", 1000).put("fault", "").put("health", new JSONObject().put("diskFreeMinMb", 5000).put("diskSyncMaxMs", 30))
                 .put("address", new JSONObject().put("host", host).put("port", 22).put("user", "qa"));
+            if (n.startsWith("killer")) {
+                return new JSONObject().put("status", "error").put("message", "the tester went away while the case ran")
+                    .put("regression", new JSONObject().put("caseRan", false).put("fault", "the container ended while the case ran"));
+            }
             if (onlyFaults || ("fault1".equals(n) && faultedOnce.add(n))) {
                 return new JSONObject().put("status", "execution_error").put("regression", new JSONObject().put("caseRan", false)
                     .put("fault", "free disk space fell to " + (9 + faultsGiven.incrementAndGet()) + " MB").put("address", seen.getJSONObject("address"))
@@ -260,7 +272,7 @@ public class QahomeRunnerTest {
                 JSONObject both = new JSONObject();
                 for (int i = 0; i < 2; i++) {
                     JSONObject h = "ok".equals(testers) && !("10.0.0." + (i + 1) + ":8090").equals(deadTester)
-                        ? new JSONObject().put("status", "healthy").put("regression", new JSONObject().put("cores", new JSONObject().put("ok", true))
+                        ? new JSONObject().put("status", "healthy").put("regression", new JSONObject().put("cores", new JSONObject().put("ok", !coresHidden).put("problem", coresHidden ? "kernel.core_pattern" : ""))
                             .put("diskOk", disk == null || disk[i].getBoolean("ok")).put("disk", disk == null ? null : disk[i]))
                         : new JSONObject().put("error", "java.net.ConnectException");
                     both.put("10.0.0." + (i + 1) + ":8090", h);
@@ -346,7 +358,7 @@ public class QahomeRunnerTest {
                 send(ex, going ? 200 : 404, new JSONObject().put("status", going ? "cancel_requested" : "not_found"));
             });
             server.createContext("/pkg/", ex -> {
-                ex.sendResponseHeaders(packageCode, -1);
+                ex.sendResponseHeaders(packageCodes == null ? packageCode : packageCodes.getAsInt(), -1);
                 ex.close();
             });
             server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool(r -> {
@@ -607,7 +619,7 @@ public class QahomeRunnerTest {
             int sent = r.builder.requests.size();
             check(sent >= 5 && sent <= 40, "nothing runs: the requests come with pauses: " + sent);
             String comment = String.valueOf(r.main().get("comment"));
-            check(comment.startsWith("NOT IMPORTED: no case could be tested\n6 case(s) could not be tested") && comment.contains("package download failed: HTTP 503"),
+            check(comment.startsWith("Not imported by the runner: no case could be tested\n6 case(s) could not be tested") && comment.contains("package download failed: HTTP 503"),
                 "nothing runs: the comment has the reason: " + comment);
         } finally {
             r.stop();
@@ -627,7 +639,7 @@ public class QahomeRunnerTest {
             expected.put("slow", "NOK/0/Y/N");
             check(o == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(expected)), "alone runs fail: recorded from the suite: " + r.items());
             String comment = String.valueOf(r.main().get("comment"));
-            check(comment.startsWith("3 failed case(s) were not run alone: nothing could run for"), "alone runs fail: the comment says so: " + comment);
+            check(comment.startsWith("3 failed case(s) were not run alone: no result for"), "alone runs fail: the comment says so: " + comment);
         } finally {
             r.stop();
         }
@@ -755,7 +767,7 @@ public class QahomeRunnerTest {
             Map<String, String> items = r.items();
             check(items.equals(skippedRows), "only faults: no row of a case that ran: " + items);
             String comment = String.valueOf(r.main().get("comment"));
-            check(comment.startsWith("NOT IMPORTED: no case could be tested\n6 case(s) could not be tested") && comment.contains("4 system fault(s) on 2 tester(s), last: free disk space"),
+            check(comment.startsWith("Not imported by the runner: no case could be tested\n6 case(s) could not be tested") && comment.contains("4 system fault(s) on 2 tester(s), last: free disk space"),
                 "only faults: the comment names the cases and why: " + comment);
             check(r.builder.executions.get() == 6 * 4, "only faults: each case 4 times (infra_max_tries): " + r.builder.executions.get());
             check(r.report().contains("\nSystem fault, 24x, the first: free disk space fell to "), "only faults: reasons that differ in a number count as one: " + r.report());

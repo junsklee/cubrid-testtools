@@ -34,11 +34,17 @@ public class RunnerTroubleTest {
             aloneSentAgain();
             oddAnswers();
             nobodyTakes();
+            longFaults();
+            testersSeenBefore();
+            startWithoutTesters();
+            lateCancel();
             refusedRow();
+            refusedFirstFailure();
             endTime();
             databaseAwayAtStart();
             imports();
             onlyTheImportLeft();
+            warningKept();
             requestsLeftBehind();
             reasons();
             tooFew();
@@ -196,6 +202,118 @@ public class RunnerTroubleTest {
         }
     }
 
+    /**
+     * The suite's last cases end in system faults, each after a long time and all of them together after more than
+     * infra_wait_minutes. The failed cases, which waited for the suite, run alone all the same.
+     */
+    private static void longFaults() throws Exception {
+        for (int killers : new int[] {1, 3}) {
+            QahomeRunnerTest.Run r = run("msg-killer-" + killers);
+            try {
+                r.builder.plan.clear();
+                for (int i = 1; i <= 4; i++) r.builder.plan.add("flaky_0" + i);
+                r.builder.plan.add("pass_01");
+                for (int i = 1; i <= killers; i++) r.builder.plan.add("killer_0" + i);
+                r.timing.infraWaitMs = 4_000;
+                r.builder.killerMs = 1_050;     // a fault counts for a quarter at most: the fourth uses it up
+                QahomeRunner.Outcome o = r.go();
+                int alone = 0;
+                for (Map.Entry<String, String> e : r.items().entrySet()) if (e.getKey().startsWith("flaky") && e.getValue().equals("OK/1/N/N")) alone++;
+                String comment = String.valueOf(r.main().get("comment"));
+                check(o == QahomeRunner.Outcome.IMPORTED && alone == 4, killers + " case(s) with long faults: the failed ones ran alone: " + o + " " + r.items() + "\n" + r.log());
+                check(comment.startsWith(killers + " case(s) could not be tested") && !comment.contains("were not run alone"), killers + " case(s) with long faults: the comment: " + comment);
+            } finally {
+                r.stop();
+            }
+        }
+    }
+
+    /** One of two testers is gone since the runner was started again: four faults on the other are not enough to give a case up. */
+    private static void testersSeenBefore() throws Exception {
+        QahomeRunnerTest.Run r = run("msg-seen");
+        try {
+            r.builder.plan.clear();
+            r.builder.plan.add("pass_01");
+            r.builder.plan.add("killer_01");
+            dies(r, 8);     // plan, start, main, submit, request, two entries
+            r.builder.deadTester = "10.0.0.2:8090";
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && String.valueOf(r.main().get("comment")).contains("8 system fault(s) on 1 tester(s)"),
+                "a tester seen before the restart counts: " + r.main().get("comment"));
+        } finally {
+            r.stop();
+        }
+    }
+
+    /** The runner starts again while no tester answers: it reads the results of its open request meanwhile. */
+    private static void startWithoutTesters() throws Exception {
+        QahomeRunnerTest.Run r = run("msg-no-testers");
+        try {
+            r.builder.caseMs = 30;
+            dies(r, 6);     // plan, start, main, submit, request
+            r.builder.testers = "error";
+            boolean[] read = new boolean[1];
+            later(() -> {
+                read[0] = until(() -> r.log().contains("request req_1 (SUITE) ended done"));
+                r.builder.testers = "ok";
+            });
+            whole(r, r.go(), "a start without testers");
+            check(read[0], "a start without testers: the open request was followed: " + r.log());
+        } finally {
+            r.stop();
+        }
+    }
+
+    /** The time for alone runs is up while the Builder does not answer: their request is cancelled as soon as it does. */
+    private static void lateCancel() throws Exception {
+        QahomeRunnerTest.Run r = run("msg-late-cancel");
+        try {
+            r.builder.aloneHangs = true;
+            r.builder.removeAway = true;
+            r.timing.aloneBudgetMs = 300;
+            boolean[] ended = new boolean[1];
+            later(() -> {
+                until(() -> r.log().contains("[runner] cancelling req_"));
+                r.builder.removeAway = false;
+                ended[0] = until(() -> r.log().contains("(ALONE) ended cancelled"));
+                r.builder.aloneHangs = false;
+            });
+            QahomeRunner.Outcome o = r.go();
+            check(o == QahomeRunner.Outcome.IMPORTED && ended[0] && r.items().get("flaky").equals("NOK/0/N/N"), "a cancel that got lost is repeated: " + o + " " + r.items() + "\n" + r.log());
+        } finally {
+            r.stop();
+        }
+    }
+
+    /** Runs until the runner dies before its n-th event. */
+    private static void dies(QahomeRunnerTest.Run r, int event) throws Exception {
+        r.timing.crashBeforeEvent = event;
+        try {
+            r.go();
+            check(false, "the runner was to die before event " + event);
+        } catch (QahomeRunner.Crash c) {
+            r.timing.crashBeforeEvent = 0;
+        }
+    }
+
+    private static void later(Runnable what) {
+        Thread t = new Thread(what);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Whether it came true within half a minute. */
+    private static boolean until(java.util.function.BooleanSupplier what) {
+        for (long end = System.currentTimeMillis() + 30_000; System.currentTimeMillis() < end; ) {
+            if (what.getAsBoolean()) return true;
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                return false;
+            }
+        }
+        return false;
+    }
+
     /** Requests the Builder still has when the run gives up without it: the next run of the controller cancels them. */
     private static void requestsLeftBehind() throws Exception {
         for (boolean known : new boolean[] {true, false}) {
@@ -251,11 +369,35 @@ public class RunnerTroubleTest {
                 check(all.toString().equals("[STOPPED, STOPPED, IMPORTED]") && lasting.imports.get() == 1, "a row that cannot be written: imported in the end: " + all);
                 check(String.valueOf(lasting.main().get("comment")).contains("ACCOUNTING: 6 planned, 0 not tested, but 5 with a row instead of 6")
                     && lasting.report().contains("\nAccounting problem: "), "a row that cannot be written: loudly: " + lasting.main().get("comment"));
+                lasting.db.refuse = null;
+                whole(lasting, lasting.go(), "a row that could not be written, by hand later");
+                check("".equals(lasting.main().get("comment")), "a row that could not be written, by hand later: the comment is not true any more: " + lasting.main().get("comment"));
             } finally {
                 lasting.stop();
             }
         } finally {
             r.stop();
+        }
+    }
+
+    /** The first failure of a case is refused, its final row is not: the next start writes it, and one that is refused for ever is said. */
+    private static void refusedFirstFailure() throws Exception {
+        for (int starts : new int[] {1, 3}) {
+            String what = "a first failure refused " + (starts == 1 ? "once" : "for ever");
+            QahomeRunnerTest.Run r = run("msg-first-" + starts);
+            try {
+                r.db.refuse = (sql, params) -> sql.startsWith("insert into shell_retry_log") && String.valueOf(params.values()).contains("/flaky.sh") ? "locked" : null;
+                List<QahomeRunner.Outcome> all = new ArrayList<>();
+                for (int i = 0; i < starts; i++) all.add(r.go());
+                check(all.toString().equals(starts == 1 ? "[STOPPED]" : "[STOPPED, STOPPED, IMPORTED]") && r.items().equals(healthy(r)), what + ": " + all + " " + r.items());
+                check(r.report().contains("write given up: first run of " + QahomeRunnerTest.path("flaky")), what + ": the report: " + r.report());
+                check(starts == 1 || String.valueOf(r.main().get("comment")).startsWith("ACCOUNTING: write given up: first run of "), what + ": the comment: " + r.main().get("comment"));
+                r.db.refuse = null;
+                whole(r, r.go(), what + ", the next start");
+                check(r.retryLog().toString().equals("[fail, flaky, slow]"), what + ", the next start: it is there: " + r.retryLog());
+            } finally {
+                r.stop();
+            }
         }
     }
 
@@ -412,6 +554,31 @@ public class RunnerTroubleTest {
         }
     }
 
+    /** A tester hides core files. The runner dies when every case has its end, and the next start finds no tester: its comment says it all the same. */
+    private static void warningKept() throws Exception {
+        String warning = "tester 10.0.0.2:8090: core files are not found there (kernel.core_pattern)";
+        QahomeRunnerTest.Run r = run("msg-warning");
+        int last = 0;
+        try {
+            r.builder.coresHidden = true;
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && String.valueOf(r.main().get("comment")).contains(warning), "a tester that hides cores: the comment: " + r.main().get("comment"));
+            List<String> events = Files.readAllLines(new File(r.cfg.runDir(), "run.jsonl").toPath());
+            for (int i = 0; i < events.size(); i++) if (events.get(i).contains("\"e\":\"ended\"")) last = i + 1;
+        } finally {
+            r.stop();
+        }
+        QahomeRunnerTest.Run again = run("msg-warning-2");
+        try {
+            again.builder.coresHidden = true;
+            dies(again, last);
+            again.builder.testers = "error";
+            check(again.go() == QahomeRunner.Outcome.IMPORTED && String.valueOf(again.main().get("comment")).contains(warning)
+                && again.report().contains("\nTester 10.0.0.2:8090: core files are not found there"), "a tester that hides cores, after a restart: " + again.main().get("comment"));
+        } finally {
+            again.stop();
+        }
+    }
+
     // ------------------------------------------------------------------ what the owner reads
 
     private static void reasons() throws Exception {
@@ -453,6 +620,30 @@ public class RunnerTroubleTest {
         } finally {
             late.stop();
         }
+        QahomeRunnerTest.Run back = run("msg-back");
+        try {
+            back.timing.packageWaitMs = 300;
+            long since = System.currentTimeMillis();
+            AtomicInteger here = new AtomicInteger();
+            back.builder.packageCodes = () -> System.currentTimeMillis() - since < 500 ? 503 : here.incrementAndGet() == 1 ? 404 : 200;
+            whole(back, back.go(), "a store that says once, while it comes back, that it has nothing");
+            check(here.get() == 2, "a store that comes back: asked once more: " + here);
+        } finally {
+            back.stop();
+        }
+        QahomeRunnerTest.Run unreadable = run("msg-why-ledger");
+        try {
+            Files.createDirectories(new File(unreadable.cfg.runDir(), "run.jsonl").toPath());
+            boolean thrown = false;
+            try {
+                unreadable.go();
+            } catch (IOException e) {
+                thrown = true;
+            }
+            check(thrown && unreadable.report().contains("\nOutcome: FAILED (exit 5)\nWhy: java"), "a ledger that cannot be opened: the report says so: " + unreadable.report());
+        } finally {
+            unreadable.stop();
+        }
         QahomeRunnerTest.Run r = run("msg-why-died");
         try {
             r.import_ = url -> {
@@ -482,7 +673,7 @@ public class RunnerTroubleTest {
                 boolean imported = percent == 30;
                 check(o == (imported ? QahomeRunner.Outcome.IMPORTED : QahomeRunner.Outcome.NOTHING_TESTED) && r.imports.get() == (imported ? 1 : 0), "too few, " + percent + ": " + o);
                 check(r.items().size() == 4 && comment.startsWith(imported ? "4 case(s) could not be tested"
-                    : "NOT IMPORTED: only 2 of 6 cases could be tested, less than import_min_percent (50)\n4 case(s) could not be tested"), "too few, " + percent + ": the comment: " + comment);
+                    : "Not imported by the runner: only 2 of 6 cases could be tested, less than import_min_percent (50)\n4 case(s) could not be tested"), "too few, " + percent + ": the comment: " + comment);
                 check(imported || r.report().contains("to import the run all the same, call once: http://qahome/"), "too few: the report says how to import it: " + r.report());
             } finally {
                 r.stop();

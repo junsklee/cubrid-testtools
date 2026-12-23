@@ -10,7 +10,11 @@ import java.util.Map;
  * <p>A request at the Builder may be silent for a good reason: it waits in the Builder's queue, or a case takes
  * an hour. So its time counts only once it turns out to be lost: the request ends, or a case comes back with
  * a system fault, before any result. Waiting in the queue has a limit of its own, {@link #QUEUE_LIMITS} times as long.
- * The caller gives the time, in ms of a clock that only goes forward.
+ *
+ * <p>Each phase has its own count. Time in which nobody could run anything counts for both, but what a request
+ * loses counts for its own phase only: the last cases of a suite may fill a disk again and again, and the failed
+ * cases, which wait for them, still get their run alone. A result of either phase says that testers work: both
+ * counts start again. The caller gives the time, in ms of a clock that only goes forward.
  */
 public final class Patience {
     /** What the Builder is doing for the run. */
@@ -31,7 +35,7 @@ public final class Patience {
     private final long firstPauseMs;
     private final long maxPauseMs;
     private long last;
-    private long lost;
+    private final Map<Judge.Phase, Long> lost = new EnumMap<>(Judge.Phase.class);
     private long running;
     private long queued;
     private final Map<Judge.Phase, Integer> inVain = new EnumMap<>(Judge.Phase.class);
@@ -49,7 +53,7 @@ public final class Patience {
         long ms = Math.max(0, now - last);
         last = now;
         if (doing == Builder.IDLE) {
-            lost += ms;
+            for (Judge.Phase phase : Judge.Phase.values()) lost.merge(phase, ms, Long::sum);
         } else if (doing == Builder.RUNNING) {
             running += ms;
         } else {
@@ -60,29 +64,29 @@ public final class Patience {
 
     /** A case of this phase got its result. */
     public void result(Judge.Phase phase) {
-        lost = 0;
+        lost.clear();
         running = 0;
         queued = 0;
         inVain.remove(phase);
         pauseUntil.remove(phase);
     }
 
-    /** A case came back with a system fault. */
-    public void fault() {
-        lose(FAULT_PART);
+    /** A case of this phase came back with a system fault. */
+    public void fault(Judge.Phase phase) {
+        lose(phase, FAULT_PART);
     }
 
     /** A request ended, or was refused; gave: whether a case got its result from it. */
     public void ended(long now, Judge.Phase phase, boolean gave) {
-        lose(2);   // so a second request gets its try
+        lose(phase, 2);   // so a second request gets its try
         if (!gave) {
             inVain.merge(phase, 1, Integer::sum);
             pauseUntil.put(phase, now + pauseMs(phase));
         }
     }
 
-    private void lose(int part) {
-        lost += Math.min(running, limitMs / part);
+    private void lose(Judge.Phase phase, int part) {
+        lost.merge(phase, Math.min(running, limitMs / part), Long::sum);
         running = 0;
     }
 
@@ -106,12 +110,14 @@ public final class Patience {
         return running;
     }
 
-    /** The time without a result, as far as it counts. */
-    public long lostMs() {
-        return lost >= limitMs ? lost : Math.max(lost, queued);
+    /** The time without a result, as far as it counts for this phase. */
+    public long lostMs(Judge.Phase phase) {
+        long ms = lost.getOrDefault(phase, 0L);
+        return ms >= limitMs ? ms : Math.max(ms, queued);
     }
 
-    public boolean over() {
-        return lost >= limitMs || queued >= QUEUE_LIMITS * limitMs;
+    /** Whether the open cases of this phase are to be given up. */
+    public boolean over(Judge.Phase phase) {
+        return lost.getOrDefault(phase, 0L) >= limitMs || queued >= QUEUE_LIMITS * limitMs;
     }
 }

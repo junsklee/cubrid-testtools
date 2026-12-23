@@ -122,8 +122,9 @@ abstract class BuilderRun {
     final Map<String, String> warnings = new LinkedHashMap<>();
     /** What each tester said about its disk: {looks, slow ones, the worst median in ms, its pause at the first look, and now}. */
     private final Map<String, long[]> disks = new LinkedHashMap<>();
-    /** Testers that were usable at some time since this start. */
+    /** Testers that were usable at some time since this start, and how many an earlier start had seen. */
     private final Set<String> seenUsable = new HashSet<>();
+    private int mostTesters = 1;
     private long lastTesters;
     private final Set<String> slowDisks = new HashSet<>();
     private long waitingForDisk;
@@ -133,6 +134,8 @@ abstract class BuilderRun {
     /** Requests that gave a case its result, and those cancelled because they gave none for too long. */
     private final Set<String> gave = new HashSet<>();
     private final Set<String> stuck = new HashSet<>();
+    /** Alone requests cancelled because the time for alone runs was up. */
+    private final Set<String> overBudget = new HashSet<>();
     private long lastProgressLine;
     private int appended;
 
@@ -162,6 +165,9 @@ abstract class BuilderRun {
 
     abstract void report(Outcome o);
 
+    /** Whether this start has written its report. */
+    boolean reported;
+
     /** For the progress line, after the cases. */
     String progress() {
         return "";
@@ -182,9 +188,9 @@ abstract class BuilderRun {
                 return Outcome.STOPPED;
             }
             state = new RunState(new Judge(rules()));
-            ledger = RunLedger.open(new File(dir, "run.jsonl").toPath(), this::replay);
-            Files.deleteIfExists(new File(dir, NO_OPEN_REQUESTS).toPath());
             try {
+                ledger = RunLedger.open(new File(dir, "run.jsonl").toPath(), this::replay);
+                Files.deleteIfExists(new File(dir, NO_OPEN_REQUESTS).toPath());
                 Outcome o = work();
                 report(o);
                 if (state.following().isEmpty() && state.pending() == null) {
@@ -202,7 +208,7 @@ abstract class BuilderRun {
                 throw e;
             } finally {
                 close();
-                ledger.close();
+                if (ledger != null) ledger.close();
                 lock.release();
             }
         }
@@ -227,6 +233,24 @@ abstract class BuilderRun {
             log("ledger: " + ledger.events() + " events read; " + state.phases() + known);
         }
         earlierRuns();
+    }
+
+    /** The package store said long enough that it does not have the package. */
+    boolean packageGone;
+
+    /**
+     * Waits for the package; null when it is there, else why not. A store that says it has none (HTTP 4xx) is believed
+     * after believeMs without another answer: one that is just starting says so for a moment too.
+     */
+    String waitForPackage(long believeMs) throws IOException, InterruptedException {
+        Long[] since = new Long[1];
+        return waitFor("the package", () -> {
+            String p = builder.packageProblem(cfg.packageUrl);
+            if (p == null || !p.startsWith("HTTP 4")) since[0] = null;
+            else if (since[0] == null) since[0] = now();
+            packageGone = since[0] != null && now() - since[0] >= believeMs;
+            return p;
+        }, () -> packageGone);
     }
 
     /** Whether the Builder refused the case plan: it will not give one later either. */
@@ -268,8 +292,8 @@ abstract class BuilderRun {
             }
             budget();
             submit();
-            if (patience.over() && !state.finished()) {
-                giveUp();
+            for (Judge.Phase phase : new Judge.Phase[] {Judge.Phase.SUITE, Judge.Phase.ALONE}) {
+                if (patience.over(phase) && state.phases().get(phase) > 0) giveUp(phase);
             }
             progressLine();
             if (!state.finished() && (state.following().isEmpty() || !answered)) {
@@ -279,11 +303,13 @@ abstract class BuilderRun {
     }
 
     /** Asks the testers' health again; whether others are usable now than before. */
-    private boolean lookAtTesters() {
+    private boolean lookAtTesters() throws LedgerBroken {
         lastTesters = now();
         List<String> before = usable;
         try {
             refreshTesters();
+        } catch (LedgerBroken e) {
+            throw e;
         } catch (IOException e) {
             trouble = "the Builder does not answer: " + e.getMessage();
             return false;
@@ -311,13 +337,13 @@ abstract class BuilderRun {
         else if (IN_QUEUE.equals(trouble)) trouble = null;
         for (int i = 0; i < p.entries.size(); i++) {
             for (Judge.Decision d : apply(used(phase, new JSONObject().put("e", "entry").put("taskId", task).put("n", p.numbers.get(i))
-                    .put("testers", Math.max(1, seenUsable.size())).put("entry", readable(p.entries.get(i)))))) {
+                    .put("testers", Math.max(mostTesters, seenUsable.size())).put("entry", readable(p.entries.get(i)))))) {
                 if (d.action == Judge.Action.RECORD || d.action == Judge.Action.FIRST_FAILURE) {
                     patience.result(phase);
                     gave.add(task);
                     trouble = null;
                 } else if (d.action != Judge.Action.IGNORE) {
-                    patience.fault();
+                    patience.fault(phase);
                     trouble = "system fault: " + d.reason;
                 }
             }
@@ -379,6 +405,7 @@ abstract class BuilderRun {
         JSONObject over = new JSONObject().put("e", "budget")
             .put("reason", "the time for alone runs (" + minutes(timing.aloneBudgetMs) + ") was up");
         if (state.budgetOver()) {
+            cancelAlone();   // the Builder may have been away the first time
             if (!state.toSubmit(Judge.Phase.ALONE).isEmpty()) {
                 apply(over);   // cases of an alone request that ended after the budget
             }
@@ -387,11 +414,15 @@ abstract class BuilderRun {
         boolean suiteThrough = state.phases().get(Judge.Phase.SUITE) == 0;
         boolean noTime = timing.aloneBudgetMs == 0 && suiteThrough && !state.toSubmit(Judge.Phase.ALONE).isEmpty();
         if (noTime || timing.aloneBudgetMs > 0 && aloneUsedMs >= timing.aloneBudgetMs) {
-            for (String task : state.following().keySet()) {
-                if (state.phaseOfRequest(task) == Judge.Phase.ALONE) cancel(task);
-            }
+            cancelAlone();
             log("the time for alone runs (" + minutes(timing.aloneBudgetMs) + ") is up");
             apply(over);
+        }
+    }
+
+    private void cancelAlone() throws IOException {
+        for (String task : state.following().keySet()) {
+            if (state.phaseOfRequest(task) == Judge.Phase.ALONE && !overBudget.contains(task) && cancel(task)) overBudget.add(task);
         }
     }
 
@@ -521,26 +552,33 @@ abstract class BuilderRun {
     }
 
     /**
-     * Nothing could run for infra_wait_minutes: a case that never ran on a healthy tester is "not tested"
-     * (section 5), one that failed there is recorded from that run.
+     * The open cases of a phase got no result for infra_wait_minutes: one that never ran on a healthy tester is "not
+     * tested" (section 5), one that failed there is recorded from that run.
      */
-    private void giveUp() throws IOException {
-        String reason = "nothing could run for " + minutes(patience.lostMs()) + (trouble == null ? "" : " (" + trouble + ")");
-        log("giving up the open cases: " + reason);
-        JSONArray open = new JSONArray();
-        for (String task : state.following().keySet()) if (!cancel(task)) open.put(task);
-        apply(new JSONObject().put("e", "giveup").put("reason", reason).put("open", open));
+    private void giveUp(Judge.Phase phase) throws IOException {
+        String reason = "no result for " + minutes(patience.lostMs(phase)) + (trouble == null ? "" : " (" + trouble + ")");
+        log("giving up the open cases " + (phase == Judge.Phase.ALONE ? "that failed once" : "of the suite") + ": " + reason);
+        JSONArray open = new JSONArray();   // what the Builder may have still
+        for (String task : state.following().keySet()) {
+            if (state.phaseOfRequest(task) != phase || !cancel(task)) open.put(task);
+        }
+        apply(new JSONObject().put("e", "giveup").put("phase", phase.name()).put("reason", reason).put("open", open));
     }
 
     // ------------------------------------------------------------------ ledger
 
     /** An event of the ledger that is opened: rebuilds the state. */
     private void replay(JSONObject e, long at) {
+        if ("warning".equals(e.optString("e"))) {
+            warnings.put(e.getString("tester"), e.getString("text"));
+            return;
+        }
         if (!RunState.isStateEvent(e)) {
             own(e);
             return;
         }
         aloneUsedMs = Math.max(aloneUsedMs, e.optLong("aloneMs"));
+        mostTesters = Math.max(mostTesters, e.optInt("testers"));
         for (Judge.Decision d : state.apply(e, at)) decided(d, false);
         note(e);
     }
@@ -718,6 +756,8 @@ abstract class BuilderRun {
             ok.add(h.getKey());
             String w = BuilderClient.testerWarning(h.getValue());
             if (w != null && !w.equals(warnings.get(h.getKey()))) {
+                // In the ledger, because the run's comment has it, and a later start may not ask the testers any more
+                append(new JSONObject().put("e", "warning").put("tester", h.getKey()).put("text", w));
                 warnings.put(h.getKey(), w);
                 log("tester " + h.getKey() + ": " + w);
             }

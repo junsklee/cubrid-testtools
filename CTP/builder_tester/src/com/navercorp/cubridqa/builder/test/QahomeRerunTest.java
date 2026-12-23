@@ -205,6 +205,15 @@ public class QahomeRerunTest {
             check(g.getJSONObject("capture").getString("dir").equals("ctp_rerun_work/batch_7")
                 && g.getJSONObject("capture").getString("script").equals("# line 1\necho 'line 2'\n"), "so does the capture: " + g.get("capture"));
             check(r.result("fail", "capture.tgz").equals("tgz of fail"), "what came back is there");
+            Rerun odd = new Rerun("rerun_8_odd", Arrays.asList("pass", "fail"));
+            try {
+                odd.input("capture.sh", "true\n");
+                odd.builder.captureTgz = "no base64!";
+                check(odd.go() == QahomeRunner.Outcome.DONE && odd.verdicts().get("pass").equals("PASS") && odd.verdicts().get("fail").startsWith("FAIL")
+                    && odd.result("fail", "facts.txt").contains("log capture: cannot be read: "), "a capture nobody can read costs no verdict: " + odd.verdicts());
+            } finally {
+                odd.stop();
+            }
             r.input("fix_files.tsv", "only\ttwo\n");
             boolean refused = false;
             try {
@@ -223,11 +232,12 @@ public class QahomeRerunTest {
         Rerun r = new Rerun("rerun_9_nopackage", Arrays.asList("pass", "fail"));
         try {
             r.builder.packageCode = 404;
+            r.timing.packageWaitMs = 1_000;
             long t = System.nanoTime();
             check(r.go() == QahomeRunner.Outcome.DONE, "done");
             check(r.verdicts().get("pass").startsWith("ERROR the package http") && r.verdicts().get("fail").endsWith("is not there: HTTP 404"),
                 "a package that is gone: " + r.verdicts());
-            check((System.nanoTime() - t) / 1_000_000 < 30_000 && r.builder.bodies.isEmpty(), "is known at once");
+            check((System.nanoTime() - t) / 1_000_000 < 30_000 && r.builder.bodies.isEmpty(), "is known soon");
         } finally {
             r.stop();
         }

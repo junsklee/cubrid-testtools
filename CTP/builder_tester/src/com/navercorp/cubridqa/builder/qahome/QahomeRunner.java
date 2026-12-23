@@ -121,7 +121,7 @@ public final class QahomeRunner extends BuilderRun {
             // java's own exit code for this would be that of NOT_STARTED
             e.printStackTrace(System.out);
             o = Outcome.FAILED;
-            if (run == null && args.length == 1) shortReport(conf, o, String.valueOf(e));
+            if (args.length == 1 && (run == null || !run.reported)) shortReport(conf, o, String.valueOf(e));
         }
         System.out.println("[runner] " + o + " (exit " + o.code + ")");
         System.exit(o.code);
@@ -147,29 +147,22 @@ public final class QahomeRunner extends BuilderRun {
     Outcome work() throws IOException, InterruptedException {
         opened(mainId > 0 ? ", shell_main " + mainId : "");
 
-        String problem = null;
-        if (mainId == 0 || !state.finished()) {
-            problem = waitFor("a usable tester", this::refreshTesters);
-            if (problem != null && mainId == 0) {
+        if (mainId == 0) {
+            String problem = waitFor("a usable tester", this::refreshTesters);
+            if (problem != null) {
                 return end(Outcome.STOPPED, "no usable tester for " + minutes(timing.infraWaitMs) + ": " + problem);
             }
-        }
-        if (mainId == 0 && !excluded.isEmpty()) {
-            // The suite's request names its testers once: one that comes a minute later would not take part
-            waitFor("the other testers", timing.testerWaitMs, () -> {
-                refreshTesters();
-                return excluded.isEmpty() ? null : excluded.toString();
-            }, () -> false);
-        }
-        if (mainId == 0) {
+            if (!excluded.isEmpty()) {
+                // The suite's request names its testers once: one that comes a minute later would not take part
+                waitFor("the other testers", timing.testerWaitMs, () -> {
+                    refreshTesters();
+                    return excluded.isEmpty() ? null : excluded.toString();
+                }, () -> false);
+            }
             // The message comes after the upload: a store that says there is none is not asked for hours
-            String[] store = new String[1];
-            long asked = now();
-            problem = waitFor("the package", () -> store[0] = builder.packageProblem(cfg.packageUrl),
-                () -> store[0] != null && store[0].startsWith("HTTP 4") && now() - asked >= timing.packageWaitMs);
+            problem = waitForPackage(timing.packageWaitMs);
             if (problem != null) {
-                return end(problem.startsWith("HTTP 4") ? Outcome.NOT_STARTED : Outcome.STOPPED,
-                    "the package " + cfg.packageUrl + " is not there: " + problem);
+                return end(packageGone ? Outcome.NOT_STARTED : Outcome.STOPPED, "the package " + cfg.packageUrl + " is not there: " + problem);
             }
             if (!state.planned()) {
                 String p = plan();
@@ -197,6 +190,7 @@ public final class QahomeRunner extends BuilderRun {
             log("shell_main " + mainId + ": " + state.plannedCount() + " to run, " + state.skippedByMacro().size() + " skipped by macro, "
                 + state.skippedByList().size() + " by the list");
         } else {
+            // follow() waits for testers where cases are open, and reads the results of an open request meanwhile
             writer = new QahomeWriter(db, cfg.qahomeRun(startTime));
             writer.resume(mainId);
             log("going on with shell_main " + mainId + ": " + state.phases());
@@ -260,7 +254,7 @@ public final class QahomeRunner extends BuilderRun {
                 ? "only " + tested + " of " + state.plannedCount() + " cases could be tested, less than import_min_percent (" + cfg.importMinPercent + ")"
                 : null;
         String comment = comment(notTested, problems, tooFew);
-        if (!comment.isEmpty()) {
+        if (!comment.isEmpty() || gaps > 0) {   // after a gap an earlier start may have written one that is not true any more
             problem = waitFor("shell_main.comment", () -> {
                 try {
                     writer.comment(comment);
@@ -304,7 +298,7 @@ public final class QahomeRunner extends BuilderRun {
     private String comment(Map<String, String> notTested, List<String> problems, String tooFew) {
         StringBuilder b = new StringBuilder();
         if (tooFew != null) {
-            b.append("NOT IMPORTED: ").append(tooFew).append('\n');
+            b.append("Not imported by the runner: ").append(tooFew).append('\n');
         }
         if (!notTested.isEmpty()) {
             b.append(notTested.size()).append(" case(s) could not be tested (system faults, no row):\n");
@@ -470,7 +464,10 @@ public final class QahomeRunner extends BuilderRun {
         }
     }
 
-    /** Rows decided before a restart that the database does not have. */
+    /**
+     * Rows decided before a restart that the database does not have. All first failures are offered: a case that has its
+     * row may lack its first failure still, and the writer passes over those that are there.
+     */
     private void writeReplayed() throws InterruptedException {
         if (replayedRows.isEmpty() && replayedFirst.isEmpty()) return;
         Set<String> have = null;
@@ -481,9 +478,7 @@ public final class QahomeRunner extends BuilderRun {
             problem = e.getMessage();
         }
         int n = 0;
-        for (Judge.Decision d : replayedFirst.values()) {
-            if (have == null || !have.contains(Judge.CASE_FILE_PREFIX + d.test)) writeFirst(d);
-        }
+        for (Judge.Decision d : replayedFirst.values()) writeFirst(d);
         for (Judge.Decision d : replayedRows.values()) {
             if (have == null || !have.contains(Judge.CASE_FILE_PREFIX + d.test)) {
                 write(d);
@@ -546,6 +541,7 @@ public final class QahomeRunner extends BuilderRun {
         for (String p : accountingProblems) b.append("Accounting problem: ").append(p).append('\n');
         try {
             Files.write(new File(cfg.runDir(), "report.txt").toPath(), b.toString().getBytes(StandardCharsets.UTF_8));
+            reported = true;
         } catch (IOException e) {
             log("cannot write the report: " + e.getMessage());
         }

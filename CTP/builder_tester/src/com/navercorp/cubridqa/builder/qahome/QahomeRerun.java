@@ -109,13 +109,8 @@ public final class QahomeRerun extends BuilderRun {
         if (problem != null) {
             return "no usable tester for " + minutes(timing.infraWaitMs) + ": " + problem;
         }
-        // The run had its package: one that is gone now (HTTP 404) does not come back
-        String[] gone = new String[1];
-        problem = waitFor("the package", () -> {
-            String p = builder.packageProblem(cfg.packageUrl);
-            if (p != null && p.startsWith("HTTP 4")) gone[0] = p;
-            return p;
-        }, () -> gone[0] != null);
+        // The run had its package: one that is gone now (HTTP 404) does not come back, and somebody waits for the answer
+        problem = waitForPackage(timing.packageWaitMs / 10);
         if (problem != null) {
             return "the package " + cfg.packageUrl + " is not there: " + problem;
         }
@@ -194,11 +189,16 @@ public final class QahomeRerun extends BuilderRun {
             text(to, "worker.txt", "[TESTCASE] " + file + "\n" + seen.optString("console") + "\n" + items + "\n");
             text(to, "feedback.txt", (row.passed() ? "[OK] " : "[NOK] ") + file + " " + seen.optLong("elapseMs") + " " + row.envNode() + "\n" + items);
             text(to, "tester.txt", seen.optString("tester", "tester"));
-            text(to, "facts.txt", facts.append(facts(seen)).toString());
+            facts.append(facts(seen));
             JSONObject kept = seen.optJSONObject("capture");
             if (kept != null && kept.has("tgz")) {
-                Files.write(to.resolve("capture.tgz"), Base64.getDecoder().decode(kept.getString("tgz")));
+                try {
+                    Files.write(to.resolve("capture.tgz"), Base64.getDecoder().decode(kept.getString("tgz")));
+                } catch (IllegalArgumentException e) {
+                    facts.append("log capture: cannot be read: ").append(e.getMessage()).append('\n');
+                }
             }
+            text(to, "facts.txt", facts.toString());
             String note = row.timedOut() ? "timeout" : "";
             if (row.core()) note += (note.isEmpty() ? "" : ", ") + "core file or fatal error found";
             verdict(d.test, row.passed() ? "PASS" : "FAIL", note);

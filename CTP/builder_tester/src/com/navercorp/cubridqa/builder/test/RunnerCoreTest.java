@@ -279,8 +279,10 @@ public class RunnerCoreTest {
                     live.apply(end, l.append(end));
                 }
                 if (round % 5 == 0) {
-                    JSONObject g = new JSONObject().put("e", "giveup").put("reason", "nothing could run");
-                    for (Judge.Decision d : live.apply(g, l.append(g))) liveDecisions.add(d + " " + d.test + " " + d.at + " " + d.retryCount);
+                    for (String phase : round % 10 == 0 ? new String[] {"SUITE"} : new String[] {"SUITE", "ALONE"}) {
+                        JSONObject g = new JSONObject().put("e", "giveup").put("phase", phase).put("reason", "no result");
+                        for (Judge.Decision d : live.apply(g, l.append(g))) liveDecisions.add(d + " " + d.test + " " + d.at + " " + d.retryCount);
+                    }
                 }
             }
             RunState again = new RunState(JUDGE);
@@ -351,10 +353,22 @@ public class RunnerCoreTest {
         apply(s, new JSONObject().put("e", "entry").put("taskId", "g").put("n", 1).put("testers", 1).put("entry", failed));
         ended(s, "g", "done");
         submit(s, Judge.Phase.ALONE, other);
-        List<Judge.Decision> d = apply(s, new JSONObject().put("e", "giveup").put("reason", "nothing could run for 120 min"));
+        check(apply(s, new JSONObject().put("e", "giveup").put("phase", "SUITE").put("reason", "no result for 120 min")).isEmpty()
+            && s.pending() != null && !s.finished(), "the suite given up: a failed case and its submission stay");
+        List<Judge.Decision> d = apply(s, new JSONObject().put("e", "giveup").put("phase", "ALONE").put("reason", "no result for 120 min"));
         check(d.size() == 1 && d.get(0).action == Judge.Action.RECORD && d.get(0).at == at && d.get(0).retryCount == 0
-            && d.get(0).reason.equals("not run alone: nothing could run for 120 min"), "given up: the failed case is recorded from its first run " + d);
+            && d.get(0).reason.equals("not run alone: no result for 120 min"), "given up: the failed case is recorded from its first run " + d);
         check(s.finished() && s.pending() == null && s.following().isEmpty(), "given up: nothing is open");
+
+        // The suite's rest is given up while its request runs; the failed case is not touched
+        s = new RunState(JUDGE);
+        apply(s, new JSONObject().put("e", "plan").put("tcCommit", "abc").put("run", new JSONArray(Arrays.asList(T, other))));
+        run(s, Judge.Phase.SUITE, "r1", "done", ran("x : NOK\n", false).put("test", other));
+        submit(s, Judge.Phase.SUITE, T);
+        apply(s, new JSONObject().put("e", "request").put("key", s.pending().key).put("taskId", "r2"));
+        d = apply(s, new JSONObject().put("e", "giveup").put("phase", "SUITE").put("reason", "no result for 120 min"));
+        check(d.size() == 1 && d.get(0).action == Judge.Action.NOT_TESTED && d.get(0).test.equals(T) && s.following().isEmpty() && s.inFlight() == 0
+            && s.toSubmit(Judge.Phase.ALONE).equals(Arrays.asList(other)), "the suite given up: its request is not followed any more, the failed case waits still: " + d);
     }
 
     /** A case that met a system fault goes to a tester where it has not met one, in a request of its own. */
@@ -430,50 +444,59 @@ public class RunnerCoreTest {
         Judge.Phase alone = Judge.Phase.ALONE;
         Patience p = new Patience(0, 120, 1, 60);
         p.passed(100, Patience.Builder.IDLE);
-        check(!p.over() && p.lostMs() == 100, "patience: 100 of 120 without the Builder");
+        check(!p.over(suite) && !p.over(alone) && p.lostMs(suite) == 100 && p.lostMs(alone) == 100, "patience: 100 of 120 without the Builder, for both phases");
         p.result(suite);
-        check(p.lostMs() == 0, "patience: a result starts it again");
+        check(p.lostMs(suite) == 0 && p.lostMs(alone) == 0, "patience: a result starts it again");
         p.passed(1000, Patience.Builder.QUEUED);
-        check(!p.over(), "patience: waiting in the Builder's queue has a limit of its own");
+        check(!p.over(suite), "patience: waiting in the Builder's queue has a limit of its own");
         p.result(suite);
         p.passed(1090, Patience.Builder.RUNNING);
-        check(p.lostMs() == 0 && p.silentMs() == 90, "patience: a running request may be silent");
+        check(p.lostMs(suite) == 0 && p.silentMs() == 90, "patience: a running request may be silent");
         p.result(suite);
         check(p.silentMs() == 0, "patience: until its first result");
         p.passed(1110, Patience.Builder.RUNNING);
-        p.fault();
-        check(p.lostMs() == 20 && !p.over(), "patience: a system fault says the time was lost");
+        p.fault(suite);
+        check(p.lostMs(suite) == 20 && !p.over(suite), "patience: a system fault says the time was lost");
         p.passed(1210, Patience.Builder.RUNNING);
-        p.fault();
-        check(p.lostMs() == 50, "patience: one fault takes at most a quarter of it, so a long case gets its four tries: " + p.lostMs());
+        p.fault(suite);
+        check(p.lostMs(suite) == 50, "patience: one fault takes at most a quarter of it, so a long case gets its four tries: " + p.lostMs(suite));
         p.passed(1310, Patience.Builder.RUNNING);
-        p.fault();
+        p.fault(suite);
         p.passed(1410, Patience.Builder.RUNNING);
-        p.fault();
-        check(p.lostMs() == 110 && !p.over(), "patience: four of them");
+        p.fault(suite);
+        check(p.lostMs(suite) == 110 && !p.over(suite), "patience: four of them");
         p.passed(1510, Patience.Builder.RUNNING);
-        p.fault();
-        check(p.over(), "patience: only faults: over");
+        p.fault(suite);
+        check(p.over(suite), "patience: only faults: over");
+        check(p.lostMs(alone) == 0 && !p.over(alone), "patience: but not for the failed cases, which had no turn yet");
+        p.passed(1610, Patience.Builder.RUNNING);
+        p.ended(1610, alone, false);
+        p.passed(1669, Patience.Builder.IDLE);
+        check(p.lostMs(alone) == 119 && !p.over(alone), "patience: their own request in vain counts for them, at most half the limit: " + p.lostMs(alone));
+        p.passed(1670, Patience.Builder.IDLE);
+        check(p.over(alone), "patience: then they are given up too");
+        p.result(alone);
+        check(!p.over(suite) && !p.over(alone), "patience: a result of either phase says that testers work");
 
         p = new Patience(0, 120, 1, 60);
         p.passed(1_439, Patience.Builder.QUEUED);
-        check(!p.over(), "patience: a request may wait in the Builder's queue for 12 times as long");
+        check(!p.over(suite), "patience: a request may wait in the Builder's queue for 12 times as long");
         p.passed(1_440, Patience.Builder.QUEUED);
-        check(p.over() && p.lostMs() == 1_440, "patience: but not for ever: " + p.lostMs());
+        check(p.over(suite) && p.over(alone) && p.lostMs(suite) == 1_440, "patience: but not for ever: " + p.lostMs(suite));
         p.result(suite);
-        check(!p.over(), "patience: a result starts that again too");
+        check(!p.over(suite), "patience: a result starts that again too");
 
         p = new Patience(0, 120, 1, 60);
         int requests = 0;
         long t = 0;
         // every request fails after 1 without a result: 12 of them used to be the end of the whole run
-        while (!p.over()) {
+        while (!p.over(suite)) {
             check(!p.pausing(t, suite), "patience: no pause left at " + t);
             t++;
             p.passed(t, Patience.Builder.RUNNING);
             p.ended(t, suite, false);
             requests++;
-            while (p.pausing(t, suite) && !p.over()) {
+            while (p.pausing(t, suite) && !p.over(suite)) {
                 check(!p.pausing(t, alone), "patience: the other phase does not wait");
                 t++;
                 p.passed(t, Patience.Builder.IDLE);
