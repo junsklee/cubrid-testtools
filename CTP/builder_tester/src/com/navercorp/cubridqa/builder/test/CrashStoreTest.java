@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -56,6 +57,7 @@ public class CrashStoreTest {
             new CrashStoreTest(root).fullDisk();
             new CrashStoreTest(root).tooLittleToDelete();
             new CrashStoreTest(root).afterAStart();
+            new CrashStoreTest(root).otherFileSystem();
             new CrashStoreTest(root).retention();
             new CrashStoreTest(root).restart();
             new CrashStoreTest(root).lostArchives();
@@ -346,6 +348,36 @@ public class CrashStoreTest {
         now.addAndGet(HOUR + 1);
         again.sweep();
         check(archives().isEmpty(), "then it does");
+    }
+
+    /** From another filesystem an archive is copied; the tester's /health does not wait for that. */
+    private void otherFileSystem() throws Exception {
+        Path shm = Paths.get("/dev/shm");
+        if (!Files.isWritable(shm) || Files.getFileStore(shm).equals(Files.getFileStore(home))) {
+            System.out.println("CrashStoreTest: no second filesystem here, skipped");
+            return;
+        }
+        Path far = Files.createTempDirectory(shm, "crash_store_test");
+        try {
+            CrashStore s = store();
+            Case a = crash(s, "r", "/opt/cubrid/core.1", "f()");
+            try (RandomAccessFile f = new RandomAccessFile(far.resolve(a.claim.name + ".tar.gz").toFile(), "rw")) {
+                f.setLength(100L << 20);
+            }
+            Thread t = new Thread(() -> a.crash = s.finish(a.claim, far, true));
+            t.start();
+            int asked = 0;
+            while (t.isAlive()) {
+                s.health();
+                if (t.isAlive()) asked++;
+            }
+            t.join();
+            check(a.crash.getString("kept").equals("full") && Files.size(dir.resolve(a.name + ".tar.gz")) == 100L << 20, "copied: " + a.crash);
+            check(asked > 5, "/health answers meanwhile: " + asked + " times");
+            check(!Files.exists(far.resolve(a.name + ".tar.gz")) && dir.resolve(".regression/names").toFile().list((d, n) -> n.endsWith(".part")).length == 0, "nothing else is left");
+        } finally {
+            SafeIo.deleteDirectory(far.toFile());
+        }
     }
 
     private void retention() throws Exception {

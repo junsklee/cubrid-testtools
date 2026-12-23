@@ -448,28 +448,45 @@ public final class CrashStore {
      * @param from the directory the container wrote the archive to
      * @param full whether it wrote a full archive, as far as it says; without its answer in time it keeps the stacks
      */
-    public synchronized JSONObject finish(Claim c, Path from, boolean full) {
+    public JSONObject finish(Claim c, Path from, boolean full) {
+        Path file = from.resolve(c.name + ".tar.gz");
+        Path part = own.resolve("names").resolve(c.name + ".part");   // what a killed tester leaves goes with the old names
+        String failed = !Files.isRegularFile(file) ? "the container left no archive" + (c.reason.isEmpty() ? "" : "; " + c.reason)
+            : problem();
+        if (failed == null) {
+            // Without the lock: from another filesystem this copies, which takes minutes for a big one, and /health needs the lock
+            try {
+                try {
+                    Files.move(file, part, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.copy(file, part, StandardCopyOption.REPLACE_EXISTING);
+                    Files.delete(file);
+                }
+            } catch (IOException | SecurityException e) {
+                failed = notMoved(c, e);
+                part.toFile().delete();
+            }
+        }
+        return finish(c, part, failed, full);
+    }
+
+    private String notMoved(Claim c, Exception e) {
+        String reason = "the archive could not be moved to " + dir + ": " + e;
+        log.warning("Crash archive " + c.name + ": " + reason);
+        return reason;
+    }
+
+    /** @param failed why there is no part, or null */
+    private synchronized JSONObject finish(Claim c, Path part, String failed, boolean full) {
         release(c);
         long now = clock.getAsLong();
         lastSeen.put(c.run, now);
-        String reason = c.reason;
+        String reason = failed != null ? failed : c.reason;
         String kept = "none";
-        Path file = from.resolve(c.name + ".tar.gz");
-        if (!Files.isRegularFile(file)) {
-            reason = "the container left no archive" + (reason.isEmpty() ? "" : "; " + reason);
-        } else if (problem() != null) {
-            reason = problem;
-        } else {
+        if (failed == null) {
             try {
                 Path to = dir.resolve(c.name + ".tar.gz");
-                try {
-                    Files.move(file, to, StandardCopyOption.ATOMIC_MOVE);
-                } catch (AtomicMoveNotSupportedException e) {
-                    Path part = own.resolve(c.name + ".part");
-                    Files.copy(file, part, StandardCopyOption.REPLACE_EXISTING);
-                    Files.move(part, to, StandardCopyOption.ATOMIC_MOVE);
-                    Files.delete(file);
-                }
+                Files.move(part, to, StandardCopyOption.ATOMIC_MOVE);
                 Kept k = new Kept();
                 k.name = c.name;
                 k.run = c.run;
@@ -483,8 +500,7 @@ public final class CrashStore {
                 Files.write(index, (k.toJson() + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
                 kept = k.full ? "full" : "stacks";
             } catch (IOException | SecurityException e) {
-                reason = "the archive could not be moved to " + dir + ": " + e;
-                log.warning("Crash archive " + c.name + ": " + reason);
+                reason = notMoved(c, e);
             }
         }
         JSONArray list = new JSONArray();
