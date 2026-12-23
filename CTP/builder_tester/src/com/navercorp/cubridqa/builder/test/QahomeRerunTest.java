@@ -83,7 +83,7 @@ public class QahomeRerunTest {
             timing.pauseMs = 20;
             timing.maxPauseMs = 100;
             timing.testerCheckMs = 60_000;
-            timing.infraWaitMs = 2_000;
+            timing.infraWaitMs = 60_000;
             timing.progressMs = 60_000;
         }
 
@@ -227,13 +227,14 @@ public class QahomeRerunTest {
             check(r.go() == QahomeRunner.Outcome.DONE, "done");
             check(r.verdicts().get("pass").startsWith("ERROR the package http") && r.verdicts().get("fail").endsWith("is not there: HTTP 404"),
                 "a package that is gone: " + r.verdicts());
-            check((System.nanoTime() - t) / 1_000_000 < 1_500 && r.builder.bodies.isEmpty(), "is known at once");
+            check((System.nanoTime() - t) / 1_000_000 < 30_000 && r.builder.bodies.isEmpty(), "is known at once");
         } finally {
             r.stop();
         }
         r = new Rerun("rerun_9_away", Arrays.asList("pass"));
         try {
             r.builder.packageCode = 503;
+            r.timing.infraWaitMs = 1_000;
             check(r.go() == QahomeRunner.Outcome.DONE && r.verdicts().get("pass").endsWith("is not there: HTTP 503") && r.log().contains("waiting for the package"),
                 "a store that is away is waited for first: " + r.verdicts());
         } finally {
@@ -262,6 +263,7 @@ public class QahomeRerunTest {
         r = new Rerun("rerun_9_notester", Arrays.asList("pass"));
         try {
             r.builder.testers = "error";
+            r.timing.infraWaitMs = 2_000;
             check(r.go() == QahomeRunner.Outcome.DONE && r.verdicts().get("pass").startsWith("ERROR no usable tester for 2.0 s"),
                 "no tester: " + r.verdicts());
         } finally {

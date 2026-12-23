@@ -123,6 +123,8 @@ public class QahomeRunnerTest {
         final AtomicInteger ids = new AtomicInteger();
         final AtomicInteger executions = new AtomicInteger();
         volatile long caseMs = 2;
+        /** An alone request goes on until it is cancelled. */
+        volatile boolean aloneHangs;
         /** The answer for a HEAD of the package, and a refusal of the plan (HTTP 400), or null. */
         volatile int packageCode = 200;
         volatile String planRefused;
@@ -152,7 +154,7 @@ public class QahomeRunnerTest {
 
             void work() {
                 try {
-                    while (hangs && !cancel) Thread.sleep(5);
+                    while ((hangs || alone && aloneHangs) && !cancel) Thread.sleep(5);
                     for (String t : tests) {
                         if (cancel || fails != null) break;
                         if (neverPlaced.contains(name(t))) {
@@ -401,7 +403,7 @@ public class QahomeRunnerTest {
             timing.pauseMs = 20;
             timing.maxPauseMs = 100;
             timing.testerCheckMs = 60_000;
-            timing.infraWaitMs = 3_000;
+            timing.infraWaitMs = 60_000;   // a test that is about its end sets less; the others must pass on a busy machine too
             timing.aloneBudgetMs = cfg.aloneBudgetMinutes == 0 ? 0 : 60_000;
             timing.progressMs = 60_000;
             timing.writePauseMs = 5;
@@ -583,7 +585,6 @@ public class QahomeRunnerTest {
         Run r = new Run("msg-fails", new Properties());
         try {
             r.builder.failSuite.set(15);
-            r.timing.infraWaitMs = 60_000; // 15 requests with their pauses, also on a busy machine
             QahomeRunner.Outcome o = r.go();
             check(o == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "requests fail: then every case has its row: " + o + " " + r.items());
             check(r.main().get("comment") == null || String.valueOf(r.main().get("comment")).isEmpty(), "requests fail: nothing to say in the end: "
@@ -598,13 +599,13 @@ public class QahomeRunnerTest {
         Run r = new Run("msg-nothing", new Properties());
         try {
             r.builder.failSuite.set(Integer.MAX_VALUE);
-            r.timing.infraWaitMs = 1_500;
+            r.timing.infraWaitMs = 2_500;
             long start = System.currentTimeMillis();
             QahomeRunner.Outcome o = r.go();
             long took = System.currentTimeMillis() - start;
-            check(o == QahomeRunner.Outcome.NOTHING_TESTED && took >= 1_400 && took < 6_000, "nothing runs: given up after infra_wait_minutes: " + o + " " + took);
+            check(o == QahomeRunner.Outcome.NOTHING_TESTED && took >= 2_400 && took < 30_000, "nothing runs: given up after infra_wait_minutes: " + o + " " + took);
             int sent = r.builder.requests.size();
-            check(sent >= 5 && sent <= 25, "nothing runs: the requests come with pauses: " + sent);
+            check(sent >= 5 && sent <= 40, "nothing runs: the requests come with pauses: " + sent);
             String comment = String.valueOf(r.main().get("comment"));
             check(comment.startsWith("NOT IMPORTED: no case could be tested\n6 case(s) could not be tested") && comment.contains("package download failed: HTTP 503"),
                 "nothing runs: the comment has the reason: " + comment);
@@ -618,7 +619,7 @@ public class QahomeRunnerTest {
         Run r = new Run("msg-alone", new Properties());
         try {
             r.builder.failAlone.set(Integer.MAX_VALUE);
-            r.timing.infraWaitMs = 1_000;
+            r.timing.infraWaitMs = 4_000;
             QahomeRunner.Outcome o = r.go();
             Map<String, String> expected = new TreeMap<>(EXPECTED);
             expected.put("flaky", "NOK/0/N/N");
@@ -632,6 +633,7 @@ public class QahomeRunnerTest {
         }
         // one case of the suite is left that nobody can run: the failed cases do not wait for it
         r = new Run("msg-leftover", new Properties());
+        r.timing.infraWaitMs = 8_000;
         try {
             r.builder.plan.add("lost");
             r.builder.neverPlaced.add("lost");
@@ -721,7 +723,7 @@ public class QahomeRunnerTest {
         // the time runs out while the alone request is going: it is cancelled, its cases recorded from their first run
         Run r = new Run("msg-budget-out", new Properties());
         r.timing.aloneBudgetMs = 1;
-        r.builder.caseMs = 400;
+        r.builder.aloneHangs = true;
         budget(r, true);
     }
 
@@ -768,6 +770,7 @@ public class QahomeRunnerTest {
             r.builder.testers = "error";
             r.timing.infraWaitMs = 300;
             QahomeRunner.Outcome o = r.go();
+            r.timing.infraWaitMs = 60_000;
             check(o == QahomeRunner.Outcome.STOPPED, "no tester: stopped, so that the script starts it again: " + o);
             check(r.main() == null && r.db.table("shell_items").isEmpty(), "no tester: nothing in QAHome");
             check(r.log().contains("no usable tester") && r.report().contains("\nWhy: no usable tester for "), "no tester: log and report say why: " + r.report());

@@ -91,8 +91,8 @@ public class RunnerTroubleTest {
             for (int i = 1; i <= 12; i++) r.builder.plan.add(String.format("pass_%02d", i));
             for (int i = 11; i <= 20; i++) r.builder.plan.add(String.format("flaky_%02d", i));
             for (int i = 21; i <= 50; i++) r.builder.plan.add(String.format("pass_%02d", i));
-            r.builder.caseMs = 10;
-            r.timing.aloneBudgetMs = 1_500;       // 18 failed cases need 18 x 10 ms; the suite takes longer than the rest
+            r.builder.caseMs = 40;
+            r.timing.aloneBudgetMs = 2_300;       // 18 failed cases need 18 x 40 ms; the suite takes longer than the rest
             r.builder.interruptAfter.set(20);
             r.builder.onAccept = () -> {
                 if (r.builder.requests.size() == 1) r.builder.refuse.set(2);
@@ -119,7 +119,7 @@ public class RunnerTroubleTest {
             whole(r, r.go(), "a dead tester");
             int with = 0;
             for (JSONObject b : r.builder.bodies) if (testers(b).contains("10.0.0.2:8090")) with++;
-            check(with == 2 && System.currentTimeMillis() - t < 5_000, "a dead tester: named by the first request and the one that was refused only: " + with);
+            check(with == 2 && System.currentTimeMillis() - t < 30_000, "a dead tester: named by the first request and the one that was refused only: " + with);
             check(r.report().contains("\nLeft out 10.0.0.2:8090: does not answer"), "a dead tester: the report names it: " + r.report());
         } finally {
             r.stop();
@@ -184,7 +184,7 @@ public class RunnerTroubleTest {
         try {
             r.builder.unplacedIsError = true;
             r.builder.neverPlaced.add("fail");
-            r.timing.infraWaitMs = 2_000;
+            r.timing.infraWaitMs = 8_000;
             QahomeRunner.Outcome o = r.go();
             Map<String, String> expected = healthy(r);
             expected.remove("fail");
@@ -202,7 +202,7 @@ public class RunnerTroubleTest {
             String what = known ? "left behind: a request" : "left behind: a request whose answer got lost";
             QahomeRunnerTest.Run r = run("msg-behind-" + known);
             try {
-                r.timing.infraWaitMs = 600;
+                r.timing.infraWaitMs = 3_000;
                 r.builder.hang.set(1);
                 r.builder.removeAway = true;
                 if (known) r.builder.onAccept = () -> r.builder.away = true;
@@ -290,7 +290,7 @@ public class RunnerTroubleTest {
             QahomeRunner.Outcome o = r.go();
             check(o == QahomeRunner.Outcome.STOPPED && r.report().contains("\nWhy: QAHome's database is away: creating shell_main: "), "database away at the start: stopped, not dropped: " + o);
             r.db.away = false;
-            r.timing.infraWaitMs = 3_000;
+            r.timing.infraWaitMs = 60_000;
             whole(r, r.go(), "database away at the start, the next start");
         } finally {
             r.stop();
@@ -298,7 +298,7 @@ public class RunnerTroubleTest {
         // the commit of shell_main goes through, its answer is lost, and the database stays away
         QahomeRunnerTest.Run lost = run("msg-db-lost");
         try {
-            lost.timing.infraWaitMs = 200;
+            lost.timing.infraWaitMs = 3_000;
             lost.db.breakAt(7, true);   // find, insert shell_main, its id, its numbers, two skipped rows, commit
             lost.db.refuse = (sql, params) -> {
                 if (sql.startsWith("insert into shell_items")) lost.db.away = true;   // no new connection from here on
@@ -308,7 +308,7 @@ public class RunnerTroubleTest {
             check(o == QahomeRunner.Outcome.STOPPED && lost.db.table("shell_main").size() == 1, "a lost answer: stopped, and the row is there: " + o + " " + lost.db.table("shell_main"));
             lost.db.refuse = null;
             lost.db.away = false;
-            lost.timing.infraWaitMs = 3_000;
+            lost.timing.infraWaitMs = 60_000;
             o = lost.go();
             check(o == QahomeRunner.Outcome.IMPORTED && lost.db.table("shell_main").size() == 1, "a lost answer: the next start takes that row: " + o);
             check(lost.items().equals(healthy(lost)), "a lost answer: the rows: " + lost.items());
@@ -403,10 +403,10 @@ public class RunnerTroubleTest {
             r.importWorks = true;
             r.imports.set(0);
             r.builder.testers = "error";
-            r.timing.infraWaitMs = 10_000;
+            r.timing.infraWaitMs = 60_000;
             long t = System.currentTimeMillis();
             whole(r, r.go(), "only the import left");
-            check(System.currentTimeMillis() - t < 3_000, "only the import left: no waiting for testers");
+            check(System.currentTimeMillis() - t < 30_000, "only the import left: no waiting for testers");
         } finally {
             r.stop();
         }
@@ -424,7 +424,7 @@ public class RunnerTroubleTest {
             QahomeRunnerTest.Run r = run("msg-why-" + a[0]);
             try {
                 boolean missing = a[0].equals("404");
-                r.timing.infraWaitMs = missing ? 20_000 : 500;
+                r.timing.infraWaitMs = missing ? 60_000 : 500;
                 r.timing.packageWaitMs = 100;
                 if (a[0].equals("plan")) r.builder.planRefused = "testcase commit 0123456789 is not in the repository";
                 else r.builder.packageCode = Integer.parseInt(a[0]);
@@ -432,7 +432,7 @@ public class RunnerTroubleTest {
                 QahomeRunner.Outcome o = r.go();
                 t = System.currentTimeMillis() - t;
                 check(o.name().equals(a[1]) && r.report().contains("\nOutcome: " + o + " (exit " + o.code + ")\nWhy: " + a[2]), a[0] + ": " + o + ": " + r.report());
-                check(missing ? t < 10_000 : !a[0].equals("503") || t >= 500, a[0] + ": a package that is not there is not waited for as long as a store that is away: " + t + " ms");
+                check(missing ? t < 30_000 : !a[0].equals("503") || t >= 500, a[0] + ": a package that is not there is not waited for as long as a store that is away: " + t + " ms");
             } finally {
                 r.stop();
             }
