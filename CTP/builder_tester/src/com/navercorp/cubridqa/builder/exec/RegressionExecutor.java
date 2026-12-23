@@ -468,6 +468,7 @@ public final class RegressionExecutor {
             return TestStatus.ENVIRONMENT_ERROR.getValue();
         }
         metrics.dockerImage(image);
+        a.image = image;
 
         // CTP and the case's checkout. Another CTP than the run's could change the verdict: no fallback here
         try {

@@ -304,6 +304,7 @@ public class RegressionExecutorTest {
         check(seen.getString("fault").startsWith("testcase checkout failed: ") && !seen.getBoolean("caseRan")
             && answer.getString("status").equals("environment_error"), "a system fault: " + answer);
         check(!Files.exists(dir.resolve("name")), "no container ran");
+        check(!seen.optString("image").isEmpty(), "the answer names the image of the build: " + seen);
     }
 
     /** The run names its CTP commit; a commit the tester's own configuration pins would judge its cases by other rules. */

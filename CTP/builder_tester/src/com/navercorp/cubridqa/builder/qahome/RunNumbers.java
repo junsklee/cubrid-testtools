@@ -7,11 +7,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * What a run took, for its report: per phase the time and how many cases ran at once; per tester its results, its
- * system faults, the least free disk space and the longest wait for the disk that a case saw; and why cases had
+ * system faults, the least free disk space and the longest wait for the disk that a case saw, and whether the
+ * testers' cases ran in the same test image (docker_test_image is a tag that moves); and why cases had
  * system faults: reasons that differ in their numbers only count as one, in the words of the first. Counted from
  * the ledger's entries, so a restarted runner reports the whole run.
  */
@@ -31,6 +34,8 @@ final class RunNumbers {
         int stopped;
         long freeMb = -1;
         long syncMs;
+        /** The first digits of the ids of the test images its cases ran in. */
+        final Set<String> images = new TreeSet<>();
     }
 
     private static final class Reason {
@@ -69,6 +74,8 @@ final class RunNumbers {
             if (free >= 0) t.freeMb = t.freeMb < 0 ? free : Math.min(t.freeMb, free);
             t.syncMs = Math.max(t.syncMs, health.optLong("diskSyncMaxMs"));
         }
+        String image = seen == null ? "" : seen.optString("image");
+        if (!image.isEmpty()) t.images.add(image.replaceFirst(".*_", ""));
         if (fault != null) {
             t.faults++;
             String text = fault.replaceAll("\\s+", " ");
@@ -93,6 +100,16 @@ final class RunNumbers {
             if (t.stopped > 0) b.append(", ").append(t.stopped).append(" case(s) stopped for memory and run again");
             if (t.freeMb >= 0) b.append("; least free disk ").append(t.freeMb).append(" MB");
             b.append("; longest wait for the disk ").append(t.syncMs).append(" ms\n");
+        }
+        Set<String> images = new TreeSet<>();
+        StringBuilder where = new StringBuilder();
+        for (Map.Entry<String, Tester> e : testers.entrySet()) {
+            if (e.getValue().images.isEmpty()) continue;
+            images.addAll(e.getValue().images);
+            where.append(where.length() == 0 ? "" : ", ").append(e.getKey()).append(' ').append(String.join(" and ", e.getValue().images));
+        }
+        if (images.size() > 1) {
+            b.append("Configuration: the cases ran in different test images (docker_test_image of the testers): ").append(where).append('\n');
         }
         List<Reason> why = new ArrayList<>(reasons.values());
         why.sort((x, y) -> y.count - x.count);

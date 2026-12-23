@@ -48,6 +48,7 @@ public class QahomeRunnerTest {
         root = Files.createTempDirectory("qahome_runner_test").toFile();
         try {
             normal();
+            images();
             crashes();
             budget();
             onlyFaults();
@@ -88,6 +89,8 @@ public class QahomeRunnerTest {
         volatile java.util.function.IntFunction<JSONObject[]> disks;
         final AtomicInteger looks = new AtomicInteger();
         volatile boolean onlyFaults;
+        /** The second tester was started later and pulled a newer test image. */
+        volatile boolean newerImage;
         final AtomicInteger faultsGiven = new AtomicInteger();
         /** The next n requests are taken, but their answer gets lost. */
         final AtomicInteger loseAnswers = new AtomicInteger();
@@ -217,6 +220,7 @@ public class QahomeRunnerTest {
 
         JSONObject result(String n, boolean alone, String host) {
             JSONObject seen = new JSONObject().put("caseRan", true).put("console", "console of " + n).put("timedOut", false)
+                .put("image", "cubrid-test:d0cfb4d_store_release_" + (newerImage && host.equals("10.0.0.2") ? "e10b234d3efd" : "de3c567712fd"))
                 .put("elapseMs", 1000).put("fault", "").put("health", new JSONObject().put("diskFreeMinMb", 5000).put("diskSyncMaxMs", 30))
                 .put("address", new JSONObject().put("host", host).put("port", 22).put("user", "qa"));
             if (n.startsWith("killer")) {
@@ -549,6 +553,7 @@ public class QahomeRunnerTest {
                 && report.contains("\nOn 10.0.0.1:8090: 9 results, 1 system faults; least free disk 5000 MB; longest wait for the disk 30 ms\n")
                 && report.contains("\nOn 10.0.0.2:8090: 1 results, 0 system faults; ")
                 && report.contains("\nSystem fault, 1x: free disk space fell to 10 MB\n"), "normal: the numbers: " + report);
+            check(!report.contains("Configuration: "), "normal: one test image, no word about it");
             // the same message again: nothing more is written, no second import
             int rows = r.db.table("shell_items").size();
             QahomeRunner.Outcome again = r.go();
@@ -769,6 +774,19 @@ public class QahomeRunnerTest {
             check(String.valueOf(r.main().get("comment")).contains("3 failed case(s) were not run alone"), "budget 0: the comment says so: "
                 + r.main().get("comment"));
             check(!cancelled || r.builder.removed.size() == 1, "budget out: the alone request is cancelled: " + r.builder.removed);
+        } finally {
+            r.stop();
+        }
+    }
+
+    /** docker_test_image is a tag that moves: a tester that started later may run its cases in another system. */
+    static void images() throws Exception {
+        Run r = new Run("msg-images", new Properties());
+        try {
+            r.builder.newerImage = true;
+            QahomeRunner.Outcome o = r.go();
+            check(o == QahomeRunner.Outcome.IMPORTED && r.report().contains("\nConfiguration: the cases ran in different test images "
+                + "(docker_test_image of the testers): 10.0.0.1:8090 de3c567712fd, 10.0.0.2:8090 e10b234d3efd\n"), "images: the report names them: " + r.report());
         } finally {
             r.stop();
         }

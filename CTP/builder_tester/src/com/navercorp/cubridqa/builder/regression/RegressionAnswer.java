@@ -53,6 +53,8 @@ public final class RegressionAnswer {
     public String sshUser;
     public String tester;
     public String container;
+    /** The image of the build; its name ends with the first digits of the id of the test image it was made from. */
+    public String image;
     /** Core files the case left; -1 when the after-case check did not start. */
     public int coresFound = -1;
     /** What became of each crash CTP's check found in the case or after it (CaseCrashes.toJson), or null. */
@@ -180,6 +182,9 @@ public final class RegressionAnswer {
         }
         if (container != null) {
             o.put("container", container);
+        }
+        if (image != null) {
+            o.put("image", image);
         }
         if (coresFound >= 0) {
             o.put("coresFound", coresFound);
