@@ -538,6 +538,8 @@ public class FaultsE2E extends LabClient {
             if (conf.isFile() && !read(conf).trim().endsWith("regression_finish_minutes=3")) lab("tester", "stop", String.valueOf(n));
             else if (up("tester" + n)) usual.add("tester" + n);
         }
+        // a tester that has just come back still clears up after its old case
+        for (int i = 0; i < 40 && !caseDirs().isEmpty(); i++) Thread.sleep(500);
         check(caseDirs().isEmpty(), "no case directory is left: " + caseDirs());
     }
 

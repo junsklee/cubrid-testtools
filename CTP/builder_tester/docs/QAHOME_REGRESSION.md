@@ -79,15 +79,16 @@ new `regression` object behaves exactly as before.
 
 | Part | What it is |
 |---|---|
-| `common/ext/run_shell_docker.sh` | Called like `run_shell.sh` (`YES` in continue mode; both modes do the same). Starts `qahome_runner.jar` with `conf/shell_docker.conf`, starts it again when it stopped with work left, logs to `result/shell_docker/current_runtime_logs/runtime.log`, mails the report to `owner_email` through CTP's `run_mail_send` when the run needs a look or could not start |
+| `common/ext/run_shell_docker.sh` | Called like `run_shell.sh` (`YES` in continue mode; both modes do the same). Starts `qahome_runner.jar` with `conf/shell_docker.conf`, starts it again when it stopped with work left, keeps the run's log (`runner.log`; the newest run's is also `result/shell_docker/current_runtime_logs/runtime.log`), mails the report to `owner_email` through CTP's `run_mail_send` when the run needs a look or could not start |
 | `qahome/build_runner.sh` | Builds `qahome_runner.jar`: package `builder.qahome` and org.json, nothing else. The controller's CTP (`develop`) has no `builder_tester` |
 | `qahome/conf/shell_docker.conf` | The settings: Builder, testers, CTP's `feedback_db_*` and import URL, the case set, the rules of section 4, what each request says |
 | `BuilderRun` | What a daily run and a re-run (section 11) share: following requests, submissions, the ledger, giving up. `RunnerConfig` (configuration and message), `BuilderClient` (the Builder's calls), `Judge`, `RunState`, `RunLedger` (section 4 and the ledger), `Patience` (when to give up) |
 | `QahomeRunner` | The daily run. `CrashReport` (section 8), `QahomeWriter`, `WriteQueue` (section 7) |
 | `QahomeRerun` | A re-run (section 11): verdicts and files instead of rows |
 
-A run's directory holds `run.jsonl` (the ledger), `lock`, `report.txt`, `message.env` (what `--resume` needs)
-and `no_open_requests` (a mark: nothing of the run is left at the Builder). Every fact goes to the ledger
+A run's directory (`result/shell_docker/<message id>`) holds `run.jsonl` (the ledger), `lock`, `report.txt`,
+`runner.log`, `message.env` (what `--resume` needs) and `no_open_requests` (a mark: nothing of the run is left at
+the Builder). Every fact goes to the ledger
 before the runner acts on it, so a runner killed at any moment and started again for the same message goes
 on with the same `shell_main` and the same Builder requests. The rules it adds:
 
@@ -110,6 +111,10 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
   controller for ever. At a limit the run gives up (section 5).
 - **A refused submission** makes the runner look at the testers at once: the Builder refuses a request when one
   of its testers does not answer, and without that one the others can go on.
+- **The package.** The message comes after the upload, so a store that says it does not have the package (HTTP
+  4xx) is asked for 10 minutes only; one that is away, for `infra_wait_minutes`.
+- **Code coverage.** Those messages (`BUILD_TYPE=coverage`) come through the same queue. They are refused with a
+  mail: as a normal run they would hide the day's results, and coverage needs CTP's own runner on a VM.
 - **Pauses.** After a request that brought nothing the next one of that phase waits 5 s, then 10 s, and so
   on up to 5 minutes. A request that is silent for `case_timeout_minutes` + 240 minutes is cancelled.
 - **A case no request places** is given up after `3 x infra_max_tries` requests that ended `done` without

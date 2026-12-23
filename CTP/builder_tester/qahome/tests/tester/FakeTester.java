@@ -10,6 +10,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -30,8 +31,10 @@ final class FakeTester {
     /** By "run path"; testers of one check share it. */
     final Map<String, AtomicInteger> attempts;
     final AtomicInteger cases = new AtomicInteger();
-    /** Tests at once, in its own words. */
+    /** Tests at once, in its own words; with more than 4 it is a machine that never runs short. */
     volatile int slots = 4;
+    /** Per path: Long.MAX_VALUE while the case is here, then when it was answered. */
+    final Map<String, Long> answered = new ConcurrentHashMap<>();
     /** The /test requests as they came. */
     final List<JSONObject> requests = new CopyOnWriteArrayList<>();
     final List<String> cancelled = new CopyOnWriteArrayList<>();
@@ -51,8 +54,9 @@ final class FakeTester {
             .put("nodeId", node).put("status", "healthy").put("executionMode", "docker")
             .put("concurrency", new JSONObject().put("max", slots).put("maxWhileHeavy", slots).put("maxAfterHeavy", slots).put("activeLimit", slots)
                 .put("running", 0).put("queued", 0))
-            .put("capacity", new JSONObject().put("cpu_millicores", 8_000L).put("mem_bytes", 16L << 30)
-                .put("io_read_bytes_per_sec", 500L << 20).put("io_write_bytes_per_sec", 500L << 20).put("iops", 20_000L).put("net_bytes_per_sec", 125L << 20))
+            .put("capacity", new JSONObject().put("cpu_millicores", 8_000L * size()).put("mem_bytes", (16L << 30) * size())
+                .put("io_read_bytes_per_sec", (500L << 20) * size()).put("io_write_bytes_per_sec", (500L << 20) * size()).put("iops", 20_000L * size())
+                .put("net_bytes_per_sec", (125L << 20) * size()))
             .put("utilization_reserved", new JSONObject().put("cpu_millicores", 0L).put("mem_bytes", 0L).put("io_read_bytes_per_sec", 0L)
                 .put("io_write_bytes_per_sec", 0L).put("iops", 0L).put("net_bytes_per_sec", 0L))
             .put("regression", new JSONObject().put("tester", node).put("diskOk", true).put("cores", new JSONObject().put("ok", true))
@@ -74,15 +78,21 @@ final class FakeTester {
         server.start();
     }
 
+    private long size() {
+        return slots > 4 ? 1_000 : 1;
+    }
+
     private void test(HttpExchange ex, Case outcomes) throws IOException {
         JSONObject req = new JSONObject(body(ex));
         requests.add(req);
         String test = req.optString("testName", req.optString("testKey"));
         String name = test.replaceAll(".*/", "").replaceAll("\\.sh$", "");
+        String path = req.optString("testKey", test);
         JSONObject asked = req.optJSONObject("regression");
         String run = asked == null ? "?" : asked.optString("run");
-        int attempt = attempts.computeIfAbsent(run + " " + test, k -> new AtomicInteger()).incrementAndGet();
+        int attempt = attempts.computeIfAbsent(run + " " + path, k -> new AtomicInteger()).incrementAndGet();
         cases.incrementAndGet();
+        answered.put(path, Long.MAX_VALUE);
         try {
             Thread.sleep(caseMs);
         } catch (InterruptedException e) {
@@ -106,6 +116,7 @@ final class FakeTester {
                 reply.put("status", "OK".equals(o) ? "pass" : "fail").put("regression", seen.put("result", name + "-1 : " + o + "\n"));
         }
         extra.add(name, req, reply.getJSONObject("regression"));
+        answered.put(path, System.currentTimeMillis());
         send(ex, 200, reply);
     }
 

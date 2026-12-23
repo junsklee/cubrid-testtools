@@ -33,6 +33,7 @@ public class RunnerE2E {
     static String builderUrl, runScript, ctpHome, dbUrl, qahomeUrl, jar, tcCommit;
     static File work;
     static String pkgUrl;
+    static HttpServer store;
     static final List<FakeTester> testers = new ArrayList<>();
 
     /** Outcome by the case's name and its attempt in the run: [first attempt, later attempts]. */
@@ -69,7 +70,8 @@ public class RunnerE2E {
         System.exit(failures == 0 ? 0 : 1);
     }
 
-    static void run(String[] args) throws Exception {
+    /** The arguments, and a store that has every package. */
+    static void connect(String[] args) throws IOException {
         builderUrl = "http://127.0.0.1:" + args[0];
         runScript = args[1];
         ctpHome = args[2];
@@ -78,7 +80,7 @@ public class RunnerE2E {
         qahomeUrl = args[5];
         jar = args[6];
         tcCommit = args[7];
-        HttpServer store = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        store = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         store.createContext("/", ex -> {
             ex.sendResponseHeaders(200, -1);
             ex.close();
@@ -86,6 +88,10 @@ public class RunnerE2E {
         store.start();
         // the daily message names the installer; the runner takes the .tar.gz beside it
         pkgUrl = "http://127.0.0.1:" + store.getAddress().getPort() + "/CUBRID-" + BUILD + "-Linux.x86_64.sh";
+    }
+
+    static void run(String[] args) throws Exception {
+        connect(args);
         Map<String, AtomicInteger> attempts = new ConcurrentHashMap<>();
         for (int i = 0; i < 2; i++) testers.add(new FakeTester(attempts, 1_200, (name, attempt, request) -> outcome(name, attempt)));
         prepareDb();
