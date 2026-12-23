@@ -41,7 +41,7 @@ public class BuilderCheck {
     static final class FakeTester {
         final HttpServer server;
         final String node;
-        volatile String mode = "ok";        // ok | fault
+        volatile String mode = "ok";        // ok | fault | hangup
         volatile long caseMs = 300;
         final AtomicInteger running = new AtomicInteger();
         final AtomicInteger maxRunning = new AtomicInteger();
@@ -78,6 +78,10 @@ public class BuilderCheck {
                     long until = System.currentTimeMillis() + caseMs;
                     while (System.currentTimeMillis() < until && !cancelled.contains(id)) {
                         Thread.sleep(20);
+                    }
+                    if ("hangup".equals(mode)) {
+                        ex.close();
+                        return;
                     }
                     JSONObject reply;
                     if (cancelled.contains(id)) {
@@ -153,6 +157,7 @@ public class BuilderCheck {
             sentTwice(a, b, pkg);
             quiet(a, pkg);
             quarantine(a, b, pkg);
+            hangup(a, b, pkg);
             lease(a, b, pkg);
             restart(a, b, pkg);
         } finally {
@@ -321,6 +326,26 @@ public class BuilderCheck {
             if (t.getString("node").equals(b.node)) resting = t.getInt("restingSeconds") > 0 && t.getInt("faults") == 3;
         }
         check(resting, "/results says the faulty tester rests: " + testers);
+        b.mode = "ok";
+    }
+
+    /** The connection breaks before the answer. Java would send the case to the tester a second time by itself. */
+    static void hangup(FakeTester a, FakeTester b, String pkg) throws Exception {
+        a.mode = "ok"; b.mode = "hangup"; a.caseMs = 300; b.caseMs = 100;
+        String id = call("POST", "/build", request(pkg, cases(8), java.util.Arrays.asList(a, b), 1, 30)).getString("taskId");
+        JSONArray entries = (JSONArray) follow(id, 60_000)[0];
+        int faults = 0;
+        String why = "";
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject e = entries.getJSONObject(i);
+            if (e.getString("node").equals(b.node)) {
+                faults++;
+                why = e.getJSONObject("result").optString("message");
+            }
+        }
+        int toB = b.perRequest.getOrDefault(id, 0);
+        check(entries.length() == 8 && faults > 0 && toB == faults, "a broken connection: each case went there once: " + faults
+            + " faults, " + toB + " sent (" + why + ")");
         b.mode = "ok";
     }
 

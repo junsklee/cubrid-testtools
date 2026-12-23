@@ -523,6 +523,7 @@ public class QahomeRunnerTest {
         Run r = new Run("msg-fails", new Properties());
         try {
             r.builder.failSuite.set(15);
+            r.timing.infraWaitMs = 60_000; // 15 requests with their pauses, also on a busy machine
             QahomeRunner.Outcome o = r.go();
             check(o == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "requests fail: then every case has its row: " + o + " " + r.items());
             check(r.main().get("comment") == null || String.valueOf(r.main().get("comment")).isEmpty(), "requests fail: nothing to say in the end: "

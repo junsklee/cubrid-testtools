@@ -2693,7 +2693,10 @@ public class BuilderTask {
                 // A connection that cannot even be opened means the test never reached the tester:
                 // it is restarting (a deploy) or briefly down. Wait for it rather than report every
                 // test sent meanwhile as an error (a restart once cost a request 29 of them).
-                long connectDeadline = System.currentTimeMillis() + TESTER_CONNECT_RETRY_MS;
+                byte[] requestBody = testRequest.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                long connectRetryMs = regression == null ? TESTER_CONNECT_RETRY_MS
+                    : Math.min(TESTER_CONNECT_RETRY_MS, TimeUnit.SECONDS.toMillis(config.getRegressionTesterLostSeconds()));
+                long connectDeadline = System.currentTimeMillis() + connectRetryMs;
                 while (true) {
                     conn = (HttpURLConnection) url.openConnection();
                     inflightConnections.add(conn);
@@ -2702,6 +2705,11 @@ public class BuilderTask {
                     conn.setDoOutput(true);
                     conn.setConnectTimeout(5000);
                     conn.setReadTimeout(readTimeoutMs);
+                    if (regression != null) {
+                        // Java sends a POST a second time by itself when the connection breaks before the
+                        // answer: the tester would run the case twice. Not in this mode; the runner repeats it.
+                        conn.setFixedLengthStreamingMode(requestBody.length);
+                    }
                     try {
                         conn.connect();
                         break;
@@ -2725,7 +2733,7 @@ public class BuilderTask {
                     watched = testerWatch.sent(host + ":" + port, conn::disconnect);
                 }
                 try (OutputStream os = conn.getOutputStream()) {
-                    os.write(testRequest.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    os.write(requestBody);
                 }
 
                 httpStatus = conn.getResponseCode();

@@ -132,6 +132,8 @@ public class FaultsE2E extends LabClient {
         sh("docker", "rm", "-f", c);
         r.end("a tester gone for good");
         check(r.nodes("where test_result is not null and case_file like '%/" + caseOf(c) + ".sh'").equals("[2]"), "its case " + caseOf(c) + " ran on tester 2");
+        lab("tester", "start", "1"); // the host is back: its tester clears away what the case left (repair() looks)
+        waitFor("the dead tester's case directory is gone", 30, () -> caseDirs().isEmpty());
     }
 
     /** The host of tester 1 stands still without closing a connection, as after a power loss; later it is back. */
@@ -523,7 +525,10 @@ public class FaultsE2E extends LabClient {
             if (conf.isFile() && !read(conf).trim().endsWith("regression_finish_minutes=3")) lab("tester", "stop", String.valueOf(n));
             else if (up("tester" + n)) usual.add("tester" + n);
         }
-        String dirs = sh("bash", "-c", "ls -d " + lab + "/tester[12]/work/test_* 2>/dev/null || true").trim();
-        check(dirs.isEmpty(), "no case directory is left: " + dirs);
+        check(caseDirs().isEmpty(), "no case directory is left: " + caseDirs());
+    }
+
+    static String caseDirs() throws Exception {
+        return sh("bash", "-c", "ls -d " + lab + "/tester[12]/work/test_* 2>/dev/null || true").trim();
     }
 }

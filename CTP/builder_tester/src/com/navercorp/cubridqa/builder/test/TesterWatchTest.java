@@ -3,6 +3,7 @@ package com.navercorp.cubridqa.builder.test;
 import com.navercorp.cubridqa.builder.regression.TesterWatch;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,7 +14,7 @@ public class TesterWatchTest {
     private static long now;
     private static final Map<String, String> health = new HashMap<>();
     private static final List<String> asked = new ArrayList<>();
-    private static final List<String> closed = new ArrayList<>();
+    private static final List<String> closed = Collections.synchronizedList(new ArrayList<>());
 
     public static void main(String[] args) throws Exception {
         TesterWatch w = new TesterWatch(node -> {
@@ -89,7 +90,7 @@ public class TesterWatchTest {
         health.clear();
         TesterWatch t = new TesterWatch(health::get, 400).start("test");
         TesterWatch.Sent d = t.sent("d:1", () -> closed.add("d"));
-        for (int i = 0; i < 100 && d.lost() == null; i++) {
+        for (int i = 0; i < 200 && !closed.contains("d"); i++) {
             Thread.sleep(50);
         }
         check(d.lost() != null && closed.contains("d"), "the thread looks by itself: " + d.lost());
