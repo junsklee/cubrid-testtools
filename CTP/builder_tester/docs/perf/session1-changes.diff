@@ -1,0 +1,1428 @@
+diff --git a/CTP/builder_tester/bench/cases/adhoc_shell.sh b/CTP/builder_tester/bench/cases/adhoc_shell.sh
+new file mode 100644
+index 00000000..a6e8f9d1
+--- /dev/null
++++ b/CTP/builder_tester/bench/cases/adhoc_shell.sh
+@@ -0,0 +1,19 @@
++#!/bin/sh
++# Benchmark B1: what a typical ad-hoc shell request runs (modelled on the dashboard requests of
++# 2026-12: create a database, start it, a little SQL, several logins, stop, delete).
++. $init_path/init.sh
++init test
++db=dbbench
++cubrid service stop
++cubrid deletedb $db
++cubrid_createdb $db
++cubrid server start $db
++csql -u dba $db -c "create table t(a int primary key, b varchar(100)); insert into t select rownum, 'x'||rownum from db_class a, db_class b limit 2000; select count(*) from t;" > result.txt 2>&1
++if grep -q 2000 result.txt; then write_ok; else write_nok "count"; fi
++for i in 1 2 3 4 5 6; do
++  if csql -u dba $db -c "select 1;" > login_$i.log 2>&1; then write_ok; else write_nok "login $i"; fi
++done
++cubrid service stop
++cubrid deletedb $db
++rm -rf *.txt *.err *.log
++finish
+diff --git a/CTP/builder_tester/bench/run_request.py b/CTP/builder_tester/bench/run_request.py
+new file mode 100644
+index 00000000..021409f1
+--- /dev/null
++++ b/CTP/builder_tester/bench/run_request.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++"""Submit one ad-hoc request to a builder and time it from the client side.
++
++  run_request.py --builder http://host:8089 --tester host:8090 --script bench/cases/adhoc_shell.sh \
++                 --official 11.5.0.3390-d0cfb4d --build-type debug --runs 2 [--reps 5] [--set key=value ...]
++
++Prints one JSON line per repetition: request id, seconds from submit to finished, final status of
++each (build, test). Server-side phase times come from the request's own logs
++(docs/perf/baseline-*/tools/phases.py, attempts.py).
++"""
++import argparse, json, sys, time, urllib.request, urllib.error
++
++
++def call(url, body=None, timeout=60):
++    data = json.dumps(body).encode() if body is not None else None
++    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"} if data else {})
++    try:
++        with urllib.request.urlopen(req, timeout=timeout) as r:
++            return r.getcode(), r.read().decode("utf-8", "replace")
++    except urllib.error.HTTPError as e:
++        return e.code, e.read().decode("utf-8", "replace")
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--builder", required=True)
++    ap.add_argument("--tester", required=True, help="host:port the builder should use")
++    ap.add_argument("--script", help="shell case file (testType shell)")
++    ap.add_argument("--sql", help="SQL case file (testType sql)")
++    ap.add_argument("--answer", help="expected answer file for --sql")
++    ap.add_argument("--official", default="11.5.0.3390-d0cfb4d", help="comma-separated official build versions")
++    ap.add_argument("--build-type", default="debug")
++    ap.add_argument("--runs", type=int, default=2)
++    ap.add_argument("--reps", type=int, default=1)
++    ap.add_argument("--callback", default=None)
++    ap.add_argument("--set", action="append", default=[], help="extra request field, key=value (value parsed as JSON if possible)")
++    a = ap.parse_args()
++
++    body = {"officialBuilds": a.official.split(","), "executionMode": "docker", "buildType": a.build_type,
++            "runMode": "fixed-runs", "minRuns": a.runs, "maxRuns": a.runs, "tests": ["custom_script_test"],
++            "callbackUrl": a.callback or (a.builder.rstrip("/") + "/callback"), "workerIps": [a.tester],
++            "cubridBranch": "develop"}
++    if a.sql:
++        body.update(testType="sql", customSqlScript=open(a.sql).read(), sqlTcBranch="develop",
++                    customSqlAnswer=open(a.answer).read() if a.answer else "PLACEHOLDER\n")
++    else:
++        body.update(testType="shell", customShellScript=open(a.script).read(), shellTcBranch="develop")
++    for kv in a.set:
++        k, v = kv.split("=", 1)
++        try:
++            body[k] = json.loads(v)
++        except ValueError:
++            body[k] = v
++
++    for rep in range(a.reps):
++        t0 = time.time()
++        code, text = call(a.builder.rstrip("/") + "/build", body)
++        if code >= 300:
++            print(json.dumps({"error": "submit failed", "http": code, "body": text[:300]})); sys.exit(1)
++        task = json.loads(text)["taskId"]
++        started = None
++        while True:
++            try:
++                code, text = call(a.builder.rstrip("/") + "/status?taskId=" + task, timeout=20)
++                st = json.loads(text).get("status", "?") if code < 300 else "?"
++            except Exception:
++                st = "?"
++            if st == "?":
++                # a busy builder or proxy can fail one poll; only a definite answer ends the wait
++                time.sleep(2)
++                continue
++            if st == "running" and started is None:
++                started = time.time()
++            if st not in ("queued", "running"):
++                break
++            time.sleep(0.25)
++        t1 = time.time()
++        print(json.dumps({"rep": rep + 1, "taskId": task, "submit_to_done_s": round(t1 - t0, 2),
++                          "queued_s": round((started or t1) - t0, 2), "final": st}), flush=True)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/CTP/builder_tester/bench/shadow.sh b/CTP/builder_tester/bench/shadow.sh
+new file mode 100755
+index 00000000..685bc2c9
+--- /dev/null
++++ b/CTP/builder_tester/bench/shadow.sh
+@@ -0,0 +1,95 @@
++#!/bin/bash
++# A second ("shadow") builder+tester on the production host, beside the live one, so that old and
++# new code can be timed on the same machine (docs/perf/PLAN.md, phase 0).
++#
++# The services resolve their data from the Java user.home (~/cubrid-testtools/..., ~/tmp/...), so
++# the shadow runs with -Duser.home=$SHADOW_HOME: its logs, work dirs and testcase clones live there
++# and nothing of the live instance is written. Child processes (git, docker) keep the real HOME.
++#
++#   bench/shadow.sh deploy   copy this checkout's build to the host and (re)create the shadow home
++#   bench/shadow.sh start | stop | status
++#
++# BT_SSH: the ssh command for the host, e.g. "ssh -F ~/.ssh/config func45"
++set -euo pipefail
++SSH=${BT_SSH:?set BT_SSH to the ssh command for the production host}
++SHADOW_HOME=${SHADOW_HOME:-/home/jun2/bt_shadow}
++BUILDER_PORT=${SHADOW_BUILDER_PORT:-28089}
++TESTER_PORT=${SHADOW_TESTER_PORT:-28090}
++HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
++APP=$SHADOW_HOME/cubrid-testtools/CTP/builder_tester
++
++case "${1:-}" in
++deploy)
++  (cd "$HERE" && bash bin/compile.sh >/dev/null)
++  $SSH "mkdir -p $APP $SHADOW_HOME/tmp"
++  (cd "$HERE" && tar czf - bin build lib conf bench) | $SSH "cd $APP && rm -rf build lib && tar xzf -"
++  $SSH "SHADOW_HOME=$SHADOW_HOME BUILDER_PORT=$BUILDER_PORT TESTER_PORT=$TESTER_PORT SHADOW_TC_CHECKOUT_MODE=${SHADOW_TC_CHECKOUT_MODE:-} SHADOW_ATTEMPT_PARALLELISM=${SHADOW_ATTEMPT_PARALLELISM:-} SHADOW_MAX_CONCURRENT_REQUESTS=${SHADOW_MAX_CONCURRENT_REQUESTS:-} bash -s" <<'REMOTE'
++set -euo pipefail
++APP=$SHADOW_HOME/cubrid-testtools/CTP/builder_tester
++LIVE=$HOME/cubrid-testtools/CTP
++# CTP as the live instance has it (jars on the classpath, the fallback CTP for shell cases)
++for d in common shell bin conf isolation sql; do
++  [ -e "$SHADOW_HOME/cubrid-testtools/CTP/$d" ] || ln -s "$LIVE/$d" "$SHADOW_HOME/cubrid-testtools/CTP/$d"
++done
++# testcase base repos: local clones (objects hard-linked, no network, no shared FETCH_HEAD)
++for r in cubrid-testcases-private-ex cubrid-testcases; do
++  if [ ! -d "$SHADOW_HOME/$r/.git" ]; then
++    git clone -q --no-checkout "$HOME/$r" "$SHADOW_HOME/$r"
++    b=$(git -C "$HOME/$r" rev-parse --abbrev-ref HEAD)
++    git -C "$SHADOW_HOME/$r" checkout -q -B "$b" "origin/$b" -- 2>/dev/null || git -C "$SHADOW_HOME/$r" reset -q
++  else
++    git -C "$SHADOW_HOME/$r" fetch -q origin || true
++  fi
++done
++# the live conf, with the shadow's ports and without the consumer queue
++cp "$LIVE/builder_tester/conf/tester.conf" "$APP/conf/tester.conf"
++cp "$LIVE/builder_tester/conf/builder.conf" "$APP/conf/builder.conf"
++setkey() { # file key value
++  if grep -q "^$2=" "$1"; then sed -i "s|^$2=.*|$2=$3|" "$1"; else echo "$2=$3" >> "$1"; fi
++}
++setkey "$APP/conf/tester.conf" tester_port "$TESTER_PORT"
++setkey "$APP/conf/tester.conf" build_cache_size 40
++setkey "$APP/conf/tester.conf" shell_tc_preferred_remote origin
++# the performance switches are opt-in (default off): the shadow is where they are on
++setkey "$APP/conf/tester.conf" tc_checkout_mode "${SHADOW_TC_CHECKOUT_MODE:-shared}"
++setkey "$APP/conf/tester.conf" attempt_parallelism "${SHADOW_ATTEMPT_PARALLELISM:-4}"
++setkey "$APP/conf/builder.conf" max_concurrent_requests "${SHADOW_MAX_CONCURRENT_REQUESTS:-4}"
++setkey "$APP/conf/builder.conf" listen_port "$BUILDER_PORT"
++setkey "$APP/conf/builder.conf" tester_port "$TESTER_PORT"
++setkey "$APP/conf/builder.conf" consumer_activemq_url ""
++setkey "$APP/conf/builder.conf" smart_scheduling_tester_nodes "127.0.0.1:$TESTER_PORT"
++setkey "$APP/conf/builder.conf" vm_tester_nodes ""
++echo "deployed: $(cat $APP/build/com/navercorp/cubridqa/builder/build_stamp.properties | tr '\n' ' ')"
++REMOTE
++  ;;
++start)
++  $SSH "SHADOW_HOME=$SHADOW_HOME bash -s" <<'REMOTE'
++set -euo pipefail
++APP=$SHADOW_HOME/cubrid-testtools/CTP/builder_tester
++cd "$APP"
++CP="lib/json.jar:lib/jsch-0.1.55.jar:lib/builder-tester.jar:build"
++for jar in common/sched/lib/activemq-client-5.8.0.jar common/sched/lib/geronimo-jms_1.1_spec-1.1.1.jar \
++           common/sched/lib/geronimo-j2ee-management_1.1_spec-1.0.1.jar common/sched/lib/hawtbuf-1.9.jar common/lib/slf4j-api-1.7.19.jar; do
++  [ -f "../$jar" ] && CP="$CP:../$jar"
++done
++FMT='%1$tY-%1$tm-%1$td %1$tH:%1$tM:%1$tS %4$s %2$s %5$s%6$s%n'
++startone() { # name class conf
++  if [ -f bin/$1.pid ] && kill -0 "$(cat bin/$1.pid)" 2>/dev/null; then echo "$1 already running"; return; fi
++  GITHUB_TOKEN=${GITHUB_TOKEN:-shadow-no-token} setsid nohup java -cp "$CP" -Dfile.encoding=UTF-8 -Duser.home="$SHADOW_HOME" \
++    -Dtester.project.root="$APP" -Djava.util.logging.SimpleFormatter.format="$FMT" "$2" "$3" >> bin/$1_output.log 2>&1 < /dev/null &
++  echo $! > bin/$1.pid
++  echo "$1 started (pid $(cat bin/$1.pid))"
++}
++startone tester com.navercorp.cubridqa.builder.Tester conf/tester.conf
++startone builder com.navercorp.cubridqa.builder.Builder conf/builder.conf
++REMOTE
++  ;;
++stop)
++  $SSH "cd $APP/bin && for s in builder tester; do [ -f \$s.pid ] && kill \$(cat \$s.pid) 2>/dev/null && echo \"\$s stopped\"; rm -f \$s.pid; done; true"
++  ;;
++status)
++  $SSH "curl -s -m 5 http://127.0.0.1:$BUILDER_PORT/health | cut -c1-200; echo; curl -s -m 5 http://127.0.0.1:$TESTER_PORT/health | cut -c1-200; echo"
++  ;;
++*)
++  echo "usage: $0 deploy|start|stop|status" >&2; exit 2 ;;
++esac
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/Builder.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/Builder.java
+index 5aa81e15..11ff0ce5 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/Builder.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/Builder.java
+@@ -33,7 +33,7 @@ public class Builder {
+     private static final Logger logger = Logger.getLogger(Builder.class.getName());
+     // The builder runs build requests sequentially: at most 1 BuilderTask at a time.
+     // (We still keep an explicit queue for additional requests.)
+-    private static final int MAX_CONCURRENT_REQUESTS = 1;
++    private final int maxConcurrentRequests;
+     private static final String DEFAULT_CUBRID_BRANCH = "develop";
+     // Supported shell testcase roots (request "tests" must start with one of these)
+     private static final String[] ALLOWED_SHELL_TEST_ROOTS = new String[] { "shell/", "shell_heavy/", "shell_perf/" };
+@@ -78,7 +78,8 @@ public class Builder {
+             logger.warning("builder.conf sets " + ignoredRunKeys + ", which have no effect: run settings come from each "
+                 + "request (runMode/minRuns/maxRuns/timeBudgetMs; defaults until-pass, 1, 1)");
+         }
+-        this.buildExecutor = Executors.newFixedThreadPool(MAX_CONCURRENT_REQUESTS);
++        this.maxConcurrentRequests = config.getMaxConcurrentRequests();
++        this.buildExecutor = Executors.newFixedThreadPool(maxConcurrentRequests);
+         this.activeTasks = new ConcurrentHashMap<>();
+         this.pendingRequests = new LinkedBlockingQueue<>();
+         this.dockerManager = new DockerBuildManager(config);
+@@ -311,7 +312,7 @@ public class Builder {
+         logger.info("Code: " + BuildStamp.describe());
+         logger.info("CUBRID source: " + config.getCubridSrcDir());
+         logger.info("Work directory: " + config.getWorkDir());
+-        logger.info("Max concurrent build requests: " + MAX_CONCURRENT_REQUESTS);
++        logger.info("Max concurrent build requests: " + maxConcurrentRequests);
+         logger.info("Docker enabled: " + config.useDocker());
+         // Requests of the last run queued again by recoverRequestsOfLastRun
+         processNextQueuedRequest();
+@@ -492,7 +493,7 @@ public class Builder {
+                     // Queue the request if at capacity, or if others are already waiting: requests
+                     // start in arrival order (a slot freed by a finishing task belongs to the
+                     // head of the queue, which processNextQueuedRequest starts).
+-                    if (activeTasks.size() >= MAX_CONCURRENT_REQUESTS || !pendingRequests.isEmpty()) {
++                    if (!pendingRequests.isEmpty() || !canStartLocked(request)) {
+                         QueuedBuildRequest queuedRequest = new QueuedBuildRequest(taskId, request);
+                         pendingRequests.offer(queuedRequest);
+                         markRequestState(taskId, QUEUED_MARKER);
+@@ -501,7 +502,7 @@ public class Builder {
+                         int queuePosition = pendingRequests.size();
+ 
+                         logger.info(String.format("[%s] Build request queued at position %d (capacity: %d/%d)",
+-                            requestId, queuePosition, activeTasks.size(), MAX_CONCURRENT_REQUESTS));
++                            requestId, queuePosition, activeTasks.size(), maxConcurrentRequests));
+ 
+                         JSONObject response = new JSONObject()
+                             .put("status", "queued")
+@@ -545,12 +546,66 @@ public class Builder {
+         }
+     }
+ 
++    private final Set<String> activeHeavyTasks = ConcurrentHashMap.newKeySet();
++
++    /**
++     * A request that plans much tester capacity for itself: a full SQL suite, or
++     * heavyUnits or more (build x test) units. Only one such request runs at a time.
++     */
++    public static boolean isHeavyRequest(JSONObject request, int heavyUnits) {
++        if (request.optBoolean(SqlFullSuite.REQUEST_FIELD, false)) {
++            return true;
++        }
++        JSONArray tests = request.optJSONArray("tests");
++        int builds = 1;
++        for (String key : new String[] {"commits", OfficialBuilds.REQUEST_FIELD}) {
++            JSONArray list = request.optJSONArray(key);
++            if (list != null && list.length() > 0) {
++                builds = list.length();
++            }
++        }
++        long units = (long) (tests == null ? 1 : Math.max(1, tests.length())) * Math.max(1, builds);
++        return units >= heavyUnits;
++    }
++
++    /**
++     * Whether a request may start now, given what runs and what waits ahead of it. With
++     * max_concurrent_requests=1 this is the rule there was: one request at a time, in order.
++     */
++    public static boolean canStart(boolean heavy, int active, int activeHeavy, int max, boolean heavyWaiting) {
++        if (active >= max) {
++            return false;
++        }
++        if (heavy) {
++            return activeHeavy == 0;
++        }
++        // a waiting heavy request that could otherwise start keeps one slot from light ones
++        return !(heavyWaiting && activeHeavy == 0 && active >= max - 1);
++    }
++
++    /** Called with {@link #taskDispatchLock} held. */
++    private boolean canStartLocked(JSONObject request) {
++        int heavyUnits = config.getHeavyRequestUnits();
++        boolean heavyWaiting = false;
++        for (QueuedBuildRequest q : pendingRequests) {
++            if (isHeavyRequest(q.getRequest(), heavyUnits)) {
++                heavyWaiting = true;
++                break;
++            }
++        }
++        return canStart(isHeavyRequest(request, heavyUnits), activeTasks.size(), activeHeavyTasks.size(),
++            maxConcurrentRequests, heavyWaiting);
++    }
++
+     /**
+      * Submit a task while holding {@link #taskDispatchLock} to reserve capacity.
+      */
+     private void submitTaskLocked(String taskId, JSONObject request) {
+         BuilderTask task = new BuilderTask(taskId, request, config, dockerManager);
+         activeTasks.put(taskId, task);
++        if (isHeavyRequest(request, config.getHeavyRequestUnits())) {
++            activeHeavyTasks.add(taskId);
++        }
+         markRequestState(taskId, RUNNING_MARKER);
+ 
+         CompletableFuture.runAsync(() -> {
+@@ -559,6 +614,7 @@ public class Builder {
+             } finally {
+                 markRequestState(taskId, null);
+                 activeTasks.remove(taskId);
++                activeHeavyTasks.remove(taskId);
+                 if (task.isCancelRequested() && task.shouldDeleteLogsOnCancel()) {
+                     logRotationManager.deleteRequestLogDir(taskId);
+                 }
+@@ -674,7 +730,7 @@ public class Builder {
+                     .put("timestamp", System.currentTimeMillis())
+                     .put("activeTasks", activeTasks.size())
+                     .put("queuedRequests", pendingRequests.size())
+-                    .put("maxConcurrentBuilds", MAX_CONCURRENT_REQUESTS)
++                    .put("maxConcurrentBuilds", maxConcurrentRequests)
+                     .put("workDir", config.getWorkDir())
+                     .put("dockerEnabled", config.useDocker())
+                     // The dashboard lists official builds from the store the Builder takes them from
+@@ -1847,11 +1903,23 @@ public class Builder {
+         while (true) {
+             QueuedBuildRequest queuedRequest;
+             synchronized (taskDispatchLock) {
+-                if (activeTasks.size() >= MAX_CONCURRENT_REQUESTS || pendingRequests.isEmpty()) {
++                if (activeTasks.size() >= maxConcurrentRequests || pendingRequests.isEmpty()) {
+                     return;
+                 }
+-                queuedRequest = pendingRequests.poll();
+-                if (queuedRequest == null) {
++                // The first waiting request that may start: in arrival order, except that a light
++                // request passes a heavy one that must wait for the running heavy request
++                queuedRequest = null;
++                int heavyUnits = config.getHeavyRequestUnits();
++                boolean heavyAhead = false;
++                for (QueuedBuildRequest candidate : pendingRequests) {
++                    boolean heavy = isHeavyRequest(candidate.getRequest(), heavyUnits);
++                    if (canStart(heavy, activeTasks.size(), activeHeavyTasks.size(), maxConcurrentRequests, heavyAhead)) {
++                        queuedRequest = candidate;
++                        break;
++                    }
++                    heavyAhead = heavyAhead || heavy;
++                }
++                if (queuedRequest == null || !pendingRequests.remove(queuedRequest)) {
+                     return;
+                 }
+ 
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderConfig.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderConfig.java
+index cbbd1be3..3a5ab7e9 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderConfig.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderConfig.java
+@@ -1053,6 +1053,44 @@ public class BuilderConfig {
+         return Boolean.parseBoolean(properties.getProperty("shell_ctp_from_repo", "true").trim());
+     }
+ 
++    /**
++     * tc_checkout_mode=shared: Docker runs mount one read-only testcase checkout per (commit,
++     * branch), shared by all requests, under a per-run overlay. per_request (default, the behaviour
++     * before): each request gets its own writable checkout (14-17 s and over a GB written per
++     * request). VM and direct runs always use a per-request checkout: they run cases in place.
++     * Opt-in, like every performance change here, so each can be measured and rolled back alone.
++     */
++    public boolean isTcCheckoutShared() {
++        return "shared".equalsIgnoreCase(properties.getProperty("tc_checkout_mode", "per_request").trim());
++    }
++
++    /**
++     * Requests the Builder works on at once (default 1, as before). At 1 a request that needs no
++     * build (an official or cached one) still waits for the whole of every request before it: 48%
++     * of all the time users waited (docs/perf/PLAN.md). Above 1, only one heavy request (a full
++     * suite, or heavy_request_units or more build x test units) runs at a time, because each
++     * request plans tester capacity and SQL shards for itself; light requests run beside it and
++     * are admitted test by test by the tester, whose reservations are shared by all requests.
++     * Builds themselves stay one at a time (one build workspace).
++     */
++    public int getMaxConcurrentRequests() {
++        return intProperty("max_concurrent_requests", 1, 1, 64);
++    }
++
++    /** Build x test units from which a request counts as heavy (see max_concurrent_requests). */
++    public int getHeavyRequestUnits() {
++        return intProperty("heavy_request_units", 20, 2, 100000);
++    }
++
++    /**
++     * Runs of one fixed-runs test that a Docker tester may execute at once; 1 (default) runs them
++     * one after another, as before. Every run beyond the first takes its own reservation, so it
++     * starts only when the node admits it. A request can lower it with "attemptParallelism".
++     */
++    public int getAttemptParallelism() {
++        return intProperty("attempt_parallelism", 1, 1, 16);
++    }
++
+     /**
+      * With ccache: build every commit as version x.y.z.0000-0000000 rather than its own
+      * (commit count and hash, as regression builds report). Faster across commits (ccache direct
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderTask.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderTask.java
+index 507add52..b0b123a2 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderTask.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/BuilderTask.java
+@@ -111,6 +111,15 @@ public class BuilderTask {
+     private volatile Set<String> duplicateShellBasenames = Collections.emptySet();
+     // Packages this request tests with; build-directory rotation keeps them while it runs
+     private final Set<String> packagesInUse = ConcurrentHashMap.newKeySet();
++
++    // Requests run side by side (max_concurrent_requests), and these are shared by all of them:
++    // the CUBRID checkout (fetch, checkout -B, PR refs), each testcase repo's FETCH_HEAD, and the
++    // build of one commit, which a second request must wait for and then find in the cache.
++    private static final Object CUBRID_REPO_LOCK = new Object();
++    private static final Object SHELL_TC_REPO_LOCK = new Object();
++    private static final Object SQL_TC_REPO_LOCK = new Object();
++    private static final ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock> BUILD_KEY_LOCKS =
++        new ConcurrentHashMap<>();
+     private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
+     private final AtomicBoolean deleteLogsOnCancel = new AtomicBoolean(false);
+     private final Set<HttpURLConnection> inflightConnections = ConcurrentHashMap.newKeySet();
+@@ -626,6 +635,12 @@ public class BuilderTask {
+     }
+ 
+     private ShellTcResolution resolveShellTcReference() {
++        synchronized (SHELL_TC_REPO_LOCK) {
++            return resolveShellTcReferenceLocked();
++        }
++    }
++
++    private ShellTcResolution resolveShellTcReferenceLocked() {
+         try {
+             File repoRoot = new File(config.getShellTcDir());
+             if (!repoRoot.exists() || !repoRoot.isDirectory()) {
+@@ -670,6 +685,12 @@ public class BuilderTask {
+     }
+ 
+     private ShellTcResolution resolveSqlTcReference() {
++        synchronized (SQL_TC_REPO_LOCK) {
++            return resolveSqlTcReferenceLocked();
++        }
++    }
++
++    private ShellTcResolution resolveSqlTcReferenceLocked() {
+         try {
+             File repoRoot = new File(config.getSqlTcDir());
+             if (!repoRoot.exists() || !repoRoot.isDirectory()) {
+@@ -765,6 +786,12 @@ public class BuilderTask {
+     }
+ 
+     private PRResolution resolvePullRequest(int prNumber, String cubridBranch) {
++        synchronized (CUBRID_REPO_LOCK) {
++            return resolvePullRequestLocked(prNumber, cubridBranch);
++        }
++    }
++
++    private PRResolution resolvePullRequestLocked(int prNumber, String cubridBranch) {
+         try {
+             File repoRoot = new File(config.getCubridSrcDir());
+             ProcessBuilder pb = new ProcessBuilder();
+@@ -1027,6 +1054,7 @@ public class BuilderTask {
+                 break;
+             }
+ 
++            java.util.concurrent.locks.ReentrantLock buildKeyLock = null;
+             try {
+                 // Set the request context
+                 if (requestId != null) {
+@@ -1051,6 +1079,18 @@ public class BuilderTask {
+                 // Check build cache first
+                 String baselineShort = baselineToken.substring(0, Math.min(7, baselineToken.length()));
+                 String cacheKey = normalizedCommit + "_" + buildType + "_" + baselineShort;
++                // Another request may be building this very commit: wait for it, then use its package
++                java.util.concurrent.locks.ReentrantLock keyLock =
++                    BUILD_KEY_LOCKS.computeIfAbsent(cacheKey, k -> new java.util.concurrent.locks.ReentrantLock());
++                while (!keyLock.tryLock(1, java.util.concurrent.TimeUnit.SECONDS)) {
++                    if (isCancelRequested()) {
++                        break;
++                    }
++                }
++                if (!keyLock.isHeldByCurrentThread()) {
++                    break;
++                }
++                buildKeyLock = keyLock;
+                 String cachedPackage = buildCache.get(cacheKey);
+ 
+                 if (cachedPackage != null && new File(cachedPackage).exists()) {
+@@ -1156,6 +1196,15 @@ public class BuilderTask {
+                 builtPackages.put(commit, "");
+                 progress.put(commit, -1);
+             } finally {
++                // In use from here on: a package found in the cache is otherwise unprotected from
++                // the clean-up every new request triggers until this request's tests start
++                String ready = builtPackages.get(commit);
++                if (ready != null && !ready.isEmpty()) {
++                    packagesInUse.add(ready);
++                }
++                if (buildKeyLock != null) {
++                    buildKeyLock.unlock();
++                }
+                 RequestContext.clear();
+             }
+         }
+@@ -2104,6 +2153,10 @@ public class BuilderTask {
+                 .put("runMode", runModeOverride)
+                 .put("minRuns", minRunsOverride)
+                 .put("maxRuns", maxRunsOverride);
++            // The tester reads this from each test it is sent, not from the user's request
++            if (request.has("attemptParallelism")) {
++                testRequest.put("attemptParallelism", request.optInt("attemptParallelism", 1));
++            }
+ 
+             // Optional time budget
+             if (timeBudgetOverride != null) {
+@@ -2814,6 +2867,12 @@ public class BuilderTask {
+     }
+     
+     private void setupCubridRepository(String cubridBranch) throws Exception {
++        synchronized (CUBRID_REPO_LOCK) {
++            setupCubridRepositoryLocked(cubridBranch);
++        }
++    }
++
++    private void setupCubridRepositoryLocked(String cubridBranch) throws Exception {
+         File srcDir = new File(config.getCubridSrcDir());
+         
+         if (!srcDir.exists()) {
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/Tester.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/Tester.java
+index c6379f21..470d4b3c 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/Tester.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/Tester.java
+@@ -273,7 +273,9 @@ public class Tester {
+         this.server.createContext("/cancel-request", new CancelRequestHandler(shellTcSync, sqlTcSync, sqlAgentPool));
+         // /test calls hold a thread for the whole case; keep threads free for /health, /log,
+         // /finalize-request and /cancel-request, or the builder sees a busy node as stale.
+-        int maxThreads = Math.max(1, config.getMaxConcurrentTests()) + 8;
++        // Several requests now send tests at once, and a test also holds its thread while it waits
++        // for admission: leave room for more waiting callers than there are slots.
++        int maxThreads = Math.max(1, config.getMaxConcurrentTests()) * 3 + 32;
+         this.server.setExecutor(Executors.newFixedThreadPool(maxThreads));
+     }
+     
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/EnvScriptFactory.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/EnvScriptFactory.java
+index b3820db1..86016a60 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/EnvScriptFactory.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/EnvScriptFactory.java
+@@ -32,8 +32,16 @@ public class EnvScriptFactory {
+      * own paths so that git works in the container: cases read their checkout's branch.
+      */
+     public static void addTestcaseVolumes(List<String> dockerCommand, Path shellRepoRoot) {
++        addTestcaseVolumes(dockerCommand, shellRepoRoot, false);
++    }
++
++    /**
++     * readOnly: the checkout is shared by every request (TcRepoSync#prepareSharedCheckout); the run's
++     * script puts its own overlay over the whole of it, so a case still sees a writable tree.
++     */
++    public static void addTestcaseVolumes(List<String> dockerCommand, Path shellRepoRoot, boolean readOnly) {
+         dockerCommand.add("-v");
+-        dockerCommand.add(shellRepoRoot.toString() + ":" + TESTCASE_MOUNT + ":rw");
++        dockerCommand.add(shellRepoRoot.toString() + ":" + TESTCASE_MOUNT + (readOnly ? ":ro" : ":rw"));
+         for (Path objects : TcRepoSync.borrowedObjectDirs(shellRepoRoot)) {
+             dockerCommand.add("-v");
+             dockerCommand.add(objects + ":" + objects + ":ro");
+@@ -440,6 +448,21 @@ public class EnvScriptFactory {
+     public static String createDockerOptimizedScript(String testScript, String testName, String expectedBuildVersion, String relativeTestDir,
+                                                      String ctpHome, String testcaseMountPoint, String customShellScript,
+                                                      List<CustomAttachment> customAttachments, boolean customOnlyMode, String requestId) {
++        return createDockerOptimizedScript(testScript, testName, expectedBuildVersion, relativeTestDir, ctpHome, testcaseMountPoint,
++            customShellScript, customAttachments, customOnlyMode, requestId, false);
++    }
++
++    /**
++     * sharedCheckout: the testcase tree is a read-only mount shared by every request. The run's
++     * overlay then covers the whole tree instead of the case directory, and the workspace is
++     * chowned after the runtime directory is gone, without entering the testcase mount: a
++     * chown -R through the overlay copied every file of the case directory up, with an fsync each
++     * (1.4 GB and 30 s a run for ad-hoc scripts, whose case directory is all of shell/).
++     */
++    public static String createDockerOptimizedScript(String testScript, String testName, String expectedBuildVersion, String relativeTestDir,
++                                                     String ctpHome, String testcaseMountPoint, String customShellScript,
++                                                     List<CustomAttachment> customAttachments, boolean customOnlyMode, String requestId,
++                                                     boolean sharedCheckout) {
+         String normalizedRelativeDir = normalizeRelativeDir(relativeTestDir);
+         String initPath = ctpHome + "/shell/init_path";
+         String testcaseRoot = (testcaseMountPoint == null || testcaseMountPoint.trim().isEmpty())
+@@ -495,6 +518,9 @@ public class EnvScriptFactory {
+         script.append(": > \"$TEST_RUNTIME_DIR/databases/databases.txt\"\n");
+         script.append("export CUBRID_DATABASES=\"$TEST_RUNTIME_DIR/databases\"\n");
+         script.append("ORIGINAL_TESTCASE_DIR=\"$TESTCASE_DIR\"\n");
++        // What the run's overlay covers: the whole (read-only, shared) tree, or the case directory
++        script.append("WRITABLE_DIR=\"").append(sharedCheckout && !customOnlyMode ? "$TESTCASE_ROOT" : "$TESTCASE_DIR").append("\"\n");
++        script.append("CHOWN_AFTER_CLEANUP=").append(sharedCheckout ? "1" : "0").append("\n");
+         script.append("ORIGINAL_DB_DIR=\"$CUBRID/databases\"\n");
+         script.append("MOUNT_MODE=\"\"\n");
+         script.append("DB_BIND_ACTIVE=0\n");
+@@ -506,7 +532,7 @@ public class EnvScriptFactory {
+         script.append("  set +e\n");
+         script.append("  if [ \"$MOUNT_MODE\" = \"overlay\" ]; then\n");
+         script.append("    cd / >/dev/null 2>&1 || true\n");
+-        script.append("    umount \"$ORIGINAL_TESTCASE_DIR\" >/dev/null 2>&1 || true\n");
++        script.append("    umount \"$WRITABLE_DIR\" >/dev/null 2>&1 || true\n");
+         script.append("    umount \"$TEST_RUNTIME_DIR/merged\" >/dev/null 2>&1 || true\n");
+         script.append("  elif [ \"$MOUNT_MODE\" = \"bind\" ]; then\n");
+         script.append("    cd / >/dev/null 2>&1 || true\n");
+@@ -519,13 +545,17 @@ public class EnvScriptFactory {
+         script.append("  if [ \"$KEEP_RUNTIME_DIR\" != \"1\" ] && [ -n \"$TEST_RUNTIME_DIR\" ] && [ -d \"$TEST_RUNTIME_DIR\" ]; then\n");
+         script.append("    rm -rf \"$TEST_RUNTIME_DIR\"\n");
+         script.append("  fi\n");
++        script.append("  # What is left in the workspace is the host user's to clean up; the testcase mount is not ours to touch\n");
++        script.append("  if [ \"$CHOWN_AFTER_CLEANUP\" = \"1\" ] && [ -n \"$HOST_UID\" ] && [ -n \"$HOST_GID\" ]; then\n");
++        script.append("    find /workspace -path ").append(TESTCASE_MOUNT).append(" -prune -o \\( ! -user \"$HOST_UID\" -o ! -group \"$HOST_GID\" \\) -exec chown -h \"$HOST_UID:$HOST_GID\" {} + 2>/dev/null || true\n");
++        script.append("  fi\n");
+         script.append("}\n");
+         script.append("trap cleanup_runtime EXIT\n\n");
+ 
+         script.append("make_writable_testcase_dir() {\n");
+         script.append("  mkdir -p \"$TEST_RUNTIME_DIR/upper\" \"$TEST_RUNTIME_DIR/work\" \"$TEST_RUNTIME_DIR/merged\"\n");
+-        script.append("  if mount -t overlay overlay -o lowerdir=\"$TESTCASE_DIR\",upperdir=\"$TEST_RUNTIME_DIR/upper\",workdir=\"$TEST_RUNTIME_DIR/work\" \"$TEST_RUNTIME_DIR/merged\" 2>>\"$OVERLAY_ERROR_LOG\"; then\n");
+-        script.append("    if mount --bind \"$TEST_RUNTIME_DIR/merged\" \"$ORIGINAL_TESTCASE_DIR\" 2>>\"$OVERLAY_ERROR_LOG\"; then\n");
++        script.append("  if mount -t overlay overlay -o lowerdir=\"$WRITABLE_DIR\",upperdir=\"$TEST_RUNTIME_DIR/upper\",workdir=\"$TEST_RUNTIME_DIR/work\" \"$TEST_RUNTIME_DIR/merged\" 2>>\"$OVERLAY_ERROR_LOG\"; then\n");
++        script.append("    if mount --bind \"$TEST_RUNTIME_DIR/merged\" \"$WRITABLE_DIR\" 2>>\"$OVERLAY_ERROR_LOG\"; then\n");
+         script.append("      MOUNT_MODE=\"overlay\"\n");
+         script.append("      return 0\n");
+         script.append("    else\n");
+@@ -668,7 +698,7 @@ public class EnvScriptFactory {
+         
+         // Fix ownership of workspace files to allow host cleanup without sudo
+         script.append("# Fix ownership of workspace files for host cleanup\n");
+-        script.append("if [ -n \"$HOST_UID\" ] && [ -n \"$HOST_GID\" ]; then\n");
++        script.append("if [ \"$CHOWN_AFTER_CLEANUP\" != \"1\" ] && [ -n \"$HOST_UID\" ] && [ -n \"$HOST_GID\" ]; then\n");
+         script.append("  chown -R \"$HOST_UID:$HOST_GID\" /workspace 2>/dev/null || true\n");
+         script.append("fi\n\n");
+         
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/OptimizedDockerExecutor.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/OptimizedDockerExecutor.java
+index f61e6c4a..dcd4796a 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/OptimizedDockerExecutor.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/OptimizedDockerExecutor.java
+@@ -65,6 +65,10 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
+             String uniqueId = String.valueOf(System.currentTimeMillis());
+             containerName = "tester_" + buildType + "_" + commitHash + "_" + request.getTestName().replaceAll("[^a-zA-Z0-9_.-]", "_") + "_" + uniqueId;
+         }
++        if (request.getAttemptNumber() > 1) {
++            // runs of one test may be in flight together: each needs its own container name
++            containerName = containerName + "_a" + request.getAttemptNumber();
++        }
+         
+         Path dockerWorkDir = Files.createTempDirectory(workDir, "docker_");
+         testLogger.info("Docker work dir: " + dockerWorkDir.toString());
+@@ -168,9 +172,16 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
+         
+         boolean customOnlyMode = "custom_script_test".equals(request.getTestPath());
+         Path shellRepoRoot = Paths.get(config.getShellTcDir()).toAbsolutePath().normalize();
++        boolean sharedCheckout = !customOnlyMode && config.isTcCheckoutShared();
+         if (!customOnlyMode) {
+             try {
+-                shellRepoRoot = shellTcSync.prepareRequestWorkspace(
++                shellRepoRoot = sharedCheckout
++                    ? shellTcSync.prepareSharedCheckout(
++                        testLogger,
++                        request.getRequestId(),
++                        request.getShellTcBranch(),
++                        request.getShellTcCommit())
++                    : shellTcSync.prepareRequestWorkspace(
+                     testLogger,
+                     request.getRequestId(),
+                     request.getShellTcBranch(),
+@@ -221,10 +232,12 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
+             request.getExpectedBuildVersion(),
+             relativeTestDir,
+             ctpHomeInContainer,
++            EnvScriptFactory.TESTCASE_MOUNT,
+             request.getCustomShellScript(),
+             request.getCustomAttachments(),
+             customOnlyMode,
+-            request.getRequestId()
++            request.getRequestId(),
++            sharedCheckout
+         );
+         Path dockerScriptPath = dockerWorkDir.resolve("run_test.sh");
+         Files.write(dockerScriptPath, dockerScript.getBytes());
+@@ -383,7 +396,7 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
+         // Volume mounts
+         dockerCommand.add("-v");
+         dockerCommand.add(dockerWorkDir.toString() + ":/workspace");
+-        EnvScriptFactory.addTestcaseVolumes(dockerCommand, shellRepoRoot);
++        EnvScriptFactory.addTestcaseVolumes(dockerCommand, shellRepoRoot, sharedCheckout);
+ 
+         // Environment variables
+         dockerCommand.add("-e");
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/SqlBatchDockerExecutor.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/SqlBatchDockerExecutor.java
+index ddf9a03b..86c59d99 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/SqlBatchDockerExecutor.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/SqlBatchDockerExecutor.java
+@@ -100,7 +100,11 @@ public class SqlBatchDockerExecutor implements ExecutorStrategy {
+         Path out = Files.createDirectories(ws.resolve("out"));
+         int staged;
+         try {
+-            Path repoRoot = sqlTcSync.prepareRequestWorkspace(
++            // only read here: the shard's cases are copied out of it
++            Path repoRoot = config.isTcCheckoutShared()
++                ? sqlTcSync.prepareSharedCheckout(
++                    testLogger, request.getRequestId(), request.getSqlTcBranch(), request.getSqlTcCommit())
++                : sqlTcSync.prepareRequestWorkspace(
+                 testLogger, request.getRequestId(), request.getSqlTcBranch(), request.getSqlTcCommit());
+             staged = SqlBatch.stageShardTree(repoRoot, request.getSqlBatchDirs(), tree);
+             CtpProvisioner.CtpPayload ctp = ctpProvisioner.preparePayload(request.getCtpSqlBaseSha(), testLogger);
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/SqlDockerExecutor.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/SqlDockerExecutor.java
+index 2abd2de6..a50619a1 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/SqlDockerExecutor.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/SqlDockerExecutor.java
+@@ -148,7 +148,11 @@ public class SqlDockerExecutor implements ExecutorStrategy {
+             caseFile = null;
+         } else {
+             try {
+-                repoRoot = sqlTcSync.prepareRequestWorkspace(
++                // mounted read-only below, so every request can share one checkout of the commit
++                repoRoot = config.isTcCheckoutShared()
++                    ? sqlTcSync.prepareSharedCheckout(
++                        testLogger, request.getRequestId(), request.getSqlTcBranch(), request.getSqlTcCommit())
++                    : sqlTcSync.prepareRequestWorkspace(
+                     testLogger, request.getRequestId(), request.getSqlTcBranch(), request.getSqlTcCommit());
+             } catch (Exception e) {
+                 return finalizeResult(errorBuilder(request, TestStatus.ENVIRONMENT_ERROR,
+@@ -408,6 +412,9 @@ public class SqlDockerExecutor implements ExecutorStrategy {
+             }
+             if (freshVerify) {
+                 containerName = containerName + "_v" + attemptNumber;
++            } else if (attemptNumber > 1) {
++                // runs of one case may be in flight together: each needs its own container name
++                containerName = containerName + "_a" + attemptNumber;
+             }
+ 
+             List<String> cmd = baseDockerRunCommand(containerName, request.getRequestId(), dockerWorkDir, repoRoot, dockerImage);
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/StandardDockerExecutor.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/StandardDockerExecutor.java
+index 0a34acc1..9b2394ee 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/StandardDockerExecutor.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/exec/StandardDockerExecutor.java
+@@ -52,6 +52,10 @@ public class StandardDockerExecutor implements ExecutorStrategy {
+             String buildType = request.getBuildType() != null ? request.getBuildType() : "release";
+             containerName = "tester_" + buildType + "_" + request.getTestName().replaceAll("[^a-zA-Z0-9_.-]", "_") + "_" + System.currentTimeMillis();
+         }
++        if (request.getAttemptNumber() > 1) {
++            // runs of one test may be in flight together: each needs its own container name
++            containerName = containerName + "_a" + request.getAttemptNumber();
++        }
+         
+         Path dockerWorkDir = Files.createTempDirectory(workDir, "docker_");
+         testLogger.info("Docker work dir: " + dockerWorkDir.toString());
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/git/TcRepoSync.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/git/TcRepoSync.java
+index c3aa8aba..58238f3e 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/git/TcRepoSync.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/git/TcRepoSync.java
+@@ -197,6 +197,133 @@ public class TcRepoSync {
+     // fetching different branches could each read the other's FETCH_HEAD and pin the wrong commit.
+     private final Object baseRepoLock = new Object();
+ 
++    // ---- Shared read-only checkouts -------------------------------------------------------------
++    // One checkout per (commit, local branch), used by every request and run that mounts it
++    // read-only (Docker executors put a per-run overlay on top). A per-request checkout cost
++    // 14-17 s and over a GB of writes for each request (docs/perf/PLAN.md, cause 4).
++    private static final String SHARED_PREFIX = "shared_";
++    private static final String SHARED_READY_MARKER = ".ready";
++    /** Unleased shared checkouts kept for the next request (newest first). */
++    private static final int SHARED_KEEP = Math.max(1, Integer.getInteger("bt.tc.shared.keep", 3));
++    private final ConcurrentHashMap<String, Object> sharedLocks = new ConcurrentHashMap<>();
++    private final ConcurrentHashMap<String, java.util.Set<String>> sharedLeases = new ConcurrentHashMap<>();
++
++    /** Directory name of the shared checkout of commit on branch. */
++    static String sharedKey(String commit, String branch) {
++        String c = commit.replaceAll("[^a-zA-Z0-9]", "");
++        String b = localBranchName(branch).replaceAll("[^a-zA-Z0-9_.-]", "_").replace("..", "__");
++        return SHARED_PREFIX + c + "_" + b;
++    }
++
++    /**
++     * The read-only checkout of requestedCommit on requestedBranch, created on first use and then
++     * shared: nothing may write into it. requestId holds a lease on it until
++     * {@link #cleanupRequestWorkspace} is called for that request; unleased checkouts beyond the
++     * newest {@value #SHARED_KEEP} are removed then.
++     */
++    public Path prepareSharedCheckout(Logger log, String requestId, String requestedBranch, String requestedCommit)
++            throws IOException, InterruptedException {
++        String branch = normalizeRequestedBranch(requestedBranch);
++        String commit = requestedCommit == null ? "" : requestedCommit.trim();
++        if (com.navercorp.cubridqa.builder.tester.CancelledRequests.isCancelled(requestId)) {
++            throw new IOException("Request " + requestId + " was cancelled");
++        }
++        if (commit.isEmpty()) {
++            synchronized (baseRepoLock) {
++                commit = resolveBranchHead(log, branch);
++            }
++        }
++        String key = sharedKey(commit, branch);
++        Path root = getRequestWorkspaceRoot(key);
++        Path repoRoot = root.resolve("repo");
++        Path ready = root.resolve(SHARED_READY_MARKER);
++        Object lock = sharedLocks.computeIfAbsent(key, k -> new Object());
++        synchronized (lock) {
++            if (requestId != null && !requestId.trim().isEmpty()) {
++                sharedLeases.computeIfAbsent(key, k -> ConcurrentHashMap.newKeySet()).add(sanitizeRequestId(requestId));
++            }
++            if (Files.isRegularFile(ready)) {
++                touch(root);
++                return repoRoot;
++            }
++            Files.createDirectories(getRequestsRoot());
++            synchronized (baseRepoLock) {
++                ensureBaseRepoHasCommit(log, branch, commit);
++            }
++            if (Files.exists(root)) {
++                // left by a creation that did not finish
++                deleteWorkspaceDir(log, root);
++            }
++            long startedMs = System.currentTimeMillis();
++            createRequestWorkspace(log, key, branch, commit);
++            Files.write(ready, (commit + "\n").getBytes("UTF-8"));
++            log.info("Shared " + label() + " checkout " + key + " created in "
++                + (System.currentTimeMillis() - startedMs) + " ms");
++            return repoRoot;
++        }
++    }
++
++    private static void touch(Path dir) {
++        try {
++            Files.setLastModifiedTime(dir, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()));
++        } catch (IOException ignore) {
++        }
++    }
++
++    private void deleteWorkspaceDir(Logger log, Path root) {
++        try {
++            SafeIo.deleteDirectory(root.toFile());
++            if (Files.exists(root)) {
++                SafeIo.deleteDirectoryWithPrivileges(root.toFile(), log);
++            }
++        } catch (Exception e) {
++            log.warning("Failed to delete " + label() + " checkout " + root + ": " + e.getMessage());
++        }
++    }
++
++    /** Drops requestId's leases, then removes unleased shared checkouts beyond the newest ones. */
++    private void releaseSharedCheckouts(Logger log, String safeRequestId) {
++        for (java.util.Set<String> holders : sharedLeases.values()) {
++            holders.remove(safeRequestId);
++        }
++        Path requestsRoot = getRequestsRoot();
++        if (!Files.isDirectory(requestsRoot)) {
++            return;
++        }
++        List<Path> unleased = new ArrayList<>();
++        try (DirectoryStream<Path> stream = Files.newDirectoryStream(requestsRoot, SHARED_PREFIX + "*")) {
++            for (Path dir : stream) {
++                java.util.Set<String> holders = sharedLeases.get(dir.getFileName().toString());
++                if (Files.isDirectory(dir) && (holders == null || holders.isEmpty())) {
++                    unleased.add(dir);
++                }
++            }
++        } catch (IOException e) {
++            log.fine("Could not list shared " + label() + " checkouts: " + e.getMessage());
++            return;
++        }
++        if (unleased.size() <= SHARED_KEEP) {
++            return;
++        }
++        unleased.sort((a, b) -> Long.compare(b.toFile().lastModified(), a.toFile().lastModified()));
++        for (Path dir : unleased.subList(SHARED_KEEP, unleased.size())) {
++            String key = dir.getFileName().toString();
++            Object lock = sharedLocks.computeIfAbsent(key, k -> new Object());
++            synchronized (lock) {
++                java.util.Set<String> holders = sharedLeases.get(key);
++                if (holders != null && !holders.isEmpty()) {
++                    continue;  // taken while we were listing
++                }
++                try {
++                    Files.deleteIfExists(dir.resolve(SHARED_READY_MARKER));
++                } catch (IOException ignore) {
++                }
++                log.info("Removing unused shared " + label() + " checkout " + key);
++                deleteWorkspaceDir(log, dir);
++            }
++        }
++    }
++
+     // requestId -> {local branch, commit} the base checkout is held at for that request
+     private final ConcurrentHashMap<String, String[]> baseCheckouts = new ConcurrentHashMap<>();
+     private final ConcurrentHashMap<String, Long> baseCheckoutTimes = new ConcurrentHashMap<>();
+@@ -311,14 +438,27 @@ public class TcRepoSync {
+             return;
+         }
+         String safeRequestId = sanitizeRequestId(requestId);
++        if (safeRequestId.startsWith(SHARED_PREFIX)) {
++            // a shared checkout found stale at start-up: no request holds it any more
++            Object sharedLock = sharedLocks.computeIfAbsent(safeRequestId, k -> new Object());
++            synchronized (sharedLock) {
++                deleteWorkspaceDir(log, getRequestWorkspaceRoot(safeRequestId));
++            }
++            return;
++        }
+         Object lock = requestWorkspaceLocks.computeIfAbsent(safeRequestId, k -> new Object());
+         synchronized (lock) {
+-            synchronized (baseRepoLock) {
+-                cleanupRequestWorkspaceInternal(log, safeRequestId);
++            if (Files.exists(getRequestWorkspaceRoot(safeRequestId))) {
++                synchronized (baseRepoLock) {
++                    cleanupRequestWorkspaceInternal(log, safeRequestId);
++                }
++            } else {
++                syncedRequests.remove(safeRequestId);
+             }
+         }
+         // The lock object stays mapped: removing it let a test still waiting on it and a new caller
+         // (with a fresh lock) prepare the same workspace at the same time.
++        releaseSharedCheckouts(log, safeRequestId);
+     }
+ 
+     public void cleanupStaleRequestWorkspaces(Logger log) {
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/RequestAdmissionTest.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/RequestAdmissionTest.java
+new file mode 100644
+index 00000000..7ace05f6
+--- /dev/null
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/RequestAdmissionTest.java
+@@ -0,0 +1,101 @@
++package com.navercorp.cubridqa.builder.test;
++
++import com.navercorp.cubridqa.builder.Builder;
++import com.navercorp.cubridqa.builder.BuilderConfig;
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.io.File;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++
++/**
++ * Which requests the Builder runs side by side (max_concurrent_requests), and that the
++ * performance switches are opt-in: an unchanged configuration behaves as before.
++ */
++public class RequestAdmissionTest {
++
++    public static void main(String[] args) throws Exception {
++        System.out.println("=== RequestAdmissionTest Suite ===\n");
++        heavyAndLight();
++        oneAtATimeIsTheOldRule();
++        lightBesideHeavy();
++        defaultsAreTheOldBehaviour();
++        System.out.println("\n=== All RequestAdmissionTest tests passed! ===");
++    }
++
++    private static JSONObject request(int builds, int tests) {
++        JSONArray b = new JSONArray();
++        for (int i = 0; i < builds; i++) {
++            b.put("sha" + i);
++        }
++        JSONArray t = new JSONArray();
++        for (int i = 0; i < tests; i++) {
++            t.put("shell/_01/c" + i + "/cases/c" + i + ".sh");
++        }
++        return new JSONObject().put("commits", b).put("tests", t);
++    }
++
++    static void heavyAndLight() {
++        check(!Builder.isHeavyRequest(request(1, 1), 20), "one test on one build is light");
++        check(!Builder.isHeavyRequest(request(2, 9), 20), "18 build x test units are light");
++        check(Builder.isHeavyRequest(request(2, 10), 20), "20 units are heavy");
++        check(Builder.isHeavyRequest(request(1, 3861), 20), "a full shell suite is heavy");
++        check(Builder.isHeavyRequest(new JSONObject().put("sqlFullSuite", true)
++            .put("officialBuilds", new JSONArray().put("11.5.0.3390-d0cfb4d")), 20), "a full SQL suite is heavy");
++        check(!Builder.isHeavyRequest(new JSONObject().put("officialBuilds", new JSONArray().put("a").put("b"))
++            .put("tests", new JSONArray().put("custom_script_test")), 20), "an ad-hoc script on two official builds is light");
++    }
++
++    static void oneAtATimeIsTheOldRule() {
++        for (boolean heavy : new boolean[] {false, true}) {
++            check(Builder.canStart(heavy, 0, 0, 1, false), "max 1: an idle Builder starts a " + (heavy ? "heavy" : "light") + " request");
++            check(!Builder.canStart(heavy, 1, 0, 1, false), "max 1: nothing starts beside a light request");
++            check(!Builder.canStart(heavy, 1, 1, 1, false), "max 1: nothing starts beside a heavy request");
++        }
++    }
++
++    static void lightBesideHeavy() {
++        check(Builder.canStart(false, 1, 1, 4, false), "a light request starts beside a running suite");
++        check(!Builder.canStart(true, 1, 1, 4, false), "a second suite waits for the running one");
++        check(Builder.canStart(true, 2, 0, 4, false), "a suite starts beside light requests");
++        check(!Builder.canStart(false, 4, 1, 4, false), "nothing starts when every slot is taken");
++        check(!Builder.canStart(false, 3, 0, 4, true), "the last slot is kept for a suite that waits and could start");
++        check(Builder.canStart(false, 2, 0, 4, true), "light requests still start while a slot remains for that suite");
++        check(Builder.canStart(false, 3, 1, 4, true), "a waiting suite that cannot start anyway keeps no slot");
++    }
++
++    static void defaultsAreTheOldBehaviour() throws Exception {
++        File dir = Files.createTempDirectory("request_admission_test").toFile();
++        File conf = new File(dir, "builder.conf");
++        File src = new File(dir, "cubrid_src");
++        File tc = new File(dir, "shell_tc");
++        src.mkdirs();
++        tc.mkdirs();
++        String base = "listen_port=18089\ncubrid_src_dir=" + src.getAbsolutePath() + "\nshell_tc_dir=" + tc.getAbsolutePath() + "\n";
++        try {
++            Files.write(conf.toPath(), base.getBytes(StandardCharsets.UTF_8));
++            BuilderConfig config = new BuilderConfig(conf.getAbsolutePath());
++            check(config.getMaxConcurrentRequests() == 1, "one request at a time unless max_concurrent_requests says otherwise");
++            check(config.getAttemptParallelism() == 1, "runs of a test are sequential unless attempt_parallelism says otherwise");
++            check(!config.isTcCheckoutShared(), "a checkout per request unless tc_checkout_mode=shared");
++            Files.write(conf.toPath(), (base + "max_concurrent_requests=4\nattempt_parallelism=3\n"
++                + "tc_checkout_mode=shared\nheavy_request_units=50\n").getBytes(StandardCharsets.UTF_8));
++            BuilderConfig on = new BuilderConfig(conf.getAbsolutePath());
++            check(on.getMaxConcurrentRequests() == 4 && on.getAttemptParallelism() == 3 && on.isTcCheckoutShared()
++                && on.getHeavyRequestUnits() == 50, "each switch is read from the configuration");
++        } finally {
++            conf.delete();
++            src.delete();
++            tc.delete();
++            dir.delete();
++        }
++    }
++
++    private static void check(boolean condition, String what) {
++        if (!condition) {
++            throw new AssertionError("FAILED: " + what);
++        }
++        System.out.println("  ok: " + what);
++    }
++}
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/SharedCheckoutTest.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/SharedCheckoutTest.java
+new file mode 100644
+index 00000000..50c8d703
+--- /dev/null
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/test/SharedCheckoutTest.java
+@@ -0,0 +1,242 @@
++package com.navercorp.cubridqa.builder.test;
++
++import com.navercorp.cubridqa.builder.exec.EnvScriptFactory;
++import com.navercorp.cubridqa.builder.git.TcRepoSync;
++
++import java.io.ByteArrayOutputStream;
++import java.io.File;
++import java.io.InputStream;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.List;
++import java.util.logging.Logger;
++import java.util.stream.Stream;
++
++/**
++ * The shared read-only testcase checkout (docs/perf/PLAN.md, causes 3 and 4): one checkout per
++ * (commit, branch) for all requests, leased per request and removed when unused; and the run
++ * script that goes with it, which overlays the whole tree and no longer chowns through it.
++ */
++public class SharedCheckoutTest {
++    private static final Logger LOG = Logger.getLogger(SharedCheckoutTest.class.getName());
++
++    public static void main(String[] args) throws Exception {
++        System.out.println("=== SharedCheckoutTest Suite ===\n");
++        Path root = Files.createTempDirectory("shared_checkout_test");
++        try {
++            sharedCheckoutIsOnePerCommitAndBranch(root);
++            leasesAndEviction(root);
++            scriptForSharedCheckout();
++            scriptForPerRequestCheckoutIsUnchanged();
++            volumes(root);
++        } finally {
++            try (Stream<Path> paths = Files.walk(root)) {
++                paths.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(File::delete);
++            }
++        }
++        System.out.println("\n=== All SharedCheckoutTest tests passed! ===");
++    }
++
++    private static TcRepoSync syncFor(Path base, Path requests) {
++        return new TcRepoSync(new TcRepoSync.RepoSpec("shell testcases", base.toString(), "develop",
++            "origin", TcRepoSync.SyncMode.PER_REQUEST, 0, requests.toString(), false, base.toString()));
++    }
++
++    /** origin.git with develop (commits c1..cN) cloned to base; returns the commits, oldest first. */
++    private static List<String> seed(Path dir, int commits) throws Exception {
++        Path origin = dir.resolve("origin.git");
++        Files.createDirectories(dir);
++        git(dir, "init", "-q", "--bare", origin.toString());
++        Path seed = dir.resolve("seed");
++        git(dir, "clone", "-q", origin.toString(), seed.toString());
++        git(seed, "checkout", "-q", "-b", "develop");
++        List<String> shas = new ArrayList<>();
++        for (int i = 1; i <= commits; i++) {
++            Path file = seed.resolve("shell/_01/case" + i + "/cases/case" + i + ".sh");
++            Files.createDirectories(file.getParent());
++            Files.write(file, ("echo " + i + "\n").getBytes(StandardCharsets.UTF_8));
++            git(seed, "add", "-A");
++            git(seed, "commit", "-q", "-m", "c" + i);
++            shas.add(git(seed, "rev-parse", "HEAD"));
++        }
++        git(seed, "push", "-q", "origin", "develop");
++        git(dir, "clone", "-q", "-b", "develop", origin.toString(), dir.resolve("base").toString());
++        return shas;
++    }
++
++    static void sharedCheckoutIsOnePerCommitAndBranch(Path root) throws Exception {
++        Path dir = root.resolve("one");
++        List<String> shas = seed(dir, 2);
++        TcRepoSync sync = syncFor(dir.resolve("base"), dir.resolve("requests"));
++        String head = shas.get(1);
++        String older = shas.get(0);
++
++        Path a = sync.prepareSharedCheckout(LOG, "req_a", "develop", head);
++        Path b = sync.prepareSharedCheckout(LOG, "req_b", "develop", head);
++        check(a.equals(b), "two requests at the same commit and branch get the same checkout");
++        check(Files.isRegularFile(a.resolve("shell/_01/case2/cases/case2.sh")), "the checkout holds the commit's tree");
++        check(head.equals(git(a, "rev-parse", "HEAD")), "HEAD is the requested commit");
++        check("develop".equals(git(a, "rev-parse", "--abbrev-ref", "HEAD")), "HEAD is a named branch, as cases expect");
++        check(Files.isRegularFile(a.getParent().resolve(".ready")), "a finished checkout is marked ready");
++
++        Path c = sync.prepareSharedCheckout(LOG, "req_c", "develop", older);
++        check(!c.equals(a), "another commit gets another checkout");
++        check(!Files.exists(c.resolve("shell/_01/case2")), "which holds that commit's tree");
++        Path d = sync.prepareSharedCheckout(LOG, "req_d", "release/x", head);
++        check(!d.equals(a), "the same commit on another branch gets another checkout");
++        check("release_x".equals(git(d, "rev-parse", "--abbrev-ref", "HEAD")), "named CTP style (release/x -> release_x)");
++
++        // a checkout whose creation did not finish is rebuilt, not reused
++        Files.delete(a.getParent().resolve(".ready"));
++        Files.delete(a.resolve("shell/_01/case2/cases/case2.sh"));
++        Path again = sync.prepareSharedCheckout(LOG, "req_e", "develop", head);
++        check(again.equals(a) && Files.isRegularFile(a.resolve("shell/_01/case2/cases/case2.sh")),
++            "an unfinished checkout is rebuilt");
++
++        // per-request checkouts still exist beside it, for runners that write in place
++        Path own = sync.prepareRequestWorkspace(LOG, "req_a", "develop", head);
++        check(!own.equals(a) && own.toString().contains("req_a"), "prepareRequestWorkspace is still per request");
++    }
++
++    static void leasesAndEviction(Path root) throws Exception {
++        Path dir = root.resolve("evict");
++        int keep = Integer.getInteger("bt.tc.shared.keep", 3);
++        int n = keep + 2;
++        List<String> shas = seed(dir, n);
++        TcRepoSync sync = syncFor(dir.resolve("base"), dir.resolve("requests"));
++        List<Path> checkouts = new ArrayList<>();
++        for (int i = 0; i < n; i++) {
++            Path p = sync.prepareSharedCheckout(LOG, "req_" + i, "develop", shas.get(i));
++            checkouts.add(p);
++            // oldest first by last use, whatever the clock's resolution
++            p.getParent().toFile().setLastModified(System.currentTimeMillis() - (n - i) * 60_000L);
++        }
++        // a second request on the oldest checkout
++        sync.prepareSharedCheckout(LOG, "req_other", "develop", shas.get(0));
++        checkouts.get(0).getParent().toFile().setLastModified(System.currentTimeMillis() - (n + 1) * 60_000L);
++
++        sync.cleanupRequestWorkspace(LOG, "req_0");
++        check(Files.isDirectory(checkouts.get(0)), "a checkout another request still holds is kept");
++        for (Path p : checkouts) {
++            check(Files.isDirectory(p), "nothing is removed while every checkout is held: " + p.getParent().getFileName());
++        }
++
++        for (int i = 1; i < n; i++) {
++            sync.cleanupRequestWorkspace(LOG, "req_" + i);
++        }
++        check(Files.isDirectory(checkouts.get(0)), "the held checkout survives the others' release");
++        int left = 0;
++        for (int i = 1; i < n; i++) {
++            if (Files.isDirectory(checkouts.get(i))) {
++                left++;
++            }
++        }
++        check(left == keep, "unheld checkouts beyond the newest " + keep + " are removed (left " + left + ")");
++        check(!Files.exists(checkouts.get(1).getParent()), "the least recently used goes first");
++        check(Files.isDirectory(checkouts.get(n - 1)), "the most recently used stays");
++
++        sync.cleanupRequestWorkspace(LOG, "req_other");
++        check(!Files.exists(checkouts.get(0).getParent()), "once released, the oldest goes too");
++
++        // an evicted checkout comes back on demand
++        Path back = sync.prepareSharedCheckout(LOG, "req_back", "develop", shas.get(0));
++        check(Files.isRegularFile(back.resolve("shell/_01/case1/cases/case1.sh")), "an evicted checkout is created again");
++    }
++
++    static void scriptForSharedCheckout() {
++        String script = EnvScriptFactory.createDockerOptimizedScript("case1.sh", "case1", null, "shell/_01/case1/cases",
++            "/workspace/CTP", EnvScriptFactory.TESTCASE_MOUNT, null, null, false, "req_x", true);
++        check(script.contains("WRITABLE_DIR=\"$TESTCASE_ROOT\""), "the overlay covers the whole testcase tree");
++        check(script.contains("lowerdir=\"$WRITABLE_DIR\""), "with the shared tree as its lower layer");
++        check(script.contains("mount --bind \"$TEST_RUNTIME_DIR/merged\" \"$WRITABLE_DIR\""), "mounted over the tree itself");
++        check(script.contains("CHOWN_AFTER_CLEANUP=1"), "the workspace is chowned after cleanup");
++        check(script.contains("find /workspace -path /workspace/testcases -prune"), "without entering the testcase mount");
++        int chownAll = script.indexOf("chown -R \"$HOST_UID:$HOST_GID\" /workspace");
++        check(chownAll < 0 || script.lastIndexOf("CHOWN_AFTER_CLEANUP\" != \"1\"", chownAll) > 0,
++            "the whole-workspace chown is guarded off");
++        check(script.contains("export TESTCASE_DIR=\"$TESTCASE_ROOT/shell/_01/case1/cases\""), "the case directory is where it was");
++        check(script.contains("sh case1.sh"), "and the case is run as before");
++        check(shSyntaxOk(script), "the script is valid shell");
++    }
++
++    static void scriptForPerRequestCheckoutIsUnchanged() {
++        String before = EnvScriptFactory.createDockerOptimizedScript("case1.sh", "case1", null, "shell/_01/case1/cases",
++            "/workspace/CTP", EnvScriptFactory.TESTCASE_MOUNT, null, null, false, "req_x");
++        String same = EnvScriptFactory.createDockerOptimizedScript("case1.sh", "case1", null, "shell/_01/case1/cases",
++            "/workspace/CTP", EnvScriptFactory.TESTCASE_MOUNT, null, null, false, "req_x", false);
++        check(before.equals(same), "the old signature is the per-request script");
++        check(before.contains("WRITABLE_DIR=\"$TESTCASE_DIR\""), "a per-request checkout overlays the case directory only");
++        check(before.contains("CHOWN_AFTER_CLEANUP=0"), "and keeps the whole-workspace chown");
++        check(shSyntaxOk(before), "the script is valid shell");
++        String custom = EnvScriptFactory.createDockerOptimizedScript("custom_script_test", "custom_script_test", null, "",
++            "/workspace/CTP", EnvScriptFactory.TESTCASE_MOUNT, "echo hi", null, true, "req_x", true);
++        check(custom.contains("WRITABLE_DIR=\"$TESTCASE_DIR\""), "a custom-only run has no testcase tree to overlay");
++    }
++
++    static void volumes(Path root) throws Exception {
++        Path repo = Files.createDirectories(root.resolve("vol/repo"));
++        List<String> rw = new ArrayList<>();
++        EnvScriptFactory.addTestcaseVolumes(rw, repo);
++        check(rw.contains(repo + ":/workspace/testcases:rw"), "a per-request checkout is mounted read-write");
++        List<String> ro = new ArrayList<>();
++        EnvScriptFactory.addTestcaseVolumes(ro, repo, true);
++        check(ro.contains(repo + ":/workspace/testcases:ro"), "a shared checkout is mounted read-only");
++    }
++
++    private static boolean shSyntaxOk(String script) {
++        try {
++            Path f = Files.createTempFile("script", ".sh");
++            try {
++                Files.write(f, script.getBytes(StandardCharsets.UTF_8));
++                Process p = new ProcessBuilder("bash", "-n", f.toString()).redirectErrorStream(true).start();
++                String out = read(p.getInputStream());
++                int rc = p.waitFor();
++                if (rc != 0) {
++                    System.out.println(out);
++                }
++                return rc == 0;
++            } finally {
++                Files.deleteIfExists(f);
++            }
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    private static String git(Path dir, String... args) throws Exception {
++        String[] command = new String[args.length + 1];
++        command[0] = "git";
++        System.arraycopy(args, 0, command, 1, args.length);
++        ProcessBuilder pb = new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true);
++        pb.environment().put("GIT_AUTHOR_NAME", "t");
++        pb.environment().put("GIT_AUTHOR_EMAIL", "t@example.com");
++        pb.environment().put("GIT_COMMITTER_NAME", "t");
++        pb.environment().put("GIT_COMMITTER_EMAIL", "t@example.com");
++        Process p = pb.start();
++        String out = read(p.getInputStream()).trim();
++        if (p.waitFor() != 0) {
++            throw new IllegalStateException("git " + String.join(" ", args) + " failed: " + out);
++        }
++        return out;
++    }
++
++    private static String read(InputStream in) throws Exception {
++        ByteArrayOutputStream buf = new ByteArrayOutputStream();
++        byte[] chunk = new byte[4096];
++        int n;
++        while ((n = in.read(chunk)) > 0) {
++            buf.write(chunk, 0, n);
++        }
++        return new String(buf.toByteArray(), StandardCharsets.UTF_8);
++    }
++
++    private static void check(boolean condition, String what) {
++        if (!condition) {
++            throw new AssertionError("FAILED: " + what);
++        }
++        System.out.println("  ok: " + what);
++    }
++}
+diff --git a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/tester/TestOrchestrator.java b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/tester/TestOrchestrator.java
+index 99f2c142..16f3c1ff 100644
+--- a/CTP/builder_tester/src/com/navercorp/cubridqa/builder/tester/TestOrchestrator.java
++++ b/CTP/builder_tester/src/com/navercorp/cubridqa/builder/tester/TestOrchestrator.java
+@@ -144,6 +144,7 @@ public class TestOrchestrator {
+             }
+         }
+ 
++        java.util.concurrent.ExecutorService attemptPool = null;
+         try {
+             // Unified execution semantics (v2): minRuns, maxRuns, optional timeBudgetMs
+             String runMode = request.optString("runMode", "until-pass").toLowerCase();
+@@ -169,6 +170,56 @@ public class TestOrchestrator {
+ 
+         testLogger.info("Starting test execution with mode '" + runMode + "', minRuns=" + minRuns + ", maxRuns=" + maxRuns + (timeBudgetMs != null ? ", timeBudgetMs=" + timeBudgetMs : ""));
+ 
++        // fixed-runs wants every run whatever the others say, so they need not wait for each other
++        // (85% of shell requests ask for 2-3 runs). Opt-in (attempt_parallelism > 1). Run 1 uses this
++        // test's reservation; every further run takes its own through the same admission queue, so
++        // no container runs unaccounted, and it starts only when the node admits it. Verdicts are
++        // still read in run order below.
++        final java.util.Map<Integer, java.util.concurrent.Future<RunOutcome>> launched = new java.util.HashMap<>();
++        int parallelism = attemptParallelism(request, runMode, maxRuns, timeBudgetMs);
++        if (parallelism > 1) {
++            attemptPool = java.util.concurrent.Executors.newFixedThreadPool(parallelism, r -> {
++                Thread t = new Thread(r, "attempt-runner");
++                t.setDaemon(true);
++                return t;
++            });
++            final String contextRequestId = com.navercorp.cubridqa.builder.logging.RequestContext.getRequestId();
++            final String requestText = request.toString();
++            testLogger.info("Running " + maxRuns + " runs, up to " + parallelism + " at a time, each with its own reservation");
++            for (int n = 1; n <= maxRuns; n++) {
++                final int run = n;
++                launched.put(n, attemptPool.submit(() -> {
++                    com.navercorp.cubridqa.builder.logging.RequestContext.setRequestId(contextRequestId);
++                    String runId = testId + "#run" + run;
++                    boolean ownReservation = false;
++                    try {
++                        if (run > 1) {
++                            ownReservation = waitForReservation(runId, testKey, demand, heavyTest, testLogger, waitTimeoutMs, requestId);
++                            if (!ownReservation) {
++                                throw new IllegalStateException(CancelledRequests.isCancelled(requestId)
++                                    ? "Request cancelled" : "No capacity for run " + run);
++                            }
++                        }
++                        if (CancelledRequests.isCancelled(requestId)) {
++                            throw new IllegalStateException("Request cancelled");
++                        }
++                        JSONObject parallelRequest = new JSONObject(requestText);
++                        parallelRequest.put("attemptNumber", run);
++                        return runTest(parallelRequest, testLogger);
++                    } finally {
++                        if (ownReservation) {
++                            releaseSlot(heavyTest);
++                            runningTestTracker.unregister(runId);
++                            synchronized (reservationLock) {
++                                reservationLock.notifyAll();
++                            }
++                        }
++                        com.navercorp.cubridqa.builder.logging.RequestContext.clear();
++                    }
++                }));
++            }
++        }
++
+         int attempt = 0;
+         while (true) {
+             if (CancelledRequests.isCancelled(requestId)) {
+@@ -186,7 +237,17 @@ public class TestOrchestrator {
+ 
+             RunOutcome outcome;
+             try {
+-                outcome = runTest(requestWithAttempt, testLogger);
++                java.util.concurrent.Future<RunOutcome> inFlight = launched.get(attempt);
++                if (inFlight == null) {
++                    outcome = runTest(requestWithAttempt, testLogger);
++                } else {
++                    try {
++                        outcome = inFlight.get();
++                    } catch (java.util.concurrent.ExecutionException ee) {
++                        Throwable cause = ee.getCause();
++                        throw cause instanceof Exception ? (Exception) cause : new RuntimeException(cause);
++                    }
++                }
+             } catch (Exception e) {
+                 if (lastResponse == null) {
+                     throw e;  // nothing to keep: TestHandler answers execution_error, as before
+@@ -369,6 +430,18 @@ public class TestOrchestrator {
+ 
+             return finalResponse;
+         } finally {
++            if (attemptPool != null) {
++                // Run 1 uses this test's reservation: it must have ended before the slot is released
++                // (a cancel stops the containers, so the runners return soon)
++                attemptPool.shutdownNow();
++                try {
++                    if (!attemptPool.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS)) {
++                        testLogger.warning("Runs of " + testKey + " still ending after 60 s; releasing its reservation");
++                    }
++                } catch (InterruptedException ie) {
++                    Thread.currentThread().interrupt();
++                }
++            }
+             // Release concurrency slot
+             releaseSlot(heavyTest);
+             
+@@ -958,6 +1031,24 @@ public class TestOrchestrator {
+         return null;
+     }
+ 
++    /**
++     * How many runs of this test go at once: more than one only for fixed-runs in Docker, where no
++     * run's outcome decides whether another is wanted. A request lowers it with attemptParallelism;
++     * keep-alive runs (one container left up for debugging) and VM testers (one case at a time on
++     * the VM's own CUBRID) stay sequential.
++     */
++    int attemptParallelism(JSONObject request, String runMode, int maxRuns, Long timeBudgetMs) {
++        if (!"fixed-runs".equals(runMode) || maxRuns < 2 || timeBudgetMs != null) {
++            return 1;
++        }
++        if (!useDocker || config.isVmMode() || request.optBoolean("keepAlive", false) || request.has("sqlBatch")) {
++            return 1;
++        }
++        int configured = config.getAttemptParallelism();
++        int requested = request.optInt("attemptParallelism", configured);
++        return Math.max(1, Math.min(maxRuns, Math.min(configured, requested)));
++    }
++
+     private static final class RunOutcome {
+         final TestRequest testRequest;
+         final TestResult result;

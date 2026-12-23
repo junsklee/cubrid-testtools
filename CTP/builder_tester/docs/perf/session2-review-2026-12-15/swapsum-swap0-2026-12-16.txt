@@ -1,0 +1,3 @@
+run | elapsed | verdicts | cancel | load1 | availBefore | availMin | atS | s<1.5G | swapFreeMin | swapOutMiB | swapInMiB | outPk/s | inPk/s | majflt | rssMaxMiB | ctSwapMax | zramMax | liveMax | s@cap | cpuBusy | iowait
+011-Z-c08-swap0 | 329.6 | pass 48 | no | 2.98 | 8912 | 2698 | 85 | 0 | 9165 | 274 | 99 | 1429 | 1265 | 13961 | 5366 | 22 | n/a | 8 | 196 | 5.51 | 0.13
+012-Z-c10-swap0 | 366.8 | pass 48 | no | 2.72 | 8934 | 1921 | 77 | 0 | 8648 | 789 | 394 | 3159 | 3280 | 42017 | 6244 | 73 | n/a | 10 | 135 | 5.15 | 0.18

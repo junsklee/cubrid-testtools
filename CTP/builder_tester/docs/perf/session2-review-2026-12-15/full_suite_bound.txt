@@ -1,0 +1,41 @@
+wall 8258 s; host busy CPU 52594 core-s (6.4 cores avg), iowait 40073 core-s (4.9 cores avg), written 5.77 TB = 698 MB/s avg
+
+10-minute bins: containers mean | busy cores | iowait cores | write MB/s | min available GiB | swap free MiB
+    0 min   24.1 |   5.7 |   6.0 |    568 |   3.5 |     0
+   10 min   23.7 |   8.3 |   4.1 |    660 |   5.8 |     0
+   20 min   23.1 |   8.2 |   3.6 |    679 |   6.1 |     0
+   30 min   21.6 |   6.3 |   4.8 |    734 |  11.0 |     0
+   40 min   20.3 |   7.3 |   4.2 |    712 |   7.5 |     0
+   50 min   20.5 |   5.1 |   4.8 |    708 |  12.5 |   199
+   60 min   21.8 |   5.2 |   4.2 |    669 |   5.9 |   241
+   70 min   22.4 |   8.0 |   3.0 |    685 |  10.2 |   205
+   80 min   25.6 |   9.4 |   3.3 |    721 |   4.5 |   163
+   90 min   26.9 |   8.9 |   2.6 |    622 |   9.6 |    40
+  100 min   23.9 |   5.8 |   5.4 |    771 |  12.7 |   111
+  110 min   25.4 |   3.2 |   7.9 |    764 |  13.6 |    59
+  120 min   27.6 |   3.2 |   8.1 |    771 |  13.1 |     0
+  130 min   27.9 |   3.9 |   6.3 |    717 |  11.0 |     0
+
+containers with samples 3861 sum of container seconds 192981 (mean concurrency 23.4)
+
+v2 panel at 8 slots vs the same 43 cases inside the full suite: work sum 1064 s -> 1787 s (x1.68); per-case ratio median 1.79, p25 1.38, p75 2.58; CPU-s 381 -> 393
+   >=2000 sync writes: 15 cases, work 352 -> 865 s (x2.46)
+   <500 sync writes: 4 cases, work 339 -> 348 s (x1.03)
+   _01_install                  panel    0.8 s  suite    4.0 s  x5.0  sync 9  at 1 min
+   bug_1562                     panel   11.3 s  suite   55.2 s  x4.9  sync 2374  at 118 min
+   bug_bts_8919                 panel   15.9 s  suite   57.2 s  x3.6  sync 2629  at 131 min
+   bug_bts_5096                 panel   14.5 s  suite   48.2 s  x3.3  sync 2115  at 122 min
+   loadtest                     panel   18.1 s  suite   58.2 s  x3.2  sync 2374  at 129 min
+   utility_18                   panel   19.0 s  suite   56.2 s  x3.0  sync 2393  at 118 min
+
+v1 panel at 8 slots vs the same 40 cases inside the full suite: work sum 1023 s -> 1522 s (x1.49); per-case ratio median 1.59, p25 1.35, p75 2.15; CPU-s 350 -> 358
+   >=2000 sync writes: 13 cases, work 492 -> 757 s (x1.54)
+   <500 sync writes: 2 cases, work 5 -> 5 s (x1.07)
+   bug_bts_10357                panel    9.3 s  suite   48.2 s  x5.2  sync 2191  at 121 min
+   bug_bts_7618                 panel   13.1 s  suite   47.2 s  x3.6  sync 1770  at 120 min
+   cbrd_20149_recompile         panel   16.7 s  suite   45.2 s  x2.7  sync 2093  at 129 min
+   verbose_1                    panel   19.8 s  suite   52.2 s  x2.6  sync 2033  at 135 min
+   dont_reuse_oid_01            panel   11.9 s  suite   31.1 s  x2.6  sync 739  at 106 min
+   bug_bts_12037                panel   19.0 s  suite   47.6 s  x2.5  sync 2342  at 125 min
+
+v2 panel at 2 slots vs the same 43 cases inside the full suite: work sum 985 s -> 1787 s (x1.81); per-case ratio median 1.98, p25 1.49, p75 2.92; CPU-s 371 -> 393

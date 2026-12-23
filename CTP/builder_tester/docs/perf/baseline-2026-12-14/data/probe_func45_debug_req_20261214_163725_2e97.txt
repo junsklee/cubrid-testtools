@@ -1,0 +1,104 @@
+PROBE|start|epoch=1797234227.546008586|date=2026-12-14 16:43:47
+PROBE|spec|nproc=16|model=Intel Xeon Processor (Icelake)
+PROBE|spec|sockets=16 hypervisor=16 mhz= 2100.000
+PROBE|spec|MemTotal:32649344kB MemAvailable:21367716kB Cached:20092312kB SwapCached:113904kB SwapTotal:8388604kB Dirty:424kB 
+PROBE|spec|kernel=4.18.0-553.193.1.el8_10.x86_64|os="Rocky Linux 8.10 (Green Obsidian)"
+PROBE|spec|loadavg=1.20 1.44 1.85 1/1376 177
+PROBE|mount|/|overlay overlay rw,relatime,seclabel,lowerdir=/home/jun2/docker-work/overlay2/l/6RGFLDC6WBCHQTFYHHZJ7GWN3J:/home/jun2/docker-work/overlay2/l/5JCRTCZ5CDKC4A3A2AY2SSSD3T:/home/jun2/docker-work/overlay2/
+PROBE|df|/|size_gb=798.9 avail_gb=301.6
+PROBE|mount|/workspace|/dev/vda5[/home/jun2/tmp/tester_work/test_1326282598378208928/docker_1103596772189021258] xfs    rw,relatime,seclabel,attr2,inode64,logbufs=8,logbsize=32k,noquota
+PROBE|df|/workspace|size_gb=798.9 avail_gb=301.6
+PROBE|mount|/workspace/testcases|/dev/vda5[/home/jun2/tmp/tester_work/shell_tc_requests/req_20261214_163725_2e97/repo] xfs    rw,relatime,seclabel,attr2,inode64,logbufs=8,logbsize=32k,noquota
+PROBE|df|/workspace/testcases|size_gb=798.9 avail_gb=301.6
+PROBE|mount|/workspace/testcases/shell|overlay overlay rw,relatime,seclabel,lowerdir=/workspace/testcases/shell,upperdir=/workspace/runtime/custom_script_test_1797234227201848508/upper,workdir=/workspace/runtime/custom_script_test_17972342
+PROBE|df|/workspace/testcases/shell|size_gb=798.9 avail_gb=301.6
+PROBE|mount|/tmp|tmpfs  tmpfs  rw,nosuid,nodev,relatime,seclabel,size=2097152k
+PROBE|df|/tmp|size_gb=2.0 avail_gb=2.0
+PROBE|mount|/dev/shm|shm    tmpfs  rw,nosuid,nodev,noexec,relatime,seclabel,size=2097152k
+PROBE|df|/dev/shm|size_gb=2.0 avail_gb=2.0
+PROBE|mount|/root/CUBRID|overlay[/opt/cubrid] overlay rw,relatime,seclabel,lowerdir=/home/jun2/docker-work/overlay2/l/6RGFLDC6WBCHQTFYHHZJ7GWN3J:/home/jun2/docker-work/overlay2/l/5JCRTCZ5CDKC4A3A2AY2SSSD3T:/home/jun2/docker-w
+PROBE|df|/root/CUBRID|size_gb=798.9 avail_gb=301.6
+PROBE|blk|sr0|rotational=1|sched=[mq-deadline] kyber bfq none|size_gb=0
+PROBE|blk|vda|rotational=1|sched=[none] mq-deadline kyber bfq |size_gb=859
+PROBE|overlay|metacopy=N|redirect_dir=N
+PROBE|cgroup|cpu.max/quota=-1|mem.limit=9223372036854771712
+PROBE|env|CUBRID=/root/CUBRID|CUBRID_DATABASES=/workspace/runtime/custom_script_test_1797234227201848508/databases|PWD=/workspace/testcases/shell|HOST_UID=1007
+PROBE|rel|CUBRID 11.5.0 (11.5.0.3390-d0cfb4d) (64bit debug build for Linux) (Dec 11 2026 19:35:26)
+PROBE|tree|case_dir_files=16110|case_dir_mb=1406|repo_files=987|ctp_copy_mb=18|ctp_copy_files=302
+PROBE|ram|tmpfs mounted at /mnt/ramprobe
+PROBE|overlay|volatile=supported
+PROBE|storage|fsync8k.case_dir_overlay.x1000|wall=2.841|cpu=0.051|rc=0
+PROBE|storage|seq512m.case_dir_overlay|wall=0.978|cpu=0.205|rc=0
+PROBE|storage|fsync8k.workspace_bind.x1000|wall=2.878|cpu=0.051|rc=0
+PROBE|storage|seq512m.workspace_bind|wall=1.083|cpu=0.197|rc=0
+PROBE|storage|fsync8k.tmpfs.x1000|wall=0.007|cpu=0.013|rc=0
+PROBE|storage|seq512m.tmpfs|wall=0.150|cpu=0.153|rc=0
+PROBE|disk.rep1|createdb|wall=4.367|cpu=1.291|rc=0
+PROBE|disk.rep1|dbsize|apparent_mb=1537|allocated_mb=1027
+PROBE|disk.rep1|server_start|wall=3.077|cpu=0.738|rc=0
+PROBE|disk.rep1|csql_ddl_dml|wall=0.137|cpu=0.125|rc=0
+PROBE|disk.rep1|csql_x5|wall=0.078|cpu=0.083|rc=0
+PROBE|disk.rep1|server_stop|wall=1.045|cpu=0.120|rc=0
+PROBE|disk.rep1|service_stop|wall=0.068|cpu=0.071|rc=0
+PROBE|disk.rep1|deletedb|wall=0.345|cpu=0.345|rc=0
+PROBE|disk.rep1|BODY_TOTAL|wall=9.194|cpu=2.825
+PROBE|ram.rep1|createdb|wall=1.096|cpu=1.086|rc=0
+PROBE|ram.rep1|dbsize|apparent_mb=1537|allocated_mb=1027
+PROBE|ram.rep1|server_start|wall=3.064|cpu=0.682|rc=0
+PROBE|ram.rep1|csql_ddl_dml|wall=0.122|cpu=0.130|rc=0
+PROBE|ram.rep1|csql_x5|wall=0.081|cpu=0.085|rc=0
+PROBE|ram.rep1|server_stop|wall=1.045|cpu=0.122|rc=0
+PROBE|ram.rep1|service_stop|wall=0.064|cpu=0.068|rc=0
+PROBE|ram.rep1|deletedb|wall=0.352|cpu=0.363|rc=0
+PROBE|ram.rep1|BODY_TOTAL|wall=5.901|cpu=2.583
+PROBE|disk.rep2|createdb|wall=4.447|cpu=1.287|rc=0
+PROBE|disk.rep2|dbsize|apparent_mb=1537|allocated_mb=1027
+PROBE|disk.rep2|server_start|wall=3.076|cpu=0.717|rc=0
+PROBE|disk.rep2|csql_ddl_dml|wall=0.133|cpu=0.123|rc=0
+PROBE|disk.rep2|csql_x5|wall=0.077|cpu=0.084|rc=0
+PROBE|disk.rep2|server_stop|wall=1.045|cpu=0.128|rc=0
+PROBE|disk.rep2|service_stop|wall=0.063|cpu=0.066|rc=0
+PROBE|disk.rep2|deletedb|wall=0.379|cpu=0.375|rc=0
+PROBE|disk.rep2|BODY_TOTAL|wall=9.293|cpu=2.828
+PROBE|ram.rep2|createdb|wall=1.088|cpu=1.079|rc=0
+PROBE|ram.rep2|dbsize|apparent_mb=1537|allocated_mb=1027
+PROBE|ram.rep2|server_start|wall=3.063|cpu=0.703|rc=0
+PROBE|ram.rep2|csql_ddl_dml|wall=0.121|cpu=0.125|rc=0
+PROBE|ram.rep2|csql_x5|wall=0.078|cpu=0.081|rc=0
+PROBE|ram.rep2|server_stop|wall=1.042|cpu=0.123|rc=0
+PROBE|ram.rep2|service_stop|wall=0.068|cpu=0.073|rc=0
+PROBE|ram.rep2|deletedb|wall=0.359|cpu=0.371|rc=0
+PROBE|ram.rep2|BODY_TOTAL|wall=5.896|cpu=2.605
+PROBE|disk.rep3|createdb|wall=4.402|cpu=1.297|rc=0
+PROBE|disk.rep3|dbsize|apparent_mb=1537|allocated_mb=1027
+PROBE|disk.rep3|server_start|wall=3.075|cpu=0.730|rc=0
+PROBE|disk.rep3|csql_ddl_dml|wall=0.133|cpu=0.121|rc=0
+PROBE|disk.rep3|csql_x5|wall=0.080|cpu=0.085|rc=0
+PROBE|disk.rep3|server_stop|wall=1.043|cpu=0.119|rc=0
+PROBE|disk.rep3|service_stop|wall=0.062|cpu=0.067|rc=0
+PROBE|disk.rep3|deletedb|wall=0.366|cpu=0.364|rc=0
+PROBE|disk.rep3|BODY_TOTAL|wall=9.234|cpu=2.832
+PROBE|ram.rep3|createdb|wall=1.109|cpu=1.096|rc=0
+PROBE|ram.rep3|dbsize|apparent_mb=1537|allocated_mb=1027
+PROBE|ram.rep3|server_start|wall=3.064|cpu=0.704|rc=0
+PROBE|ram.rep3|csql_ddl_dml|wall=0.121|cpu=0.127|rc=0
+PROBE|ram.rep3|csql_x5|wall=0.076|cpu=0.080|rc=0
+PROBE|ram.rep3|server_stop|wall=1.040|cpu=0.116|rc=0
+PROBE|ram.rep3|service_stop|wall=0.061|cpu=0.065|rc=0
+PROBE|ram.rep3|deletedb|wall=0.342|cpu=0.351|rc=0
+PROBE|ram.rep3|BODY_TOTAL|wall=5.889|cpu=2.591
+PROBE|disk.par4|4_bodies_concurrently|wall=14.967|cpu=10.950
+PROBE|ram.par4|4_bodies_concurrently|wall=10.704|cpu=9.731
+PROBE|sqlenv|make_locale_all|wall=54.195|cpu=54.030|rc=0
+PROBE|sqlenv|createdb_basic_utf8_ram|wall=1.111|cpu=1.096|rc=0
+PROBE|sqlenv|service_start|wall=2.997|cpu=0.254|rc=0
+PROBE|sqlenv|server_start_basic|wall=2.063|cpu=0.721|rc=0
+PROBE|sqlenv|broker_restart|wall=3.356|cpu=0.247|rc=0
+PROBE|sqlenv|service_stop|wall=4.473|cpu=0.268|rc=0
+PROBE|sqlenv|deletedb_basic|wall=0.375|cpu=0.387|rc=0
+PROBE|chown|upper_before_mb=1
+PROBE|harness|chown_R_case_dir_first_time|wall=29.967|cpu=1.036|rc=0
+PROBE|chown|upper_after_mb=1441|upper_files=16110
+PROBE|harness|chown_R_case_dir_second_time|wall=0.194|cpu=0.191|rc=0
+PROBE|end|script_wall=178.720|container_cpu=96.758
+PROBE|end|epoch=1797234406.266317636|date=2026-12-14 16:46:46
