@@ -186,7 +186,8 @@ public final class QahomeRunner {
     }
 
     private Outcome work() throws IOException, InterruptedException {
-        log("run of " + cfg);
+        String version = QahomeRunner.class.getPackage() == null ? null : QahomeRunner.class.getPackage().getImplementationVersion();
+        log("runner " + (version == null ? "(no jar version)" : version) + ", run of " + cfg);
         state = new RunState(new Judge(cfg.rules()));
         replay();
         cancelEarlierRuns();
