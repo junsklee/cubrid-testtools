@@ -126,27 +126,26 @@ public final class RegressionScript {
     }
 
     /**
-     * What the tester runs in the container (docker exec ... bash -c) when the case's time is up:
-     * CTP's way (Constants.LIN_KILL_PROCESS), with the case's own process tree first instead of every
-     * "*.sh" of the user, which here would include this container's main script.
+     * What the tester runs in the container (docker exec ... bash -c) when the case's time is up: CTP's way
+     * (Constants.LIN_KILL_PROCESS). CTP ends every "*.sh" of the user last; here that is the case's own process tree,
+     * because the container's main script is one too. The main script goes on with the after-case check as soon as
+     * the case's shell is gone, and what a server leaves when it is stopped must be there by then: so the shell is
+     * held first and ended last.
      */
     public static String timeoutScript() {
         StringBuilder s = new StringBuilder();
-        s.append("OUT=").append(OUT).append("\n");
-        s.append("[ -r $OUT/").append(ENV_FILE).append(" ] && . $OUT/").append(ENV_FILE).append(" >/dev/null 2>&1\n");
-        s.append("P=$(cat $OUT/").append(CASE_PID_FILE).append(" 2>/dev/null)\n");
+        // the case's environment first: it may have variables of any name
+        s.append("[ -r ").append(OUT).append('/').append(ENV_FILE).append(" ] && . ").append(OUT).append('/').append(ENV_FILE).append(" >/dev/null 2>&1\n");
+        s.append("P=$(cat ").append(OUT).append('/').append(CASE_PID_FILE).append(" 2>/dev/null)\n");
         s.append("tree() { local c; for c in $(ps -o pid= --ppid \"$1\" 2>/dev/null); do tree \"$c\"; echo \"$c\"; done; }\n");
-        s.append("if [ -n \"$P\" ]; then\n");
-        s.append("  kill -STOP $P 2>/dev/null\n");
-        s.append("  T=$(tree $P)\n");
-        s.append("  kill -9 $P $T 2>/dev/null\n");
-        s.append("fi\n");
-        s.append("timeout 60 cubrid service stop >/dev/null 2>&1\n");
+        s.append("[ -z \"$P\" ] || kill -STOP $P 2>/dev/null\n");
+        s.append("timeout -k 5 60 cubrid service stop >/dev/null 2>&1\n");
         for (String name : new String[]{"cub_admin", "cub_master", "cub_auto", "cub_broker", "cub_server", "cub",
                 "broker", "cm_admin", "csql", "loadjava", "make_locale", "migrate", "shard", "java", "sleep", "expect", "dos2unix"}) {
             s.append("ps -e -o pid=,comm= | grep -i '").append(name).append("' | awk '{print $1}' | xargs -r kill -9 2>/dev/null\n");
         }
         s.append("ipcs -m 2>/dev/null | awk '$1 ~ /^0x/ {print $2}' | xargs -r -n1 ipcrm -m 2>/dev/null\n");
+        s.append("[ -z \"$P\" ] || kill -9 $(tree $P) $P 2>/dev/null\n");
         s.append("echo timeout-handled\n");
         return s.toString();
     }

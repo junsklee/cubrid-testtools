@@ -49,6 +49,7 @@ public class RegressionTesterTest {
             script(root);
             for (String mode : new String[] {"full", "stacks", "renamed", "inside"}) crash(root.resolve(mode), mode);
             containerGone(root.resolve("gone"));
+            timeout(root.resolve("timeout"));
             leftBehind(root.resolve("left"));
         } finally {
             for (Container c : started) {
@@ -681,6 +682,41 @@ public class RegressionTesterTest {
                         : "the container ended while the case ran"), "with an exclusion list nobody knows whether it is a crash: " + a.fault());
                 }
             }
+        }
+    }
+
+    /** The case's time is up: what its servers leave when they are stopped is there before the after-case check looks. */
+    static void timeout(Path root) throws Exception {
+        String script = RegressionScript.timeoutScript();
+        check(script.contains("\ntimeout -k 5 60 cubrid service stop "), "CUBRID's stop has a limit of its own");
+        for (boolean hangs : new boolean[] {false, true}) {
+            Container c = new Container(root.resolve(hangs ? "hangs" : "stops"));
+            write(c.cases.resolve("x.sh"), "echo 'x-1 : OK' >> x.result\n"
+                + "(exec -a cub_server_stand_in sleep 700) & echo $! > " + c.root.resolve("server") + "\nsleep 600\necho 'x-2 : OK' >> x.result\nsleep 600\n");
+            // a server that dies with a core when it is told to stop, or a stop that hangs whatever it is told
+            script(c.root.resolve("bin/cubrid"), "[ \"$1 $2\" = 'service stop' ] || exit 1\n"
+                + (hangs ? "trap '' TERM\nwhile :; do sleep 1; done\n" : "pkill -P $(cat " + c.out + "/case.pid) -f 'sleep 600'\nsleep 1\necho core > $CUBRID/core.77\n"));
+            c.ctp("");
+            CaseCrashes crashes = c.crashes(3);
+            Process p = c.start();
+            await("the case", () -> Files.exists(c.root.resolve("server")) && !text(c.root.resolve("server")).trim().isEmpty());
+            // This host's processes and shared memory are none of the test's: the kills by name see one process only
+            String t = script.replace("/workspace", c.ws.toString()).replace("ps -e -o pid=,comm=", "sed 's/$/ cub_server/' " + c.root.resolve("server"))
+                .replace("ipcs -m", "true").replace("-k 5 60", hangs ? "-k 1 1" : "-k 5 60");
+            if (t.contains("ps -e") || t.contains("ipcs -m")) throw new AssertionError("this would end processes of this host");
+            Process k = new ProcessBuilder("bash", "-c", t).redirectErrorStream(true).redirectOutput(c.root.resolve("timeout").toFile()).start();
+            await("the end of the script", () -> {
+                crashes.poll();
+                return !p.isAlive();
+            });
+            check(k.waitFor(20, TimeUnit.SECONDS) && text(c.root.resolve("timeout")).endsWith("timeout-handled\n"), "the timeout is handled");
+            RegressionAnswer a = c.answer(crashes);
+            a.timedOut = true;
+            check(a.console.done() && a.fault() == null, "the after-case check ran: " + a.fault());
+            check(!a.result.contains("x-2"), "the case did not go on when its command ended: " + a.result);
+            check(!Files.exists(java.nio.file.Paths.get("/proc", text(c.root.resolve("server")).trim(), "stat")), "its server is gone");
+            check(hangs ? a.coresFound == 0 && a.result.equals("\nx-1 : OK\n") : a.coresFound == 1 && shown(a).hasCore(),
+                "what the stop left is found: " + a.coresFound + " " + a.result);
         }
     }
 
