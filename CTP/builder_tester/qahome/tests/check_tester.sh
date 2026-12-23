@@ -47,6 +47,7 @@ regression_container_prefix=${QDR_CONTAINER_PREFIX:-qdr-regression}
 regression_ssh_host=10.9.8.7
 regression_ssh_user=qa
 regression_finish_minutes=${finish:-3}
+regression_crash_minutes=${finish:-60}
 tc_checkout_mode=shared
 CONF
     nice java -Duser.home="$work/home" -cp "$work/classes:$cp" TesterCheck "$work/$port.conf" "$@"
@@ -108,9 +109,9 @@ case "$mode" in
             '(while pgrep -x cub_server > /dev/null; do sleep 0.1; done; mv $CUBRID/held.* $CUBRID/core.4711) &' 'echo now hanging' 'sleep 600'
         put qdr_dots '(while :; do printf .; sleep 0.01; done) &' write_ok
         c() { echo "shell/_qdr/$1/cases/$1.sh"; }
-        run 18991 "$work/tc" "$image" 1 cut $(c qdr_stop) $(c qdr_gdb_excludes) > "$work/second.log" 2>&1 &
+        run 18991 "$work/tc" "$image" 1 cut $(c qdr_stop) > "$work/second.log" 2>&1 &
         rc=0
-        run 18990 "$work/tc" "$image" 1 cut $(c qdr_gone_inside) $(c qdr_gone_after) $(c qdr_dots) $(c qdr_gdb) || rc=1
+        run 18990 "$work/tc" "$image" 10 cut $(c qdr_gone_inside) $(c qdr_gone_after) $(c qdr_dots) $(c qdr_gdb) $(c qdr_gdb_excludes) || rc=1
         wait $! || rc=1
         cat "$work/second.log"
         [ $rc = 0 ] && echo "CUT CHECK PASSED" || { echo "CUT CHECK FAILED"; exit 1; };;
