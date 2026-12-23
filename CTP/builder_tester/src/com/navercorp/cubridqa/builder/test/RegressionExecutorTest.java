@@ -47,6 +47,7 @@ public class RegressionExecutorTest {
             noCheckout(root.resolve("checkout"));
             noDocker(root.resolve("nodocker"));
             clientGone(root.resolve("client"));
+            unreadable(root.resolve("unreadable"));
             dockerHangs(root.resolve("hangs"));
             housekeepingPauses(root.resolve("pauses"));
         } finally {
@@ -280,6 +281,14 @@ public class RegressionExecutorTest {
             rm = "rm -f " + text(dir.resolve("name"));
             check(text(dir.resolve("docker.log")).contains(rm) == (exit != 0), "docker run ended with " + exit);
         }
+    }
+
+    /** A result that cannot be read is no blank one. */
+    private static void unreadable(Path dir) throws Exception {
+        stage(dir, "say START; mkdir $W/regression/result; say END 0; say DONE\n");
+        check(run("case", dir) == 0, "the answer");
+        String fault = new JSONObject(text(dir.resolve("answer"))).getJSONObject("regression").getString("fault");
+        check(fault.startsWith("the case's result cannot be read: "), "a system fault: " + fault);
     }
 
     private static void dockerHangs(Path dir) throws Exception {

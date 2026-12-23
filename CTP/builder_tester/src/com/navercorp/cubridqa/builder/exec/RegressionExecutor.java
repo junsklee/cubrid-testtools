@@ -283,7 +283,7 @@ public final class RegressionExecutor {
             Thread.currentThread().interrupt();
             a.fault = "the tester was interrupted";
             status = TestStatus.EXECUTION_ERROR.getValue();
-        } catch (Exception e) {
+        } catch (Exception | OutOfMemoryError e) {
             log.log(Level.WARNING, "Regression case could not run", e);
             a.fault = "the tester could not run the case: " + (e.getMessage() != null ? e.getMessage() : e.toString());
             status = TestStatus.EXECUTION_ERROR.getValue();
@@ -537,7 +537,11 @@ public final class RegressionExecutor {
             long end = console.endedNanos() != 0 ? console.endedNanos() : System.nanoTime();
             a.elapseMs = TimeUnit.NANOSECONDS.toMillis(end - console.startedNanos());
         }
-        a.result = caseCrashes.relink(readText(out.resolve(RegressionScript.RESULT_FILE), CONSOLE_MAX_BYTES));
+        try {
+            a.result = caseCrashes.relink(RegressionAnswer.readResult(out.resolve(RegressionScript.RESULT_FILE)));
+        } catch (IOException e) {
+            if (a.fault == null) a.fault = "the case's result cannot be read: " + e;
+        }
         a.coresFound = coresFound(out);
         a.capture = RerunCase.captured(out);
         a.finalCheck = readText(out.resolve(RegressionScript.FINAL_CHECK_FILE), 64 * 1024);

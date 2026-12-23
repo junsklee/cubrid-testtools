@@ -52,6 +52,7 @@ public class RegressionTesterTest {
             timeout(root.resolve("timeout"));
             leftBehind(root.resolve("left"));
             diskFull(root.resolve("full_disk"));
+            longResult(root.resolve("long"));
         } finally {
             for (Container c : started) {
                 if (c.process.isAlive()) c.gone();
@@ -763,6 +764,46 @@ public class RegressionTesterTest {
         a.diskFreeMinMb = 2_000;
         check(a.console.done() && shown(a).passed() && a.fault().endsWith("/log/server/db_1.err:Cannot extend volume \"/a/db\" due to insufficient space."
             + " (least free space seen 2000 MB)"), "a server's log: " + a.fault());
+    }
+
+    /** Of a .result too long for an answer CTP would see all: a failure or a crash counts wherever it stands. */
+    static void longResult(Path root) throws Exception {
+        Path file = Files.createDirectories(root).resolve("x.result");
+        check(RegressionAnswer.readResult(file) == null, "no result");
+        byte[] ok = new byte[9 << 20];
+        byte[] line = "x-1 : OK\n".getBytes(StandardCharsets.UTF_8);
+        for (int i = 0; i < ok.length; i++) ok[i] = line[i % line.length];
+        int part = 2 << 20;
+        Files.write(file, Arrays.copyOf(ok, 2 * part));
+        check(Arrays.equals(RegressionAnswer.readResult(file).getBytes(StandardCharsets.UTF_8), Arrays.copyOf(ok, 2 * part)), "4 MB are not too long");
+        Files.write(file, ok);
+        RegressionAnswer a = new RegressionAnswer();
+        a.console = read("@@QDR-START " + TOKEN + "@@\n", 1 << 20);   // gone while the case ran
+        a.result = RegressionAnswer.readResult(file);
+        check(shown(a).passed() && a.fault() != null && a.result.length() < 2 * part + 100 && a.result.contains("\n... " + (5 << 20) + " bytes left out ...\n")
+            && a.result.endsWith(new String(ok, ok.length - part, part, StandardCharsets.UTF_8)), "without a failure it passes");
+        java.util.List<Integer> places = new java.util.ArrayList<>(Arrays.asList(part - 10, part, ok.length - part - 10, ok.length - 40));
+        for (int at = 3 * part - 80; at < 3 * part; at += 7) places.add(at);   // the text is read in pieces of 4 MB
+        for (int at : places) {
+            for (String nok : new String[] {"x-2 : NOK found nothing", ": NOK found core file on host h", ": NOK found fatal error on host h"}) {
+                byte[] text = ok.clone();
+                System.arraycopy(nok.getBytes(StandardCharsets.UTF_8), 0, text, at, nok.length());
+                Files.write(file, text);
+                a.result = RegressionAnswer.readResult(file);
+                boolean crash = nok.contains("on host");
+                if (shown(a).passed() || shown(a).hasCore() != crash || (a.fault() == null) != crash) check(false, nok + " at " + at + ": " + a.fault());
+            }
+        }
+
+        // the text of a crash is at the end
+        Container c = new Container(root.resolve("crash"));
+        c.ctp("");
+        write(c.out.resolve("crash.1.result"), new String(ok, StandardCharsets.UTF_8) + ": NOK found core file on host h(a)reportShellCoreIssue('/c/core.5', "
+            + "'AUTO_11.5.0.2856-1b26459_20261224_100000', '10.0.0.7', '22', 'qa', '11.5.0.2856-1b26459', 'SUMMARY: [f() at a.c:1]' )\n");
+        write(c.out.resolve("crash.1.ask"), "AUTO_11.5.0.2856-1b26459_20261224_100000 1\n");
+        CaseCrashes crashes = c.crashes(3);
+        crashes.close();
+        check(crashes.toJson().getJSONObject(0).getJSONArray("keys").toString().equals("[\"f() at a.c:1\"]"), "its SUMMARY: " + crashes.toJson());
     }
 
     /** A process the case left behind goes on printing, no whole lines: the script's last marker is seen all the same. */

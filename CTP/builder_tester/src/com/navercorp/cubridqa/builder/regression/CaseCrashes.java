@@ -22,7 +22,6 @@ import java.util.logging.Logger;
 public final class CaseCrashes {
     /** A resource of this package; it runs CTP's crash functions. */
     static final String SCRIPT = "crash_check.sh";
-    private static final int MAX_TEXT = 4 * 1024 * 1024;
 
     private static final class Crash {
         String file;
@@ -167,10 +166,7 @@ public final class CaseCrashes {
 
     private String read(String name) {
         try {
-            Path p = out.resolve(name);
-            if (!Files.isRegularFile(p)) return null;
-            byte[] b = Files.readAllBytes(p);
-            return new String(b, 0, Math.min(b.length, MAX_TEXT), StandardCharsets.UTF_8);
+            return RegressionAnswer.readResult(out.resolve(name));
         } catch (IOException e) {
             return null;
         }

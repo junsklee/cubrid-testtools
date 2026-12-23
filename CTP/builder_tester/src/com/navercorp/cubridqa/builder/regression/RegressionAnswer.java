@@ -3,6 +3,14 @@ package com.navercorp.cubridqa.builder.regression;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -14,6 +22,10 @@ import java.util.regex.Pattern;
 public final class RegressionAnswer {
     /** What CTP's crash functions write into a result, and crash_check.sh while they are not done. */
     private static final Pattern CRASH = Pattern.compile(": NOK found (core file|fatal error|[A-Z-]+ error) ");
+    /** The most of a .result an answer carries. */
+    private static final int MAX_RESULT = 4 * 1024 * 1024;
+    /** What in a .result decides about the case (ResultText). */
+    private static final String[] NOK = {"NOK found core file", "NOK found fatal error", "NOK"};
 
     /** Set by the executor when something of its own failed (image, checkout, docker run, a hang). */
     public String fault;
@@ -47,6 +59,40 @@ public final class RegressionAnswer {
     public JSONArray crashes;
     /** The files of the case a re-run keeps (RerunCase.captured), or null. */
     public JSONObject capture;
+
+    /**
+     * The text of a .result, or null when there is none. One too long for an answer keeps its first and its last part, and
+     * between them a line with what the rest has of {@link #NOK}: as in CTP, all of the file counts.
+     */
+    public static String readResult(Path file) throws IOException {
+        if (Files.notExists(file)) {
+            return null;
+        }
+        try (RandomAccessFile in = new RandomAccessFile(file.toFile(), "r")) {
+            long size = in.length();
+            if (size <= MAX_RESULT) {
+                return read(in, 0, (int) size, StandardCharsets.UTF_8);
+            }
+            int part = MAX_RESULT / 2;
+            Set<String> found = new LinkedHashSet<>();
+            // The pieces overlap by more than the longest of the words
+            for (long at = part - 40; at < size - part; at += MAX_RESULT - 40) {
+                String piece = read(in, at, (int) Math.min(MAX_RESULT, size - part + 40 - at), StandardCharsets.ISO_8859_1);
+                for (String word : NOK) {
+                    if (piece.contains(word)) found.add(word);
+                }
+            }
+            return read(in, 0, part, StandardCharsets.UTF_8) + "\n... " + (size - MAX_RESULT) + " bytes left out"
+                + (found.isEmpty() ? "" : " : " + String.join(" : ", found)) + " ...\n" + read(in, size - part, part, StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String read(RandomAccessFile in, long at, int bytes, Charset charset) throws IOException {
+        byte[] b = new byte[bytes];
+        in.seek(at);
+        in.readFully(b);
+        return new String(b, charset);
+    }
 
     /** Why the case says nothing about the product, or null. */
     public String fault() {
