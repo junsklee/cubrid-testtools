@@ -187,8 +187,11 @@ public class RerunE2E {
 
         // ---------------------------------------------------------------- secrets, leftovers
         String everything = sh("bash", "-c", "cat $(find " + qahomeDir + "/webapps/qaresult/test_error/rerun/{" + normal + "," + pr + "," + fixBatch + "," + slow
-            + "} -type f) " + lab + "/log/consumer.log");
-        check(!everything.contains("lab-ssh-secret") && !everything.contains("lab-upload-secret"), "no password in the published logs or the consumer's log");
+            + "} -type f) $(find " + lab + "/ctp/result -type f)")
+            // start_consumer.sh traces how CTP's init.sh reads common.conf, passwords included: that is so on the VMs too
+            + sh("bash", "-c", "grep -vE '^[+]+ (export )?DAILYQA_[A-Z_]*PWD[A-Z_]*=' " + lab + "/log/consumer.log");
+        check(!everything.contains("lab-ssh-secret") && !everything.contains("lab-upload-secret"),
+            "no password in the published logs, in CTP's result directory, or in what the runs add to the consumer's log");
         String token = field(sh("bash", "-c", "grep -h '^MKEY_RERUN_TOKEN' " + lab + "/ctp/common/sched/result/consumerMsg.info || echo MKEY_RERUN_TOKEN:none"), "MKEY_RERUN_TOKEN:(\\S+)");
         check(token.equals("none") || !everything.contains(token), "the batch's token is in none of them");
         check(sh("bash", "-c", "ls " + lab + "/ctp/result/rerun/batch_*/").contains("results.tsv")

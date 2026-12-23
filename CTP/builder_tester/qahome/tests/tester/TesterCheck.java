@@ -5,12 +5,15 @@ import com.navercorp.cubridqa.builder.git.ShellTcSync;
 import com.navercorp.cubridqa.builder.tester.TestOrchestrator;
 import com.navercorp.cubridqa.builder.tester.TestRequest;
 import com.navercorp.cubridqa.builder.tester.TestResult;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.MessageDigest;
+import java.util.Base64;
 import java.util.logging.Logger;
 
 /**
@@ -18,8 +21,8 @@ import java.util.logging.Logger;
  * builder (a given image) and the checkout (a given directory) are stand-ins.
  *
  * <p>args: tester.conf casesRoot image timeoutMinutes expect testPath... ; expect is "ran" (every case ran,
- * no fault), "standins" or "crash" (the stand-in cases of check_tester.sh behave as designed), "killed" (says when
- * the case runs, for a kill), "leftovers" (nothing of a killed tester is left after removeLeftovers).
+ * no fault), "standins", "crash" or "rerun" (the stand-in cases of check_tester.sh behave as designed), "killed" (says
+ * when the case runs, for a kill), "leftovers" (nothing of a killed tester is left after removeLeftovers).
  */
 public class TesterCheck {
     public static class Images {
@@ -70,6 +73,7 @@ public class TesterCheck {
                 .put("regression", new JSONObject().put("run", "tester-check").put("build", "stand-in")
                     .put("caseTimeoutMinutes", timeout).put("scratch", "disk").put("crashFullArchives", 1)
                     .put("caseEnv", new JSONObject().put("TEST_BIG_SPACE", "/workspace/runtime/big")));
+            if ("rerun".equals(expect)) asRerun(req.getJSONObject("regression"), testPath);
             Path work = Files.createTempDirectory(Paths.get(config.getWorkDir()), "test_");
             long t0 = System.currentTimeMillis();
             TestResult r = ex.execute(new TestRequest(req), work, log);
@@ -88,6 +92,8 @@ public class TesterCheck {
                 check(noFault, script + " ran without a system fault");
             } else if (script.startsWith("qdr_core")) {
                 first = crash(config, script, g, reply.getString("status"), result, first);
+            } else if ("rerun".equals(expect)) {
+                rerun(repo, script, g, reply.getString("status"));
             } else if (script.equals("qdr_fatal.sh")) {
                 check(noFault && "fail".equals(reply.getString("status")), "the fatal error fails the case");
                 check(result.contains(": NOK found fatal error on host " + config.getRegressionSshHost() + "("),
@@ -148,6 +154,49 @@ public class TesterCheck {
         check(run("tar", "xzOf", archive.toString(), name + "/CUBRID/" + core).contains("see " + first), "a text in the core's place names the first archive");
         check(opens.contains("', '" + first + "', '"), "the link opens the first archive");
         return first;
+    }
+
+    /** What a re-run adds: CTP's capture script ($QDR_CAPTURE), a changed answer file and a new file. */
+    private static void asRerun(JSONObject regression, String testPath) throws Exception {
+        String cases = testPath.substring(0, testPath.lastIndexOf('/') + 1);
+        regression.put("capture", new JSONObject().put("dir", "ctp_rerun_work/check")
+            .put("script", new String(Files.readAllBytes(Paths.get(System.getenv("QDR_CAPTURE"))), StandardCharsets.UTF_8)));
+        JSONArray files = new JSONArray();
+        for (String[] f : new String[][] {{"the.answer", "right answer\n"}, {"new.txt", "the fix adds this file\n"}}) {
+            byte[] data = f[1].getBytes(StandardCharsets.UTF_8);
+            StringBuilder sum = new StringBuilder();
+            for (byte b : MessageDigest.getInstance("SHA-256").digest(data)) sum.append(String.format("%02x", b));
+            files.put(new JSONObject().put("path", cases + f[0]).put("sha256", sum.toString()).put("data", Base64.getEncoder().encodeToString(data)));
+        }
+        regression.put("files", files);
+    }
+
+    private static void rerun(Path repo, String script, JSONObject g, String status) throws Exception {
+        boolean slow = script.equals("qdr_rerun_slow.sh");
+        String console = g.optString("console");
+        check(g.optString("fault").isEmpty() && g.optBoolean("caseRan") && g.optBoolean("timedOut") == slow, "ran, no fault, timed out: " + slow);
+        check((slow ? "fail" : "pass").equals(status), slow ? "the timeout fails it" : "it passes with the fix's answer: " + g.optString("result").trim());
+        check(console.contains("the fix adds this file") && console.contains("line 5 of 13 says so"), "the new file is there, and the script's lines keep their numbers");
+        check(console.contains("+ rm ") && !console.replace("+ rerun_cap_exit\n", "").contains("rerun_cap"),
+            "the console has the case's trace, nothing of the capture's but its call at the end, as on the VMs");
+        JSONObject capture = g.optJSONObject("capture");
+        check(capture != null && capture.has("tgz"), "the answer has the captured files: " + (capture == null ? null : capture.optString("problem")));
+        if (capture == null || !capture.has("tgz")) return;
+        Path tgz = Files.write(repo.resolveSibling(script + ".capture.tgz"), Base64.getDecoder().decode(capture.getString("tgz")));
+        String dir = "capture/_home_shell_cubrid-testcases-private-ex_shell__qdr_" + script.replace(".sh", "") + "_cases/";
+        String list = run("tar", "tzf", tgz.toString());
+        String index = run("tar", "xzOf", tgz.toString(), dir + "index");
+        System.out.println("  " + index.trim().replace('\t', ' ').replace("\n", "\n  "));
+        check(index.matches("(?s)(.*\n)?rm\t[0-9:]+\t[0-9]+\tout\\.log\tout\\.log\n.*") && list.contains(dir + "files/out.log"), "a file the case removed is kept");
+        check(run("tar", "xzOf", tgz.toString(), dir + "files/out.log").contains("what the case wrote"), "with its text");
+        if (slow) {
+            check(!index.contains("left\t"), "a killed case says nothing of what it leaves, as on the VMs");
+        } else {
+            check(index.matches("(?s).*left\t[0-9:]+\t[0-9]+\tleft\\.txt\tleft\\.txt\n.*") && index.contains("\ttracked.txt\n"), "files it leaves too, new and changed ones");
+            check(!index.contains("binary.bin") && !index.contains("the.answer") && !index.contains("new.txt") && !index.contains(script),
+                "no binary file, no input, not the script");
+        }
+        check(run("git", "-C", repo.toString(), "status", "--porcelain", "--ignored").isEmpty(), "the checkout the testers share is as it was");
     }
 
     private static String containers(Config config) throws Exception {

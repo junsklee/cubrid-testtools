@@ -5,16 +5,18 @@
 #   check_tester.sh crash IMAGE                        two crashes with one SUMMARY (gcore of a server): the first is kept in
 #                                                      full, the second keeps its stacks and opens the first; then a tester
 #                                                      killed while a case runs, and what the next one cleans up
+#   check_tester.sh rerun IMAGE                        what a re-run of a failed case adds: the files of a fix, and CTP's log
+#                                                      capture (QDR_CTP: a CTP that has rerun_common.sh), also at a timeout
 #   check_tester.sh cases IMAGE CASES_ROOT shell/...   real cases of a checkout (CASES_ROOT holds shell/); all must run
 #
-# IMAGE: a per-commit test image with CUBRID in /opt/cubrid (docker images | grep _store_). One container at a time.
+# IMAGE: a per-commit test image with CUBRID in /opt/cubrid (docker images | grep _store_). At most two containers at a time.
 # Containers are named ${QDR_CONTAINER_PREFIX:-qdr-regression}_*; the work directory is under ${QDR_WORK:-/tmp}.
 set -e
 [ -z "$QDR_LOCAL_ENV" ] || { set -a; . "$QDR_LOCAL_ENV"; set +a; }
 here=$(cd "$(dirname "$0")" && pwd)
 bt=$(cd "$here/../.." && pwd)
 mode=$1 image=$2; shift 2 || true
-[ -n "$image" ] || { sed -n 2,14p "$0"; exit 2; }
+[ -n "$image" ] || { sed -n 2,16p "$0"; exit 2; }
 work=$(mktemp -d "${QDR_WORK:-/tmp}/check_tester.XXXXXX")
 # QDR_KEEP=DIR: what the crash mode archived goes there (check_analysis.sh reads it)
 trap '[ -z "$QDR_KEEP" ] || [ ! -d "$work/home/ERROR_BACKUP" ] || { mkdir -p "$QDR_KEEP"; mv "$work/home/ERROR_BACKUP" "$work"/tester_*/*.reply.json "$QDR_KEEP/"; }; rm -rf "$work"' EXIT
@@ -84,8 +86,28 @@ case "$mode" in
         wait $crash || rc=1
         cat "$work/crash.log"
         [ $rc = 0 ] && echo "CRASH CHECK PASSED" || { echo "CRASH CHECK FAILED"; exit 1; };;
+    rerun)
+        for n in qdr_rerun qdr_rerun_slow; do
+            d=$work/tc/shell/_qdr/$n/cases; mkdir -p "$d"
+            printf '%s\n' '#!/bin/bash' '. $init_path/init.sh' 'init test' 'cat new.txt' 'echo "line $LINENO of 13 says so"' \
+                'echo "what the case wrote" > out.log' 'echo "left behind" > left.txt' 'echo "one more line" >> tracked.txt' \
+                'head -c 3000 /dev/urandom > binary.bin' 'rm -f out.log' "$([ $n = qdr_rerun ] && echo : || echo 'sleep 600')" \
+                'if cmp expected.txt the.answer; then write_ok; else write_nok; fi' ':' > "$d/$n.sh"
+            echo "wrong answer" > "$d/the.answer"; echo "right answer" > "$d/expected.txt"; echo "a line" > "$d/tracked.txt"
+        done
+        git -C "$work/tc" init -q
+        git -C "$work/tc" add -A
+        git -C "$work/tc" -c user.name=qdr -c user.email=qdr@localhost commit -q -m cases
+        (RERUN_TAG=check; . "$work/home/cubrid-testtools/CTP/common/ext/rerun/rerun_common.sh"; rerun_capture_script) > "$work/capture.sh"
+        export QDR_CAPTURE=$work/capture.sh
+        run 18991 "$work/tc" "$image" 1 rerun shell/_qdr/qdr_rerun_slow/cases/qdr_rerun_slow.sh > "$work/slow.log" 2>&1 &
+        rc=0
+        run 18990 "$work/tc" "$image" 5 rerun shell/_qdr/qdr_rerun/cases/qdr_rerun.sh || rc=1
+        wait $! || rc=1
+        cat "$work/slow.log"
+        [ $rc = 0 ] && echo "RERUN CHECK PASSED" || { echo "RERUN CHECK FAILED"; exit 1; };;
     cases)
         root=$1; shift
         run 18990 "$root" "$image" 30 ran "$@";;
-    *) sed -n 2,14p "$0"; exit 2;;
+    *) sed -n 2,16p "$0"; exit 2;;
 esac

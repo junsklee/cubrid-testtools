@@ -54,7 +54,7 @@ if [ -z "$rc" ]; then
     web=$QDR_QAHOME_DIR/webapps/qaresult
     q=$web/WEB-INF/classes:$(ls "$web"/WEB-INF/lib/*.jar | tr '\n' ':')
     javac -nowarn -encoding UTF-8 -cp "$q" -d qa "$here/lab/ReadRerunLogs.java"
-    java -cp "$q:qa" ReadRerunLogs "$web" rerun.properties 2> qa.err || { tail -n 20 qa.err; rc=1; }
+    java -cp "$q:qa" ReadRerunLogs "$web" rerun.properties "$QDR_DB_URL" 2> qa.err || { tail -n 20 qa.err; rc=1; }
 fi
 if [ -n "$rc" ]; then
     for f in log/builder.log log/consumer.log ctp/result/shell_docker/current_runtime_logs/runtime.log; do echo "--- end of $f"; tail -n "${QDR_TAIL:-40}" "$f"; done
