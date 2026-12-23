@@ -85,6 +85,7 @@ public class QueueStatusTest {
                 "removal record survives a Builder restart: " + s);
 
             recoverAfterRestart(logRoot);
+            cancelWhileTaken(logRoot.resolve("taken"));
         } finally {
             try (Stream<Path> paths = Files.walk(logRoot)) {
                 paths.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(File::delete);
@@ -189,6 +190,67 @@ public class QueueStatusTest {
                 "the interrupted requests' callbacks are sent: " + called);
         } finally {
             gateway.stop(0);
+        }
+    }
+
+    /** A cancel that finds a regression request by its run and key before /build has queued it. */
+    private static void cancelWhileTaken(Path logRoot) throws Exception {
+        com.sun.net.httpserver.HttpServer tester = com.sun.net.httpserver.HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        tester.createContext("/health", exchange -> {
+            byte[] body = "{\"status\":\"healthy\",\"executionMode\":\"docker\",\"regression\":{}}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        tester.createContext("/CUBRID.tar.gz", exchange -> {
+            exchange.getResponseHeaders().set("Content-Length", "1000");
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        tester.start();
+        try {
+            String node = "127.0.0.1:" + tester.getAddress().getPort();
+            Builder builder = bareBuilder(logRoot);
+            setField(builder, "housekeepingPending", new java.util.concurrent.atomic.AtomicBoolean(true));     // so none is started
+            @SuppressWarnings("unchecked")
+            java.util.Map<String, Object> active = (java.util.Map<String, Object>) field(builder, "activeTasks");
+            active.put("another", new com.navercorp.cubridqa.builder.BuilderTask("another", new JSONObject().put("commits", new org.json.JSONArray())
+                .put("tests", new org.json.JSONArray()), (BuilderConfig) field(builder, "config"), null));
+            com.navercorp.cubridqa.builder.regression.RegressionRequests regressions =
+                (com.navercorp.cubridqa.builder.regression.RegressionRequests) field(builder, "regressions");
+            JSONObject which = new JSONObject().put("run", "261224-1").put("key", "s1");
+            String request = new JSONObject().put("officialBuilds", new org.json.JSONArray().put("11.5.0.3390-d0cfb4d"))
+                .put("testType", "shell").put("tests", new org.json.JSONArray().put("shell/_01_utility/a/cases/a.sh"))
+                .put("workerIps", new org.json.JSONArray().put(node))
+                .put("regression", new JSONObject(which.toString()).put("packageUrl", "http://" + node + "/CUBRID.tar.gz")).toString();
+
+            JSONObject[] taken = new JSONObject[1];
+            Thread build = new Thread(() -> {
+                try {
+                    taken[0] = call(handler(builder, "BuildRequestHandler"), "POST", "/build", request, null);
+                } catch (Exception e) {
+                    taken[0] = new JSONObject().put("status", e.toString());
+                }
+            });
+            JSONObject r;
+            synchronized (field(builder, "taskDispatchLock")) {
+                build.start();
+                while (build.isAlive() && (regressions.known("261224-1", "s1") == null || build.getState() != Thread.State.BLOCKED)) {
+                    Thread.sleep(5);
+                }
+                r = call(handler(builder, "QueueRemoveHandler"), "POST", "/queue/remove", which.toString(), null);
+            }
+            build.join();
+            check("cancel_requested".equals(r.getString("status")), "a cancel finds a request that is just being taken: " + r);
+            String id = regressions.known("261224-1", "s1");
+            check("accepted".equals(taken[0].getString("status")) && id.equals(taken[0].getString("taskId")), "/build names it: " + taken[0]);
+            check(((LinkedBlockingQueue<?>) field(builder, "pendingRequests")).isEmpty() && active.size() == 1 && regressions.get(id) == null,
+                "but it neither waits nor runs");
+            JSONObject results = regressions.results(java.util.Collections.singletonMap("taskId", id));
+            check("cancelled".equals(results.getString("state")), "and its results say why: " + results);
+            check(!Files.exists(logRoot.resolve("requests").resolve(id)), "its logs are deleted, as for one in the queue");
+        } finally {
+            tester.stop(0);
         }
     }
 

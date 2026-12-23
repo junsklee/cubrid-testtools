@@ -141,6 +141,10 @@ public final class RegressionRequest {
         }
     }
 
+    public boolean isStopping() {
+        return stopping != null;
+    }
+
     /** Writes the end into the journal. */
     public void ended(String state, String message) {
         String[] as = stopping != null ? stopping : new String[] {state, message};

@@ -24,7 +24,7 @@ public final class RegressionOptions {
     public final String run;
     /**
      * The runner's name for this submission, or empty: a second request with the same run and key is the
-     * first one sent again, because its answer got lost (RegressionRequests.claim).
+     * first one sent again, because its answer got lost (RegressionRequests.take).
      */
     public final String key;
     /** The build under test, as the message names it (11.5.0.2856-1b26459). */

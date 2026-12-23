@@ -545,6 +545,16 @@ public class Builder {
                 
                 // Capacity check + queue/task admission must be atomic to prevent over-admission
                 synchronized (taskDispatchLock) {
+                    RegressionRequest taken = regressions.get(taskId);
+                    if (taken != null && taken.isStopping()) {
+                        // /queue/remove finds a request by its run and key as soon as it is taken
+                        logger.info("[" + taskId + "] Cancelled before it was queued");
+                        regressions.ended(taskId, "cancelled", null);
+                        logRotationManager.deleteRequestLogDir(taskId);
+                        sendJsonResponse(exchange, 202, new JSONObject().put("status", "accepted").put("taskId", taskId)
+                            .put("message", "Cancelled before it was queued"));
+                        return;
+                    }
                     // Queue the request if at capacity, or if others are already waiting: requests
                     // start in arrival order (a slot freed by a finishing task belongs to the
                     // head of the queue, which processNextQueuedRequest starts).
@@ -931,10 +941,11 @@ public class Builder {
                 }
 
                 int queuePosition;
+                RegressionRequest regression;
                 synchronized (taskDispatchLock) {
                     queuePosition = queuePosition(taskId);
                     runningTask = activeTasks.get(taskId);
-                    RegressionRequest regression = regressions.get(taskId);
+                    regression = regressions.get(taskId);
                     if (regression != null) {
                         regression.stopping("cancelled", "Cancelled through /queue/remove");
                     }
@@ -991,8 +1002,9 @@ public class Builder {
                     return;
                 }
 
+                // A regression request that is neither: its /build is about to queue it, or it is being stopped already
                 JSONObject response = new JSONObject()
-                    .put("status", "not_found")
+                    .put("status", regression != null ? "cancel_requested" : "not_found")
                     .put("taskId", taskId);
                 sendJsonResponse(exchange, 200, response);
 
