@@ -1090,7 +1090,7 @@ public class BuilderConfig {
     /**
      * regression_tester_lost_seconds (Builder): when a tester that has a regression case gives no answer to
      * /health for this long, the case is a system fault and runs again elsewhere (300 by default;
-     * regression.TesterWatch).
+     * regression.TesterWatch). A tester that refuses connections gets the same time, at most 5 minutes.
      */
     public int getRegressionTesterLostSeconds() {
         return intProperty("regression_tester_lost_seconds", 300, 1, 86_400);
