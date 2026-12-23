@@ -24,7 +24,7 @@ public final class RegressionAnswer {
     /** Output of the after-case check and its exit code (9: CTP's shell_utils.sh missing). */
     public String finalCheck;
     public Integer finalCheckExit;
-    public boolean timedOut;
+    public volatile boolean timedOut;
     public long elapseMs;
     public long diskFreeMinMb = -1;
     public String diskFreeMinPath;

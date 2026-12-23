@@ -2,10 +2,12 @@ package com.navercorp.cubridqa.builder.test;
 
 import com.navercorp.cubridqa.builder.cache.BuildCache;
 import com.navercorp.cubridqa.builder.config.Config;
+import com.navercorp.cubridqa.builder.exec.MemoryEviction;
 import com.navercorp.cubridqa.builder.exec.RegressionExecutor;
 import com.navercorp.cubridqa.builder.git.ShellTcSync;
 import com.navercorp.cubridqa.builder.tester.SafeIo;
 import com.navercorp.cubridqa.builder.tester.TestRequest;
+import com.navercorp.cubridqa.builder.tester.TestResult;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -13,14 +15,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.logging.Logger;
 import java.util.stream.Stream;
 
 /**
- * RegressionExecutor beside its cases: what is left and removed when a tester is killed. "docker" is a stand-in, first in the
- * PATH of a Java process of its own for each step.
+ * RegressionExecutor beside its cases: what is left and removed when a tester is killed, and which runs memory eviction may
+ * take. "docker" is a stand-in, first in the PATH of a Java process of its own for each step.
  */
 public class RegressionExecutorTest {
     private static final Logger LOG = Logger.getLogger("regression-executor-test");
@@ -35,6 +36,7 @@ public class RegressionExecutorTest {
         Path root = Files.createTempDirectory("regression_executor_test");
         try {
             killedBeforeDockerRun(root.resolve("killed"));
+            evictedOnlyWhileItRuns(root.resolve("evicted"));
         } finally {
             SafeIo.deleteDirectory(root.toFile());
         }
@@ -43,8 +45,13 @@ public class RegressionExecutorTest {
 
     // ------------------------------------------------------------------ the stage
 
-    /** Directories, a configuration and the docker of a tester. */
-    private static void stage(Path dir, String docker) throws Exception {
+    /**
+     * Directories, a configuration and the docker of a tester.
+     *
+     * @param container what a container does, in bash: $W is its /workspace, say START, say END 0 and say DONE print the
+     *                  markers of its script, until FILE waits for a file, phase NAME says where it is
+     */
+    private static void stage(Path dir, String container) throws Exception {
         for (String d : new String[] {"bin", "home/cubrid-testtools/CTP/shell/init_path", "work", "cases/shell/_01/x/cases", "src"}) {
             Files.createDirectories(dir.resolve(d));
         }
@@ -53,7 +60,18 @@ public class RegressionExecutorTest {
         write(dir.resolve("tester.conf"), "work_dir=" + dir.resolve("work") + "\ncubrid_src_dir=" + dir.resolve("src") + "\nshell_tc_dir="
             + dir.resolve("cases") + "\ntester_port=18990\ntester_advertised_address=executor-test:18990\nregression_ssh_host=10.9.8.7\n"
             + "tc_checkout_mode=shared\n");
-        write(dir.resolve("bin/docker"), "#!/bin/bash\ncd " + dir + "\necho \"$*\" >> docker.log\ncase \"$1\" in\n" + docker + "\ninfo) echo /;;\nesac\n");
+        write(dir.resolve("container.sh"), container);
+        write(dir.resolve("bin/docker"), "#!/bin/bash\ncd " + dir + "\necho \"$*\" >> docker.log\ncase \"$1\" in\n"
+            + "info) echo /;;\n"
+            + "stats) [ ! -f name ] || echo \"$(cat name)|5%|500MiB / 1GiB|0B / 0B|0B / 0B\";;\n"
+            + "run)\n"
+            + "  W=$(printf '%s\\n' \"$@\" | sed -n 's|:/workspace$||p'); T=$(sed -n \"s/^printf '@@QDR-START.* '\\(.*\\)'$/\\1/p\" $W/run_test.sh)\n"
+            + "  printf '%s\\n' \"$@\" | grep -A 1 -x -- --name | tail -n 1 > name\n"
+            + "  say() { printf '\\n@@QDR-%s@@\\n' \"$1 $T${2:+ $2}\"; }\n"
+            + "  until_() { while [ ! -f $1 ]; do sleep 0.05; done; }\n"
+            + "  phase() { echo $1 > phase; }\n"
+            + "  . ./container.sh;;\n"
+            + "esac\n");
         dir.resolve("bin/docker").toFile().setExecutable(true);
     }
 
@@ -106,7 +124,7 @@ public class RegressionExecutorTest {
     // ------------------------------------------------------------------ killed before docker run
 
     private static void killedBeforeDockerRun(Path dir) throws Exception {
-        stage(dir, "ps) ;;");
+        stage(dir, "");
         check(run("killed", dir) == 9, "the tester is killed while it builds the image");
         List<Path> left = caseDirectories(dir);
         JSONObject owner = new JSONObject(text(left.get(0).resolve(".regression_owner")));
@@ -130,6 +148,61 @@ public class RegressionExecutorTest {
         return all;
     }
 
+    // ------------------------------------------------------------------ memory eviction
+
+    /** Short of memory a tester may end a running case and start it again, but not one that is over or has crashed. */
+    private static void evictedOnlyWhileItRuns(Path dir) throws Exception {
+        stage(dir, "say START; phase runs; until_ crash\n"
+            + "echo ': NOK found core file on host h(a)' > $W/regression/result; phase crashed; until_ end\n"
+            + "rm $W/regression/result; say END 0; phase ended; until_ done; say DONE\n");
+        check(run("evict", dir) == 0, "only while it runs");
+    }
+
+    private static void evict(Path dir) throws Exception {
+        // log only: it says which run it would end
+        MemoryEviction eviction = new MemoryEviction(7168, 11264, 2, 0, 1, 1, true, () -> 100, c -> { }, System::currentTimeMillis);
+        Thread other = new Thread(() -> {
+            eviction.begin("another", 0);
+            MemoryEviction.attach("another", () -> 300.0);   // less than the case has, so the case goes first
+        });
+        other.start();
+        other.join();
+        List<String> wrong = new ArrayList<>();
+        Thread watch = new Thread(() -> {
+            try {
+                await(dir, "runs");
+                while (!chosen(eviction).equals("the case")) Thread.sleep(50);
+                write(dir.resolve("crash"), "");
+                await(dir, "crashed");
+                for (int i = 0; i < 5; i++) if (chosen(eviction).equals("the case")) wrong.add("after a crash");
+                write(dir.resolve("end"), "");
+                await(dir, "ended");
+                Thread.sleep(1000);   // the tester reads the container's output
+                for (int i = 0; i < 5; i++) if (chosen(eviction).equals("the case")) wrong.add("after its end");
+                write(dir.resolve("done"), "");
+            } catch (Exception e) {
+                wrong.add(e.toString());
+            }
+        });
+        watch.setDaemon(true);
+        watch.start();
+        MemoryEviction.Run run = eviction.begin("the case", 0);
+        TestResult result = executor(dir, () -> { }).execute(request(), Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
+        eviction.end(run);
+        watch.join(1000);
+        System.out.println(result.getStatus() + " " + wrong);
+        if (watch.isAlive() || !wrong.isEmpty()) System.exit(1);
+    }
+
+    private static String chosen(MemoryEviction eviction) {
+        MemoryEviction.Run r = eviction.check();
+        return r == null ? "none" : r.testKey();
+    }
+
+    private static void await(Path dir, String phase) throws Exception {
+        while (!Files.exists(dir.resolve("phase")) || !text(dir.resolve("phase")).equals(phase + "\n")) Thread.sleep(20);
+    }
+
     // ------------------------------------------------------------------ in the process of a step
 
     private static void step(String step, Path dir) throws Exception {
@@ -144,6 +217,9 @@ public class RegressionExecutorTest {
                 if (!next.removeLeftovers(LOG)) throw new AssertionError("Docker did not answer");
                 break;
             }
+            case "evict":
+                evict(dir);
+                break;
             default:
                 throw new IllegalArgumentException(step);
         }

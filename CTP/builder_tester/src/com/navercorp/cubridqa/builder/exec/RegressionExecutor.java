@@ -469,8 +469,10 @@ public final class RegressionExecutor {
         DockerStatsCollector stats = config.isStatsEnabled() ? new DockerStatsCollector(container, log, config.getDockerStatsIntervalMs()) : null;
         if (stats != null) {
             stats.start();
-            // shell_evict_mem_avail_floor_mb: short of memory, the tester ends this run and starts the case again later
-            MemoryEviction.attach(container, stats::currentMemMb);
+            // shell_evict_mem_avail_floor_mb: short of memory, the tester ends this run and starts the case again later;
+            // not once the case is over, or its check found a crash and saved it (crash_check.sh)
+            MemoryEviction.attach(container, () -> a.timedOut || console.ended() || Files.exists(out.resolve(RegressionScript.RESULT_FILE))
+                ? -1 : stats.currentMemMb());
         }
         try {
             long launched = System.nanoTime();
