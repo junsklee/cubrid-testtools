@@ -1,0 +1,215 @@
+package com.navercorp.cubridqa.builder.qahome;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.TreeMap;
+
+/**
+ * What one run of the runner works with: the controller's {@code conf/shell_docker.conf} and the queue
+ * message, which CTP's {@code init.sh} has exported (BUILD_ID, BUILD_SCENARIOS, url, MSG_ID, TC_PIN_*).
+ * Everything is checked here, before the runner does anything: a bad value stops the run before QAHome
+ * gets a row.
+ *
+ * <p>The database keys are CTP's own ({@code feedback_db_*}, {@code feedback_notice_qahome_url}), so the
+ * lines of the live shell template can be copied as they are. Never print the password.
+ */
+public final class RunnerConfig {
+    /** The repository of the shell cases in CTP's TC pin variables (TC_PIN_CUBRID_TESTCASES_PRIVATE_EX). */
+    public static final String TC_PIN_VAR = "TC_PIN_CUBRID_TESTCASES_PRIVATE_EX";
+
+    // ------------------------------------------------------------------ the message
+    /** 11.5.0.3390-d0cfb4d */
+    public final String build;
+    /** shell or shell_debug */
+    public final String category;
+    public final String packageUrl;
+    public final String msgId;
+    /** The testcase branch (TC_PIN_BRANCH) and the commit of cubrid-testcases-private-ex init.sh decided. */
+    public final String tcBranch;
+    public final String tcCommit;
+
+    // ------------------------------------------------------------------ shell_docker.conf
+    public final String builderUrl;
+    public final List<String> testers;
+    public final File stateRoot;
+    public final String excludeMacro;
+    public final String excludeFile;
+    public final List<String> extraExcludes;
+    public final int infraMaxTries;
+    public final boolean aloneTimeouts;
+    public final int aloneBudgetMinutes;
+    public final int infraWaitMinutes;
+    public final int maxPerTester;
+    public final int aloneMaxPerTester;
+    public final int caseTimeoutMinutes;
+    public final String scratch;
+    public final double leaseMinutes;
+    public final int crashFullArchives;
+    public final Map<String, String> caseEnv;
+    /** shell_main.os and .version, as CTP's context gives them. */
+    public final String os;
+    public final String version;
+    /** CTP's import URL (feedback_notice_qahome_url); main_id is appended. */
+    public final String importUrl;
+    /** The whole file, for QahomeDatabase.of (feedback_db_*). */
+    final Properties conf;
+
+    private RunnerConfig(Properties p, Map<String, String> env) {
+        conf = p;
+        build = need(env, "BUILD_ID", "[0-9]+(\\.[0-9]+){3}-[0-9a-f]{7,40}");
+        category = need(env, "BUILD_SCENARIOS", "shell|shell_debug");
+        String url = env.getOrDefault("url", "").trim();
+        if (url.isEmpty()) url = env.getOrDefault("BUILD_URLS", "").trim();
+        packageUrl = check("url (BUILD_URLS)", url, "https?://[^\\s'\"\\\\$`]+\\.tar\\.gz");
+        msgId = need(env, "MSG_ID", "[A-Za-z0-9][A-Za-z0-9_.-]{0,99}");
+        if (!env.getOrDefault("TC_PIN_ERROR", "").trim().isEmpty()) {
+            throw new IllegalArgumentException("TC_PIN_ERROR is set: init.sh could not decide the testcase commits (consumer log)");
+        }
+        tcBranch = need(env, "TC_PIN_BRANCH", "[A-Za-z0-9._/-]+");
+        tcCommit = need(env, TC_PIN_VAR, "[0-9a-f]{40}");
+
+        builderUrl = check("builder_url", get(p, "builder_url", ""), "https?://[A-Za-z0-9.:_-]+/?");
+        testers = new ArrayList<>();
+        for (String t : get(p, "testers", "").split("[,\\s]+")) {
+            if (t.isEmpty()) continue;
+            testers.add(check("testers", t, "[A-Za-z0-9.-]+:\\d{1,5}"));
+        }
+        if (testers.isEmpty()) throw new IllegalArgumentException("testers names no tester (host:port, ...)");
+        String ctpHome = env.getOrDefault("CTP_HOME", ".");
+        stateRoot = new File(get(p, "state_dir", ctpHome + "/result/shell_docker"));
+        excludeMacro = get(p, "exclude_macro", "LINUX_NOT_SUPPORTED");
+        excludeFile = get(p, "exclude_file", "shell/config/daily_regression_test_excluded_list_linux.conf");
+        List<String> extra = new ArrayList<>();
+        for (String x : get(p, "extra_excludes", "shell/_25_unstable").split("[,\\s]+")) if (!x.isEmpty()) extra.add(x);
+        extraExcludes = Collections.unmodifiableList(extra);
+        infraMaxTries = num(p, "infra_max_tries", 4, 1, 20);
+        aloneTimeouts = yes(p, "alone_timeouts", true);
+        aloneBudgetMinutes = num(p, "alone_budget_minutes", 240, 0, 24 * 60);
+        infraWaitMinutes = num(p, "infra_wait_minutes", 120, 1, 24 * 60);
+        maxPerTester = num(p, "max_per_tester", 0, 0, 1000);
+        aloneMaxPerTester = num(p, "alone_max_per_tester", 1, 1, 1000);
+        caseTimeoutMinutes = num(p, "case_timeout_minutes", 90, 1, 24 * 60);
+        scratch = check("scratch", get(p, "scratch", "disk"), "disk|tester");
+        leaseMinutes = num(p, "lease_minutes", 30, 1, 24 * 60);
+        crashFullArchives = num(p, "crash_full_archives", 3, 1, 1000);
+        Map<String, String> ce = new TreeMap<>();
+        for (String k : p.stringPropertyNames()) {
+            if (k.startsWith("case_env.")) {
+                String name = check(k, k.substring("case_env.".length()), "[A-Z][A-Z0-9_]{0,63}");
+                ce.put(name, check(k, p.getProperty(k).trim(), "[\\x20-\\x7e]{0,1000}"));
+            }
+        }
+        caseEnv = Collections.unmodifiableMap(ce);
+        os = get(p, "qahome_os", "linux");
+        version = get(p, "qahome_version", "64bits");
+        importUrl = get(p, "feedback_notice_qahome_url", "");
+        for (String k : new String[]{"feedback_db_host", "feedback_db_port", "feedback_db_name", "feedback_db_user"}) {
+            if (get(p, k, "").isEmpty()) throw new IllegalArgumentException(k + " is not set");
+        }
+    }
+
+    /** Reads the file and the environment of the message. */
+    public static RunnerConfig load(File conf, Map<String, String> env) throws IOException {
+        Properties p = new Properties();
+        try (InputStream in = Files.newInputStream(conf.toPath())) {
+            p.load(in);
+        }
+        return new RunnerConfig(p, env);
+    }
+
+    public static RunnerConfig of(Properties p, Map<String, String> env) {
+        return new RunnerConfig(p, env);
+    }
+
+    /** debug for shell_debug, else release. */
+    public String buildType() {
+        return category.endsWith("_debug") ? "debug" : "release";
+    }
+
+    /** The run's directory: ledger, lock, report. One per message. */
+    public File runDir() {
+        return new File(stateRoot, msgId);
+    }
+
+    /** The Builder request for these cases; alone runs take at most aloneMaxPerTester per tester. */
+    public JSONObject request(List<String> tests, List<String> onTesters, boolean alone) {
+        JSONObject regression = new JSONObject().put("run", msgId).put("packageUrl", packageUrl)
+            .put("caseTimeoutMinutes", caseTimeoutMinutes).put("scratch", scratch).put("leaseMinutes", leaseMinutes)
+            .put("crashFullArchives", crashFullArchives).put("caseEnv", new JSONObject(caseEnv));
+        int per = alone ? aloneMaxPerTester : maxPerTester;
+        if (per > 0) regression.put("maxPerTester", per);
+        return new JSONObject()
+            .put("officialBuilds", new JSONArray().put(build)).put("buildType", buildType()).put("testType", "shell")
+            .put("tcSource", "commit").put("tcCommit", tcCommit).put("shellTcBranch", tcBranch)
+            .put("tests", new JSONArray(tests)).put("workerIps", new JSONArray(onTesters))
+            .put("regression", regression);
+    }
+
+    public Judge.Rules rules() {
+        return new Judge.Rules(infraMaxTries, aloneTimeouts);
+    }
+
+    public QahomeWriter.Run qahomeRun(long startTime) {
+        return new QahomeWriter.Run(build, category, os, version, msgId, startTime);
+    }
+
+    /** CTP's configuration key, for QahomeDatabase.of. */
+    public Properties ctpConf() {
+        return conf;
+    }
+
+    @Override
+    public String toString() {
+        return "build " + build + " (" + category + ", " + buildType() + "), message " + msgId + ", testcases " + tcBranch + "@"
+            + tcCommit.substring(0, 10) + ", Builder " + builderUrl + ", testers " + testers;
+    }
+
+    // ------------------------------------------------------------------ plumbing
+
+    private static String get(Properties p, String key, String byDefault) {
+        String v = p.getProperty(key);
+        return v == null || v.trim().isEmpty() ? byDefault : v.trim();
+    }
+
+    private static String need(Map<String, String> env, String name, String pattern) {
+        return check(name, env.getOrDefault(name, "").trim(), pattern);
+    }
+
+    private static String check(String name, String value, String pattern) {
+        if (!value.matches(pattern)) {
+            throw new IllegalArgumentException(name + " is " + (value.isEmpty() ? "not set" : "not valid: '" + value + "'"));
+        }
+        return value;
+    }
+
+    private static int num(Properties p, String key, int byDefault, int min, int max) {
+        String v = get(p, key, "");
+        if (v.isEmpty()) return byDefault;
+        int n;
+        try {
+            n = Integer.parseInt(v);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(key + " must be a whole number: " + v);
+        }
+        if (n < min || n > max) throw new IllegalArgumentException(key + " must be between " + min + " and " + max + ": " + n);
+        return n;
+    }
+
+    private static boolean yes(Properties p, String key, boolean byDefault) {
+        String v = get(p, key, "").toLowerCase();
+        if (v.isEmpty()) return byDefault;
+        if (v.matches("y|yes|true|on")) return true;
+        if (v.matches("n|no|false|off")) return false;
+        throw new IllegalArgumentException(key + " must be yes or no: " + v);
+    }
+}

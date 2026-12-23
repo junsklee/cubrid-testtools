@@ -1,0 +1,302 @@
+package com.navercorp.cubridqa.builder.test;
+
+import com.navercorp.cubridqa.builder.qahome.BuilderClient;
+import com.navercorp.cubridqa.builder.qahome.RunnerConfig;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * The runner's Builder calls (BuilderClient) against a fake Builder, and the checks of its configuration
+ * (RunnerConfig): a bad value stops the run before anything is written.
+ */
+public class RunnerClientTest {
+    private static int checks;
+    private static final String COMMIT = "0123456789abcdef0123456789abcdef01234567";
+
+    public static void main(String[] args) throws Exception {
+        client();
+        config();
+        System.out.println("RunnerClientTest: " + checks + " checks passed");
+    }
+
+    // ------------------------------------------------------------------ BuilderClient
+
+    static void client() throws Exception {
+        AtomicReference<String> lastBody = new AtomicReference<>();
+        AtomicReference<String> lastQuery = new AtomicReference<>();
+        HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        s.createContext("/shell-plan", ex -> {
+            JSONObject b = new JSONObject(body(ex));
+            lastBody.set(b.toString());
+            if (!b.getString("tcCommit").matches("[0-9a-f]{40}")) {
+                send(ex, 400, new JSONObject().put("status", "error").put("message", "tcCommit must be 40 hex digits"));
+            } else {
+                send(ex, 200, new JSONObject().put("run", new JSONArray().put("shell/a/cases/a.sh"))
+                    .put("skippedByMacro", new JSONArray()).put("skippedByList", new JSONArray()).put("tcCommit", b.getString("tcCommit")));
+            }
+        });
+        s.createContext("/build", ex -> {
+            JSONObject b = new JSONObject(body(ex));
+            lastBody.set(b.toString());
+            if (b.getJSONArray("tests").length() == 0) {
+                send(ex, 400, new JSONObject().put("status", "error").put("message", "no tests"));
+            } else {
+                send(ex, 200, new JSONObject().put("status", "accepted").put("taskId", "req_1"));
+            }
+        });
+        s.createContext("/results", ex -> {
+            String q = ex.getRequestURI().getRawQuery();
+            lastQuery.set(q);
+            if (q.contains("taskId=bad")) {
+                send(ex, 500, new JSONObject().put("status", "error").put("message", "disk"));
+                return;
+            }
+            if (q.contains("taskId=gap")) {
+                send(ex, 200, new JSONObject().put("taskId", "gap").put("state", "running")
+                    .put("entries", new JSONArray().put(new JSONObject().put("test", "x"))).put("next", 9).put("more", false));
+                return;
+            }
+            int after = Integer.parseInt(q.replaceAll(".*after=(\\d+).*", "$1"));
+            JSONArray all = new JSONArray().put(new JSONObject().put("test", "t1")).put(new JSONObject().put("test", "t2"))
+                .put(new JSONObject().put("end", "done").put("message", "all ran"));
+            JSONArray page = new JSONArray();
+            int upTo = Math.min(all.length(), after + 2);
+            for (int i = after; i < upTo; i++) page.put(all.get(i));
+            JSONObject a = new JSONObject().put("taskId", "req_1").put("state", upTo == 3 ? "done" : "running")
+                .put("entries", page).put("next", upTo).put("more", upTo < 3 && after > 0);
+            if (upTo < 3) a.put("testers", new JSONArray().put(new JSONObject().put("node", "n1").put("results", 2)));
+            send(ex, 200, a);
+        });
+        s.createContext("/testers", ex -> {
+            lastQuery.set(ex.getRequestURI().getRawQuery());
+            send(ex, 200, new JSONObject().put("testers", new JSONObject()
+                .put("10.0.0.1:8090", new JSONObject().put("status", "healthy").put("regression", new JSONObject().put("diskOk", true)
+                    .put("cores", new JSONObject().put("ok", false).put("problem", "piped to systemd-coredump"))))
+                .put("10.0.0.2:8090", new JSONObject().put("error", "java.net.ConnectException"))));
+        });
+        s.createContext("/queue/remove", ex -> {
+            String id = new JSONObject(body(ex)).getString("taskId");
+            if (id.equals("req_1")) send(ex, 200, new JSONObject().put("status", "cancelled"));
+            else send(ex, 404, new JSONObject().put("status", "not_found"));
+        });
+        s.createContext("/pkg/", ex -> {
+            int code = ex.getRequestURI().getPath().endsWith("there.tar.gz") ? 200 : 404;
+            ex.sendResponseHeaders(code, -1);
+            ex.close();
+        });
+        s.start();
+        String base = "http://127.0.0.1:" + s.getAddress().getPort();
+        try {
+            BuilderClient c = new BuilderClient(base + "/", 2_000, 5_000);
+            check(c.url().equals(base), "a trailing slash is dropped");
+
+            JSONObject plan = c.plan(COMMIT, "LINUX_NOT_SUPPORTED", "shell/config/x.conf", Collections.singletonList("shell/_25_unstable"));
+            check(plan.getJSONArray("run").length() == 1, "plan: the cases");
+            JSONObject sent = new JSONObject(lastBody.get());
+            check(sent.getString("excludeMacro").equals("LINUX_NOT_SUPPORTED") && sent.getJSONArray("extraExcludes").getString(0).equals("shell/_25_unstable"),
+                "plan: macro, list and extra excludes are sent: " + sent);
+            try {
+                c.plan("nope", "", "", Collections.emptyList());
+                check(false, "plan of a bad commit throws");
+            } catch (BuilderClient.Refused e) {
+                check(e.permanent() && e.getMessage().contains("40 hex"), "plan of a bad commit: a permanent refusal with the Builder's reason: " + e.getMessage());
+            }
+
+            check(c.submit(new JSONObject().put("tests", new JSONArray().put("a"))).equals("req_1"), "submit: the taskId");
+            try {
+                c.submit(new JSONObject().put("tests", new JSONArray()));
+                check(false, "a refused request throws");
+            } catch (BuilderClient.Refused e) {
+                check(e.code == 400, "a refused request: HTTP 400");
+            }
+
+            BuilderClient.Page p1 = c.results("req_1", 0, 100);
+            check(p1.entries.size() == 2 && p1.numbers.equals(Arrays.asList(1, 2)) && p1.next == 2 && p1.end == null && !p1.over(),
+                "results: a page with numbers, not over");
+            check(p1.testers != null && p1.testers.length() == 1, "results: the testers while held");
+            check(lastQuery.get().contains("waitMs=100"), "results: waitMs is sent");
+            BuilderClient.Page p2 = c.results("req_1", 2, 0);
+            check(p2.entries.isEmpty() && p2.end != null && "done".equals(p2.end.getString("end")) && p2.over() && p2.next == 3,
+                "results: the end entry is apart, not a result; the request is over");
+            BuilderClient.Page p3 = c.results("req_1", 1, 0);
+            check(p3.entries.size() == 1 && p3.numbers.get(0) == 2 && p3.end != null, "results: a result and the end on one page");
+            try {
+                c.results("bad", 0, 0);
+                check(false, "results of a Builder error throws");
+            } catch (BuilderClient.Refused e) {
+                check(!e.permanent(), "results: a 500 is a passing trouble");
+            }
+            try {
+                c.results("gap", 0, 0);
+                check(false, "a page whose next does not fit throws");
+            } catch (BuilderClient.Refused e) {
+                check(e.getMessage().contains("next 9"), "results: a page whose next does not fit its entries is refused");
+            }
+
+            Map<String, JSONObject> t = c.testers(Arrays.asList("10.0.0.1:8090", "10.0.0.2:8090", "10.0.0.3:8090"));
+            check(lastQuery.get().equals("ips=10.0.0.1%3A8090%2C10.0.0.2%3A8090%2C10.0.0.3%3A8090"), "testers: the list is sent: " + lastQuery.get());
+            check(BuilderClient.testerProblem(t.get("10.0.0.1:8090")) == null, "testers: a healthy one is usable");
+            check(BuilderClient.testerWarning(t.get("10.0.0.1:8090")).contains("FATAL ERROR"), "testers: hidden cores are a warning, not a problem");
+            check(BuilderClient.testerProblem(t.get("10.0.0.2:8090")).startsWith("does not answer"), "testers: one that does not answer");
+            check(BuilderClient.testerProblem(t.get("10.0.0.3:8090")) != null, "testers: one the Builder did not report");
+            check(BuilderClient.testerProblem(new JSONObject().put("status", "healthy")).contains("without regression"), "testers: an old tester");
+            check(BuilderClient.testerProblem(new JSONObject().put("regression", new JSONObject().put("diskOk", false)
+                .put("workDirFreeMb", 10).put("diskFreeMinMb", 1024))).contains("10 MB"), "testers: a full disk");
+            check(BuilderClient.testerProblem(new JSONObject().put("status", "degraded").put("regression", new JSONObject())).contains("degraded"),
+                "testers: not healthy");
+
+            check(c.remove("req_1"), "remove: a running request is cancelled");
+            check(!c.remove("req_9"), "remove: an unknown one is no error");
+
+            check(c.packageProblem(base + "/pkg/there.tar.gz") == null, "package: HEAD 200");
+            check("HTTP 404".equals(c.packageProblem(base + "/pkg/gone.tar.gz")), "package: HEAD 404");
+            check(c.packageProblem("http://127.0.0.1:1/x.tar.gz") != null, "package: no server");
+        } finally {
+            s.stop(0);
+        }
+        try {
+            new BuilderClient("http://127.0.0.1:1", 1_000, 1_000).results("req_1", 0, 0);
+            check(false, "a Builder that is away throws");
+        } catch (BuilderClient.Refused e) {
+            check(false, "a Builder that is away is no refusal");
+        } catch (IOException e) {
+            check(true, "a Builder that is away: an IOException to wait on");
+        }
+        try {
+            new BuilderClient("http://x/;rm -rf");
+            check(false, "a bad Builder address throws");
+        } catch (IllegalArgumentException e) {
+            check(true, "a bad Builder address is refused");
+        }
+    }
+
+    // ------------------------------------------------------------------ RunnerConfig
+
+    static Properties conf() {
+        Properties p = new Properties();
+        p.setProperty("builder_url", "http://192.168.2.154:8089");
+        p.setProperty("testers", "192.168.2.154:8090, 192.168.2.155:8090");
+        p.setProperty("feedback_db_host", "db");
+        p.setProperty("feedback_db_port", "33000");
+        p.setProperty("feedback_db_name", "qaresu");
+        p.setProperty("feedback_db_user", "dba");
+        p.setProperty("feedback_db_pwd", "secret-pwd");
+        p.setProperty("case_env.TEST_BIG_SPACE", "/home/qa/big_space");
+        return p;
+    }
+
+    static Map<String, String> env() {
+        Map<String, String> e = new HashMap<>();
+        e.put("BUILD_ID", "11.5.0.3390-d0cfb4d");
+        e.put("BUILD_SCENARIOS", "shell_debug");
+        e.put("url", "http://store/CUBRID-11.5.0.3390-d0cfb4d-Linux.x86_64-debug.tar.gz");
+        e.put("MSG_ID", "261223-193000-012-000001");
+        e.put("TC_PIN_BRANCH", "develop");
+        e.put(RunnerConfig.TC_PIN_VAR, COMMIT);
+        e.put("CTP_HOME", "/home/qa/CTP");
+        return e;
+    }
+
+    static void config() {
+        RunnerConfig c = RunnerConfig.of(conf(), env());
+        check(c.buildType().equals("debug") && c.testers.size() == 2, "config: shell_debug is a debug build; two testers");
+        check(c.runDir().getPath().equals("/home/qa/CTP/result/shell_docker/261223-193000-012-000001"), "config: the run's directory " + c.runDir());
+        check(c.infraMaxTries == 4 && c.aloneBudgetMinutes == 240 && c.infraWaitMinutes == 120 && c.aloneMaxPerTester == 1
+            && c.aloneTimeouts && c.extraExcludes.equals(Collections.singletonList("shell/_25_unstable")), "config: the defaults of section 4");
+        check(!c.toString().contains("secret-pwd"), "config: no password in its text");
+
+        JSONObject r = c.request(Arrays.asList("shell/a/cases/a.sh"), c.testers, false);
+        JSONObject reg = r.getJSONObject("regression");
+        check(r.getString("tcSource").equals("commit") && r.getString("tcCommit").equals(COMMIT) && r.getString("shellTcBranch").equals("develop")
+            && r.getJSONArray("officialBuilds").length() == 1 && r.getString("buildType").equals("debug") && !r.has("callbackUrl"),
+            "request: one build at the pinned commit, no callback");
+        check(reg.getString("run").equals("261223-193000-012-000001") && !reg.has("maxPerTester")
+            && reg.getJSONObject("caseEnv").getString("TEST_BIG_SPACE").equals("/home/qa/big_space"), "request: run, no maxPerTester by default, caseEnv");
+        check(c.request(Arrays.asList("x"), c.testers, true).getJSONObject("regression").getInt("maxPerTester") == 1, "request alone: one per tester");
+
+        bad("TC_PIN_ERROR", "1", "TC_PIN_ERROR");
+        bad(RunnerConfig.TC_PIN_VAR, "", RunnerConfig.TC_PIN_VAR + " is not set");
+        bad(RunnerConfig.TC_PIN_VAR, "e027a9fb", "not valid");
+        bad("BUILD_SCENARIOS", "sql", "BUILD_SCENARIOS");
+        bad("url", "http://store/CUBRID-11.5.0.3390-d0cfb4d-Linux.x86_64.sh", "url");
+        bad("MSG_ID", "../x", "MSG_ID");
+        bad("BUILD_ID", "11.5.0.3390-d0cfb4d;x", "BUILD_ID");
+        badConf("testers", "", "testers");
+        badConf("testers", "host:8090,evil host", "testers");
+        badConf("builder_url", "ftp://x", "builder_url");
+        badConf("infra_max_tries", "0", "infra_max_tries");
+        badConf("alone_timeouts", "maybe", "alone_timeouts");
+        badConf("feedback_db_host", "", "feedback_db_host");
+        badConf("case_env.lower", "x", "case_env.lower");
+
+        Map<String, String> e = env();
+        e.remove("url");
+        e.put("BUILD_URLS", "http://store/p.tar.gz");
+        check(RunnerConfig.of(conf(), e).packageUrl.equals("http://store/p.tar.gz"), "config: BUILD_URLS when url is not set");
+        Properties p = conf();
+        p.setProperty("max_per_tester", "12");
+        check(RunnerConfig.of(p, env()).request(Arrays.asList("x"), Arrays.asList("a:1"), false).getJSONObject("regression").getInt("maxPerTester") == 12,
+            "request: max_per_tester");
+    }
+
+    static void bad(String name, String value, String expect) {
+        Map<String, String> e = env();
+        e.put(name, value);
+        try {
+            RunnerConfig.of(conf(), e);
+            check(false, name + "=" + value + " must stop the run");
+        } catch (IllegalArgumentException x) {
+            check(x.getMessage().contains(expect), "config refuses " + name + "='" + value + "': " + x.getMessage());
+        }
+    }
+
+    static void badConf(String key, String value, String expect) {
+        Properties p = conf();
+        p.setProperty(key, value);
+        try {
+            RunnerConfig.of(p, env());
+            check(false, key + "=" + value + " must stop the run");
+        } catch (IllegalArgumentException x) {
+            check(x.getMessage().contains(expect), "config refuses " + key + "='" + value + "': " + x.getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------ plumbing
+
+    static String body(HttpExchange ex) throws IOException {
+        InputStream in = ex.getRequestBody();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    static void send(HttpExchange ex, int code, JSONObject o) throws IOException {
+        byte[] b = o.toString().getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().add("Content-Type", "application/json");
+        ex.sendResponseHeaders(code, b.length);
+        ex.getResponseBody().write(b);
+        ex.close();
+    }
+
+    static void check(boolean ok, String what) {
+        if (!ok) throw new AssertionError("WRONG: " + what);
+        checks++;
+    }
+}
