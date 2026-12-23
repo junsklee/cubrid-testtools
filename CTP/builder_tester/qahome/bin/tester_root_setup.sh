@@ -4,7 +4,7 @@
 #
 #   check   says what is there and what is missing, changes nothing. Any user.
 #   apply   makes what is missing, as root. What it replaces is kept in /root/qahome-regression-setup.
-#   undo    puts back what apply changed, as root. The account and its files stay.
+#   undo    puts back what apply changed, as root. The account and its files stay, and what else stays it names.
 #
 #   --tester-user USER   the user the tester runs as (default: the account)
 #   --account USER       the account QAHome logs in to for crash analysis (default: shell)
@@ -53,26 +53,31 @@ keep() { # keep FILE: its content before the first apply, or that it was not the
     if [ -e "$1" ]; then cp -p "$1" "$saved$1"; else : > "$saved$1.absent"; fi
 }
 put_back() { # put_back FILE
-    if [ -e "$saved$1" ]; then cp -p "$saved$1" "$1" && did "$1 as before"
-    elif [ -e "$saved$1.absent" ]; then rm -f "$1" && did "$1 removed"; fi
+    if [ -e "$saved$1" ]; then cp -p "$saved$1" "$1" && did "$1 as before" || fail "$1"
+    elif [ -e "$saved$1.absent" ]; then rm -f "$1" && did "$1 removed" || fail "$1"; fi
 }
+stays() { echo "$*" >> "$saved/stays"; } # what undo names and does not take back
 home_of() { getent passwd "$1" | cut -d: -f6; }
 
 # ---------------------------------------------------------------- undo
 if [ "$mode" = undo ]; then
     [ -d "$saved" ] || { echo "nothing to undo: $saved is not there"; exit 0; }
     for f in "$sysctl_file" "$thp_file" "$cron_file"; do put_back "$f"; done
+    touch "$saved"/{sysctl,firewall}
     while read -r key value; do
         if sysctl -q -w "$key=$value"; then did "$key=$value"; else fail "$key=$value"; fi
     done < "$saved/sysctl"
-    if [ -s "$saved/thp" ] && cat "$saved/thp" > "$thp"; then did "huge pages: $(cat "$saved/thp")"; fi
-    if [ -s "$saved/firewall" ]; then
-        firewall-cmd -q --permanent --remove-rich-rule="$(cat "$saved/firewall")" && firewall-cmd -q --reload && did "firewall rule removed"
-    fi
-    if [ -e "$saved/abrt-ccpp" ]; then systemctl enable --now abrt-ccpp && did "abrt-ccpp started again"; fi
-    [ "$missing" -gt 0 ] || mv "$saved" "$saved.undone.$(date +%Y%m%d_%H%M%S)"
+    if [ -s "$saved/thp" ]; then cat "$saved/thp" > "$thp" && did "huge pages: $(cat "$saved/thp")" || fail "huge pages"; fi
+    while read -r rule; do
+        if firewall-cmd -q --permanent --remove-rich-rule="$rule" && firewall-cmd -q --reload; then did "firewall: no $rule"; else fail "firewall: $rule"; fi
+    done < "$saved/firewall"
+    if [ -e "$saved/abrt-ccpp" ]; then systemctl enable --now abrt-ccpp && did "abrt-ccpp started again" || fail "abrt-ccpp cannot be started"; fi
+    sort -u "$saved/stays" 2>/dev/null | while read -r what; do note "stays: $what"; done
     note "the account $account and its files stay; a tester that runs now sees the core setting at its next /health"
-    exit $((missing > 0))
+    if [ "$missing" -gt 0 ]; then echo "$missing step(s) failed. $saved stays: undo can run again"; exit 1; fi
+    kept=$saved.undone.$(date +%Y%m%d_%H%M%S)
+    mv "$saved" "$kept" && note "the files from before are kept in $kept"
+    exit
 fi
 [ "$mode" = check ] || { umask 022; mkdir -p "$saved"; chmod 700 "$saved"; }
 
@@ -128,7 +133,10 @@ if [ -n "$want_ok" ] && [ -n "$home_open" ]; then ok "$backup ($have)"
 elif [ "$mode" = check ]; then
     if [ -d "$home" ] && [ -z "$have" ] && ! ls "$home" > /dev/null 2>&1; then note "$backup cannot be seen by $(id -un): check as root or as $account"
     else miss "$backup that $tester can write to ($want), in a home others may pass through (chmod o+x)"; fi
-elif install -d -o "$account" -g "$group" -m 2775 "$backup" && { [ "$tester" = "$account" ] || chmod o+x "$home"; }; then did "$backup ($want)"
+elif install -d -o "$account" -g "$group" -m 2775 "$backup" && { [ "$tester" = "$account" ] || chmod o+x "$home"; }; then
+    did "$backup ($want)"
+    [ -z "$have" ] || stays "$backup had another owner or mode: $have"
+    [ -n "$home_open" ] || stays "others may pass through $home (chmod o-x $home)"
 else fail "$backup"; fi
 if [ -d "$home" ] && ls "$home" > /dev/null 2>&1; then
     # what CTP's analysis needs when QAHome logs in: ~/.bash_profile sets CTP_HOME and JAVA_HOME
@@ -142,14 +150,15 @@ if [ -d "$home" ] && ls "$home" > /dev/null 2>&1; then
         else
             keep "$home/.bash_profile"
             printf '\n# QAHome crash analysis\nexport CTP_HOME=~/cubrid-testtools/CTP\nexport JAVA_HOME=%s\nexport PATH=$CTP_HOME/bin:$CTP_HOME/common/script:$JAVA_HOME/bin:$PATH\n' "$java" >> "$home/.bash_profile" \
-                && chown "$account:" "$home/.bash_profile" && did "CTP in $home/cubrid-testtools, CTP_HOME and JAVA_HOME in .bash_profile" || fail "$home/.bash_profile"
+                && chown "$account:" "$home/.bash_profile" && did "CTP in $home/cubrid-testtools, CTP_HOME and JAVA_HOME in .bash_profile" \
+                && stays "CTP_HOME and JAVA_HOME in $home/.bash_profile: the crash archives that are there still need them" || fail "$home/.bash_profile"
         fi
     fi
 else [ "$mode" != check ] || note "$home cannot be read by $(id -un): CTP_HOME and JAVA_HOME of $account not checked"; fi
 for c in dos2unix git java; do
     if command -v "$c" > /dev/null; then ok "$c"
     elif [ "$mode" = check ] || [ "$c" != dos2unix ]; then miss "$c"
-    elif dnf install -y -q dos2unix; then did "dos2unix installed"
+    elif dnf install -y -q dos2unix; then did "dos2unix installed"; stays "dos2unix (dnf remove dos2unix)"
     else fail "dos2unix cannot be installed"; fi
 done
 if [ -f "$cron_file" ] && grep -q " $account " "$cron_file"; then ok "$cron_file deletes what the analysis unpacked, after 15 days"
@@ -170,7 +179,9 @@ else
     ok "$(docker --version)"
     if [ "$tester" = root ] || id -nG "$tester" 2>/dev/null | tr ' ' '\n' | grep -qx docker; then ok "$tester is in the group docker"
     elif [ "$mode" = check ]; then miss "$tester in the group docker"
-    elif usermod -aG docker "$tester"; then did "$tester is in the group docker (from its next login on)"
+    elif usermod -aG docker "$tester"; then
+        did "$tester is in the group docker (from its next login on)"
+        stays "$tester is in the group docker, which is as good as root (gpasswd -d $tester docker)"
     else fail "$tester cannot be added to the group docker"; fi
     root=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)
     if [ -n "$root" ]; then
@@ -199,7 +210,7 @@ if [ -n "$new" ]; then
     elif [ "$(id -u)" != 0 ]; then note "firewalld is active; whether $builder may use port $port is visible to root only"
     elif firewall-cmd -q --query-rich-rule="$rule" || firewall-cmd -q --query-port="$port/tcp"; then ok "$builder may use port $port"
     elif [ "$mode" = check ]; then miss "$builder may use port $port"
-    elif firewall-cmd -q --permanent --add-rich-rule="$rule" && firewall-cmd -q --reload; then echo "$rule" > "$saved/firewall"; did "$builder may use port $port"
+    elif firewall-cmd -q --permanent --add-rich-rule="$rule" && firewall-cmd -q --reload; then echo "$rule" >> "$saved/firewall"; did "$builder may use port $port"
     else fail "firewall rule for $builder, port $port"; fi
 fi
 

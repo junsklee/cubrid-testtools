@@ -19,11 +19,13 @@ mkdir -p /etc/cron.d /s; echo '|/usr/libexec/abrt-hook-ccpp %P' > /s/kernel.core
 echo 'always [always] madvise never' | sed 's/^always //' > /s/thp; export QDR_THP=/s/thp
 stub sysctl 'case "$1" in -n) cat "/s/$2" ;; -q) echo "${3#*=}" > "/s/${3%%=*}"; echo "$3" >> /s/sysctl.log ;; esac'
 stub systemctl 'case "$*" in "is-active -q firewalld") [ -e /s/firewalld ] ;; *" -q abrt-ccpp") [ -e /s/abrt ] ;; "disable --now abrt-ccpp") rm -f /s/abrt; echo "|/usr/lib/systemd/systemd-coredump %P %u" > /s/kernel.core_pattern ;; "enable --now abrt-ccpp") : > /s/abrt; echo "|/usr/libexec/abrt-hook-ccpp %P" > /s/kernel.core_pattern ;; *) exit 1 ;; esac'
-stub firewall-cmd 'case "$*" in *--query-rich-rule=*) [ -e /s/rule ] ;; *--query-port=*) exit 1 ;; *--add-rich-rule=*) echo "$*" > /s/rule ;; *--remove-rich-rule=*) rm /s/rule ;; esac'
+: > /s/rules
+stub firewall-cmd 'a="$*"; r=${a#*rich-rule=}; case "$a" in *--query-rich-rule=*) grep -qxF "$r" /s/rules ;; *--query-port=*) exit 1 ;; *--add-rich-rule=*) echo "$r" >> /s/rules ;; *--remove-rich-rule=*) [ ! -e /s/broken ] && grep -vxF "$r" /s/rules > /s/left; [ ! -e /s/broken ] && mv /s/left /s/rules ;; esac'
 stub timedatectl 'echo NTPSynchronized=yes'
 stub docker 'case "$1" in --version) echo "Docker version 26" ;; info) echo / ;; esac'
 stub git 'mkdir -p ~/cubrid-testtools/CTP/common/script && : > ~/cubrid-testtools/CTP/common/script/analyzer.sh'
 stub dnf 'printf "#!/bin/bash\n" > /usr/local/bin/dos2unix; chmod 755 /usr/local/bin/dos2unix'
+rm -f "$(command -v dos2unix)"
 command -v java > /dev/null || { mkdir -p /opt/jdk/bin; printf '#!/bin/bash\n' > /opt/jdk/bin/java; chmod 755 /opt/jdk/bin/java; ln -s /opt/jdk/bin/java /usr/local/bin/java; }
 getent group docker > /dev/null || groupadd docker
 useradd -m jun2 2>/dev/null; : > /s/abrt; : > /s/firewalld
@@ -45,7 +47,7 @@ is "ERROR_BACKUP" "$(stat -c '%U %G %a' /home/shell/ERROR_BACKUP)" "shell jun2 2
 su - jun2 -c 'touch /home/shell/ERROR_BACKUP/AUTO_x.tar.gz && rm /home/shell/ERROR_BACKUP/AUTO_x.tar.gz && echo written' > /s/w 2>&1; is "the tester's user can write archives there" "$(cat /s/w)" written
 is "the account's login has CTP and java" "$(su - shell -c '[ -f "$CTP_HOME/common/script/analyzer.sh" ] && [ -x "$JAVA_HOME/bin/java" ] && command -v dos2unix > /dev/null && echo yes')" yes
 want "apply: the password is for a person" "MISSING  a password for shell: run 'passwd shell'"
-is "nothing for a new tester" "$(cat /s/thp; ls /s/rule 2>/dev/null)" "[always] madvise never"
+is "nothing for a new tester" "$(cat /s/thp /s/rules)" "[always] madvise never"
 echo shell:secret | chpasswd
 usermod -aG docker jun2
 out=$($s apply --tester-user jun2 < /dev/null 2>&1); rc=$?
@@ -61,14 +63,25 @@ is "the nightly clean-up takes old unpacked archives only" "$(ls -A /home/shell/
 out=$($s apply --new-tester --builder 10.1.2.3 --port 8091 < /dev/null 2>&1)
 want "a new tester: huge pages" "done     huge pages: madvise \(was always\)"
 want "a new tester: the firewall" "done     10.1.2.3 may use port 8091"
-is "the rule" "$(grep -o 'address="10.1.2.3" port port="8091" protocol="tcp" accept' /s/rule)" 'address="10.1.2.3" port port="8091" protocol="tcp" accept'
+is "the rule" "$(grep -o 'address="10.1.2.3" port port="8091" protocol="tcp" accept' /s/rules)" 'address="10.1.2.3" port port="8091" protocol="tcp" accept'
 want "a new tester: the account runs the tester" "done     shell is in the group docker"
+out=$($s apply --new-tester --builder 10.1.2.4 --port 8091 < /dev/null 2>&1)
+is "the Builder moved: a second rule" "$(grep -c accept /s/rules)" 2
 
+: > /s/broken
+out=$($s undo 2>&1); rc=$?
+is "undo: the firewall does not answer" "$rc $(grep -c 'FAILED   firewall' <<< "$out")" "1 2"
+want "undo: it can run again" "2 step\(s\) failed. /root/qahome-regression-setup stays"
+rm /s/broken
 out=$($s undo 2>&1); rc=$?
 is "undo" $rc 0
+want "undo names what stays: the group docker" "stays: jun2 is in the group docker"
+want "undo names what stays: the package" "stays: dos2unix"
+want "undo names what stays: the way into the home" "stays: others may pass through /home/shell"
+want "undo names what stays: the login" "stays: CTP_HOME and JAVA_HOME in /home/shell/.bash_profile"
 is "the core setting as before" "$(cat /s/kernel.core_pattern)" '|/usr/libexec/abrt-hook-ccpp %P'
 is "huge pages as before" "$(cat /s/thp)" always
-is "abrt-ccpp again, no rule, no files" "$(ls /s/abrt /s/rule /etc/sysctl.d/99-zz* /etc/tmpfiles.d/qahome* /etc/cron.d/qahome* 2>/dev/null)" /s/abrt
+is "abrt-ccpp again, no rule, no files" "$(ls /s/abrt /etc/sysctl.d/99-zz* /etc/tmpfiles.d/qahome* /etc/cron.d/qahome* 2>/dev/null; cat /s/rules)" /s/abrt
 is "the account stays" "$(id -un shell)" shell
 out=$($s undo 2>&1); want "undo twice" "nothing to undo"
 [ $bad = 0 ] && echo "ROOT SETUP PASSED"
