@@ -3,6 +3,7 @@ package com.navercorp.cubridqa.builder.exec;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
@@ -29,6 +30,23 @@ public class DockerCtl {
             throw new IOException("docker ended with " + p.exitValue() + ": " + text);
         }
         return text;
+    }
+
+    /** Removes a container that may be gone already; false when Docker did not do it in that time. */
+    public static boolean remove(int seconds, String containerName, Logger log) {
+        try {
+            output(seconds, Arrays.asList("docker", "rm", "-f", containerName));
+            log.info("Cleaned up container: " + containerName);
+            return true;
+        } catch (IOException e) {
+            if (e.getMessage().contains("No such container")) {
+                return true;
+            }
+            log.warning("Could not remove container " + containerName + ": " + e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return false;
     }
 
     public static void safeKillAndRemove(String containerName, Logger log) {

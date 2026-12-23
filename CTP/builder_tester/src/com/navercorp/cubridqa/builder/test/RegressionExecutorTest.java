@@ -49,6 +49,7 @@ public class RegressionExecutorTest {
             clientGone(root.resolve("client"));
             unreadable(root.resolve("unreadable"));
             dockerHangs(root.resolve("hangs"));
+            notRemoved(root.resolve("notremoved"));
             housekeepingPauses(root.resolve("pauses"));
         } finally {
             SafeIo.deleteDirectory(root.toFile());
@@ -78,7 +79,10 @@ public class RegressionExecutorTest {
             + "info) echo /;;\n"
             + "ps) [ ! -f ps ] || cat ps;;\n"
             + "stats) [ ! -f name ] || echo \"$(cat name)|5%|500MiB / 1GiB|0B / 0B|0B / 0B\";;\n"
+            + "rm) [ ! -f stuck ] || { echo 'Error response from daemon: could not kill container'; exit 1; };;\n"
             + "run)\n"
+            + "  S=$(printf '%s\\n' \"$@\" | sed -n 's|:/scratch$||p')\n"   // ShellScratch: root removes what the case's root left
+            + "  if [ -n \"$S\" ]; then [ -f stuck ] || { chmod -R u+w \"$S\"; find \"$S\" -mindepth 1 -delete; }; exit; fi\n"
             + "  W=$(printf '%s\\n' \"$@\" | sed -n 's|:/workspace$||p'); T=$(sed -n \"s/^printf '@@QDR-START.* '\\(.*\\)'$/\\1/p\" $W/run_test.sh)\n"
             + "  printf '%s\\n' \"$@\" | grep -A 1 -x -- --name | tail -n 1 > name\n"
             + "  say() { [ $1 != DONE ] || echo 0 > $W/regression/final_check.exit; printf '\\n@@QDR-%s@@\\n' \"$1 $T${2:+ $2}\"; }\n"
@@ -302,6 +306,19 @@ public class RegressionExecutorTest {
         check(outputFails(1, docker).equals("docker did not answer in 1 s") && System.nanoTime() - start < 20_000_000_000L, "no answer in time");
     }
 
+    /** Docker does not remove a case's container: the case's answer comes all the same, the housekeeping removes it later. */
+    private static void notRemoved(Path dir) throws Exception {
+        stage(dir, "say START; mkdir $W/roots; touch $W/roots/file; chmod 555 $W/roots; kill -9 $$\n");
+        write(dir.resolve("stuck"), "");
+        check(run("stuck", dir) == 0, "removed later");
+        String fault = new JSONObject(text(dir.resolve("answer"))).getJSONObject("regression").getString("fault");
+        check(fault.equals("the container ended while the case ran"), "its answer: " + fault);
+        for (String[] rm : new String[][] {{"exec sleep 10", "false"}, {"echo Error: No such container: c; exit 1", "true"}, {"echo busy; exit 1", "false"}}) {
+            write(dir.resolve("bin/docker"), "#!/bin/bash\n" + rm[0] + "\n");
+            check(run("remove", dir) == 0 && text(dir.resolve("remove.out")).endsWith("removed: " + rm[1] + "\n"), rm[0]);
+        }
+    }
+
     private static String outputFails(int seconds, List<String> command) throws Exception {
         try {
             return "worked: " + DockerCtl.output(seconds, command);
@@ -367,6 +384,23 @@ public class RegressionExecutorTest {
                 }
                 break;
             }
+            case "stuck": {
+                RegressionExecutor e = executor(dir, () -> { });
+                Path work = Files.createTempDirectory(dir.resolve("work"), "test_");
+                TestResult answer = e.execute(new TestRequest(request()), work, LOG);
+                write(dir.resolve("answer"), TestOrchestrator.convertToJSONObject(answer).toString());
+                String rm = "rm -f " + text(dir.resolve("name"));
+                check(text(dir.resolve("docker.log")).contains(rm) && caseDirectories(dir).size() == 1, "both are left");
+                Files.delete(dir.resolve("stuck"));
+                Files.delete(dir.resolve("docker.log"));
+                e.startHousekeeping(LOG);
+                for (int i = 0; i < 200 && Files.exists(work); i++) Thread.sleep(50);
+                check(text(dir.resolve("docker.log")).contains(rm) && !Files.exists(work), "the housekeeping removes them");
+                break;
+            }
+            case "remove":
+                System.out.println("removed: " + DockerCtl.remove(1, "c", LOG));
+                break;
             case "housekeeping":
                 executor(dir, () -> { }).startHousekeeping(LOG);
                 Thread.sleep(2000);

@@ -39,6 +39,8 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -65,6 +67,7 @@ public final class RegressionExecutor {
     private static final long HEALTH_INTERVAL_MS = 500L;
     private static final long SETUP_LIMIT_MS = TimeUnit.MINUTES.toMillis(20);
     private static final long SWEEP_INTERVAL_MS = TimeUnit.MINUTES.toMillis(10);
+    private static final int REMOVE_LIMIT_SECONDS = 300;
     private static final long MB = 1024L * 1024L;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static volatile Path dockerRoot;
@@ -79,6 +82,22 @@ public final class RegressionExecutor {
     private final CrashStore crashes;
     /** null with regression_disk_probe_seconds=0. */
     private final DiskProbe disk;
+    /** What Docker did not remove of cases that are over. */
+    private final Queue<Stuck> stuck = new ConcurrentLinkedQueue<>();
+
+    private static final class Stuck {
+        final String container;
+        final String image;
+        final Path scratch;
+        final Path dir;
+
+        Stuck(String container, String image, Path scratch, Path dir) {
+            this.container = container;
+            this.image = image;
+            this.scratch = scratch;
+            this.dir = dir;
+        }
+    }
 
     public RegressionExecutor(Config config, BuildCache buildCache, ShellTcSync shellTcSync, Object imageBuilder,
                               CtpProvisioner ctpProvisioner) {
@@ -102,13 +121,17 @@ public final class RegressionExecutor {
         return disk != null && disk.holds(running, testKey, alone);
     }
 
-    /** What the tester does beside its cases: what a killed tester left behind, once, old crash archives, the disk's speed. */
+    /**
+     * What the tester does beside its cases: what a killed tester left behind, once, what Docker did not remove of
+     * its own cases, old crash archives, the disk's speed.
+     */
     public void startHousekeeping(Logger log) {
         if (disk != null) disk.start();
         Thread t = new Thread(() -> {
             boolean clean = false;
             while (true) {
                 try {
+                    removeStuck(log);
                     clean = clean || removeLeftovers(log);
                     crashes.sweep();
                 } catch (RuntimeException e) {
@@ -197,6 +220,19 @@ public final class RegressionExecutor {
         return true;
     }
 
+    private void removeStuck(Logger log) {
+        for (int i = stuck.size(); i > 0; i--) {
+            Stuck s = stuck.poll();
+            if (!DockerCtl.remove(REMOVE_LIMIT_SECONDS, s.container, log)) {
+                stuck.add(s);
+                return;   // a Docker that hangs does so for the others too; next time they come first
+            }
+            ShellScratch.remove(s.scratch, s.image, log);
+            ShellScratch.remove(s.dir, s.image, log);
+            SafeIo.deleteDirectory(s.dir.getParent().toFile());
+        }
+    }
+
     private static List<Path> list(Path dir, String glob) {
         List<Path> out = new ArrayList<>();
         try (DirectoryStream<Path> s = Files.newDirectoryStream(dir, glob)) {
@@ -277,8 +313,9 @@ public final class RegressionExecutor {
             .buildPackageName(request.getBuildPackage())
             .metricsComplete(false);
         String status;
+        List<Stuck> left = new ArrayList<>();
         try {
-            status = run(request, workDir, log, a, metrics);
+            status = run(request, workDir, log, a, metrics, left);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             a.fault = "the tester was interrupted";
@@ -288,6 +325,7 @@ public final class RegressionExecutor {
             a.fault = "the tester could not run the case: " + (e.getMessage() != null ? e.getMessage() : e.toString());
             status = TestStatus.EXECUTION_ERROR.getValue();
         }
+        stuck.addAll(left);
         ShellVerdict verdict = ShellVerdict.of(a.result);
         a.passed = !a.timedOut && (verdict == ShellVerdict.PASS || verdict == ShellVerdict.PASS_WITHOUT_OK);
         String fault = a.fault();
@@ -325,7 +363,7 @@ public final class RegressionExecutor {
 
     /** Returns null when the case ran (its verdict decides), else the status to answer. */
     private String run(TestRequest request, Path workDir, Logger log, RegressionAnswer a,
-                       TestExecutionMetrics.Builder metrics) throws Exception {
+                       TestExecutionMetrics.Builder metrics, List<Stuck> left) throws Exception {
         JSONObject opts = request.getRegression();
         String requestId = request.getRequestId();
         if (CancelledRequests.isCancelled(requestId)) {
@@ -451,6 +489,7 @@ public final class RegressionExecutor {
         CaseCrashes caseCrashes = new CaseCrashes(crashes, runId, opts.optInt("crashFullArchives", 3), request.getTestName(), out, log);
         DockerStatsCollector stats = config.isStatsEnabled() ? new DockerStatsCollector(container, log, config.getDockerStatsIntervalMs()) : null;
         String status = null;
+        boolean removed = true;
         Process client = null;   // docker run, while there may be a container
         try {
             health.start();
@@ -511,16 +550,17 @@ public final class RegressionExecutor {
             }
             // After the done marker the container only unmounts and exits. Otherwise it hangs, was cancelled, or goes on without its client
             if (status != null || !console.done() || !process.waitFor(60, TimeUnit.SECONDS) || process.exitValue() != 0) {
-                DockerCtl.safeKillAndRemove(container, log);
+                removed = DockerCtl.remove(REMOVE_LIMIT_SECONDS, container, log);
                 process.destroyForcibly();
             }
             client = null;
             reader.join(10_000);
         } finally {
             if (client != null) {
-                DockerCtl.safeKillAndRemove(container, log);
+                removed = DockerCtl.remove(REMOVE_LIMIT_SECONDS, container, log);
                 client.destroyForcibly();
             }
+            if (!removed) left.add(new Stuck(container, image, scratch, dockerWorkDir));
             health.stop();
             if (stats != null) {
                 DockerStatsCollector.StatsSummary used = stats.stopAndSummarize();
@@ -561,6 +601,7 @@ public final class RegressionExecutor {
         }
         if (!console.done()) {
             ShellScratch.remove(dockerWorkDir, image, log);   // the script did not give root's files back
+            if (removed && Files.exists(dockerWorkDir)) left.add(new Stuck(container, image, scratch, dockerWorkDir));
         }
         return status;
     }
