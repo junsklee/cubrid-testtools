@@ -701,6 +701,15 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
      * request's predicted demand, added to a docker run command. The regression executor uses them too.
      */
     static void addRuntimeLimits(Config config, TestRequest request, List<String> dockerCommand, Logger testLogger) {
+        addRuntimeLimits(config, request, dockerCommand, testLogger, true);
+    }
+
+    /**
+     * cpuAndMemory false: only the process and I/O limits. A regression case gets no CPU or memory
+     * limit from predictions: CTP runs it without one, and a limit makes the product's own use fail.
+     */
+    static void addRuntimeLimits(Config config, TestRequest request, List<String> dockerCommand, Logger testLogger,
+                                 boolean cpuAndMemory) {
         // shell_container_pids_limit (off by default): a process limit per container
         if (config.getShellContainerPidsLimit() > 0) {
             dockerCommand.add("--pids-limit=" + config.getShellContainerPidsLimit());
@@ -712,7 +721,7 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
         // CPU limits: only apply if explicitly enabled via config (default disabled to prioritize test success)
         boolean cpuLimitsApplied = false;
         double cpus = 0.0;
-        if (config.isDockerEnforceCpuLimits()) {
+        if (cpuAndMemory && config.isDockerEnforceCpuLimits()) {
             // Priority: configured value > predicted demand > minimum
             Integer configuredMillicores = config.getDockerCpuLimitMillicores();
             if (configuredMillicores != null) {
@@ -733,7 +742,7 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
         // Memory limits: only apply if explicitly enabled via config (default disabled to prioritize test success)
         boolean memLimitsApplied = false;
         long memBytes = 0;
-        if (config.isDockerEnforceMemoryLimits() && config.isDockerMemoryLimitFromPeak()) {
+        if (cpuAndMemory && config.isDockerEnforceMemoryLimits() && config.isDockerMemoryLimitFromPeak()) {
             // Containment from the observed peak; without one, the configured limit or none
             memBytes = MemoryLimit.peakBytes(request.getObservedPeakMemMb(),
                 config.getDockerMemoryLimitPeakFactor(), config.getDockerMemoryLimitFloorMb());
@@ -746,7 +755,7 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
             }
             testLogger.info(String.format("Memory limit from observed peak %.1f MB: %s", request.getObservedPeakMemMb(),
                 memBytes > 0 ? (memBytes >> 20) + " MB" : "none (no observed peak, no configured limit)"));
-        } else if (config.isDockerEnforceMemoryLimits()) {
+        } else if (cpuAndMemory && config.isDockerEnforceMemoryLimits()) {
             // Priority: configured value > predicted demand > minimum
             Integer configuredMb = config.getDockerMemoryLimitMb();
             if (configuredMb != null) {
@@ -766,7 +775,7 @@ public class OptimizedDockerExecutor implements ExecutorStrategy {
             }
         }
 
-        if (request.isRamDisk() && !memLimitsApplied) {
+        if (cpuAndMemory && request.isRamDisk() && !memLimitsApplied) {
             memBytes = 4L << 30;
             dockerCommand.add("--memory=" + memBytes);
             dockerCommand.add("--memory-swap=" + memBytes);

@@ -1095,6 +1095,14 @@ public class BuilderConfig {
         return intProperty("regression_disk_free_min_mb", 1024, 0, 10_000_000);
     }
 
+    /**
+     * regression_memory_limit_mb: a memory limit for each regression container; 0 (default): none, as
+     * CTP runs a case. The CPU and memory limits of docker_enforce_* never apply to regression cases.
+     */
+    public int getRegressionMemoryLimitMb() {
+        return intProperty("regression_memory_limit_mb", 0, 0, 1_000_000);
+    }
+
     /** regression_core_limit_mb: the core file size limit of a regression container (10240 by default). */
     public int getRegressionCoreLimitMb() {
         return intProperty("regression_core_limit_mb", 10240, 0, 1_000_000);

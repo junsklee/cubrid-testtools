@@ -242,7 +242,11 @@ public final class RegressionExecutor {
                 config.getShellScratchMaxUsedPercent(), log)
             : null;
         List<String> cmd = new ArrayList<>(Arrays.asList("docker", "run", "--rm"));
-        OptimizedDockerExecutor.addRuntimeLimits(config, request, cmd, log);
+        OptimizedDockerExecutor.addRuntimeLimits(config, request, cmd, log, false);
+        if (config.getRegressionMemoryLimitMb() > 0) {
+            long mem = config.getRegressionMemoryLimitMb() * MB;
+            cmd.addAll(Arrays.asList("--memory=" + mem, "--memory-swap=" + mem));
+        }
         long coreBytes = config.getRegressionCoreLimitMb() * MB;
         cmd.add("--ulimit");
         cmd.add("core=" + coreBytes + ":" + coreBytes);
@@ -348,7 +352,8 @@ public final class RegressionExecutor {
         long[] counters = RegressionHealth.containerCounters(readText(out.resolve(RegressionScript.COUNTERS_FILE), 4096));
         a.diskFreeMinMb = health.diskFreeMinMb();
         a.diskFreeMinPath = health.diskFreeMinPath();
-        a.oomKills = health.hostOomKills() + counters[0];
+        // The host's count includes kills in the container's memory cgroup
+        a.oomKills = Math.max(health.hostOomKills(), counters[0]);
         a.pidsLimitHits = counters[1];
         if (a.result == null && console.done()) {
             a.result = "";   // the case removed its .result: blank, as CTP reads it
