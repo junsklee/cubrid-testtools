@@ -69,15 +69,17 @@ new `regression` object behaves exactly as before.
    where they have not met one yet while there are such testers.
 9. **Alone.** When the suite is through, failed cases run once more, `alone_max_per_tester` (1) at a time
    per tester, and at most `alone_tester_max_tests` (4) tests of anybody run on that tester meanwhile.
-10. **Accounting.** Planned = passed + failed + not tested, counted in the database, not in memory.
-11. **Import.** The import URL is called once.
+10. **Accounting.** Planned = passed + failed + not tested, counted in the database, not in memory. When rows
+    are missing, the run stops and its next start writes them; an import now would be for good. Only when two
+    starts did not help it is imported with the gap, and says so (section 10).
+11. **Import.** One import, by calling the import URL until `verify_main` has the run (section 7).
 12. The runner returns, and only now: `start_consumer.sh` marks the message `FINISHED` when it does.
 
 ### The runner as built
 
 | Part | What it is |
 |---|---|
-| `common/ext/run_shell_docker.sh` | Called like `run_shell.sh` (`YES` in continue mode; both modes do the same). Starts `qahome_runner.jar` with `conf/shell_docker.conf`, starts it again when it stopped with work left, logs to `result/shell_docker/current_runtime_logs/runtime.log`, mails the report to `owner_email` through CTP's `run_mail_send` when the run needs a look |
+| `common/ext/run_shell_docker.sh` | Called like `run_shell.sh` (`YES` in continue mode; both modes do the same). Starts `qahome_runner.jar` with `conf/shell_docker.conf`, starts it again when it stopped with work left, logs to `result/shell_docker/current_runtime_logs/runtime.log`, mails the report to `owner_email` through CTP's `run_mail_send` when the run needs a look or could not start |
 | `qahome/build_runner.sh` | Builds `qahome_runner.jar`: package `builder.qahome` and org.json, nothing else. The controller's CTP (`develop`) has no `builder_tester` |
 | `qahome/conf/shell_docker.conf` | The settings: Builder, testers, CTP's `feedback_db_*` and import URL, the case set, the rules of section 4, what each request says |
 | `BuilderRun` | What a daily run and a re-run (section 11) share: following requests, submissions, the ledger, giving up. `RunnerConfig` (configuration and message), `BuilderClient` (the Builder's calls), `Judge`, `RunState`, `RunLedger` (section 4 and the ledger), `Patience` (when to give up) |
@@ -91,31 +93,44 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
 
 - **One Builder request at a time.** It carries all open cases of a phase. Cases that a fault reopened wait
   for its end; then they make requests of their own, one per group of testers that are left for them. A case
-  that met a fault on every usable tester goes to all of them again. The alone request starts when no case is left in the suite, or while the rest of the suite
-  pauses after a request that brought nothing.
+  that met a fault on every usable tester goes to all of them again. Cases that two requests brought nothing
+  for let the others go first.
+- **The suite first.** Failed cases run alone when no case of the suite is left. Only when its rest cannot run
+  (request after request brought nothing, until the pause between them is 5 minutes), a few failed cases at a
+  time go in between.
+- **One CTP.** The plan names the CTP commit, and every request of the run asks for it: a merge into CTP's
+  `develop` during the night changes nothing half-way.
 - **A submission runs once.** The ledger has it, with a key (`s1`, `s2`, ...), before the Builder gets it.
   Until the Builder's answer is known the runner sends it again under the same key, also after a restart.
   The Builder starts a key once and answers with the first request's id.
 - **Patience** (`infra_wait_minutes`, 120). Time counts as lost while the Builder does nothing for the run.
   The time of a running request counts (at most half the limit) once the request ends, or a case
-  comes back with a system fault, before any case got its result. Waiting in the Builder's queue costs
-  nothing; a result sets the count to zero. At the limit the run gives up (section 5).
+  comes back with a system fault, before any case got its result. A result sets the count to zero. Waiting in
+  the Builder's queue has a limit of its own, 12 times as long (24 hours): a queue that hangs must not block the
+  controller for ever. At a limit the run gives up (section 5).
+- **A refused submission** makes the runner look at the testers at once: the Builder refuses a request when one
+  of its testers does not answer, and without that one the others can go on.
 - **Pauses.** After a request that brought nothing the next one of that phase waits 5 s, then 10 s, and so
   on up to 5 minutes. A request that is silent for `case_timeout_minutes` + 240 minutes is cancelled.
 - **A case no request places** is given up after `3 x infra_max_tries` requests that ended `done` without
   a result for it. Requests that were cut short do not count.
-- **Budget.** When the alone time is up, the alone request is cancelled; its cases are recorded from their
-  first run (`shell_retry_log` keeps that run as well, D16).
+- **Budget.** `alone_budget_minutes` counts the time that alone requests run, also over restarts. When it is up,
+  the alone request is cancelled; its cases are recorded from their first run (`shell_retry_log` keeps that run
+  as well, D16).
+- **An answer nobody can read** is no answer: the runner asks again. An entry of the journal that makes no sense
+  is a system fault of its case.
 - **Memory.** The ledger is read line by line, and a row's texts are read back from it when they are
   written, so neither the number of cases nor a database outage fills the memory.
 - **Restarts.** On exit 3 or 5, or when the runner is killed, the script starts it again: `runner_restarts`
   (10) times, after 1 to 10 minutes. `run_shell_docker.sh --resume <message id>` goes on by hand after that.
-- **Exit status** of the script: 0 imported, 1 not started (nothing in QAHome), 2 nothing tested (no
-  import), 3 stopped with work left (database away, disk full, another runner), 4 import not through,
-  5 the runner itself failed.
-- **Mail** goes out after the first restart, and at the end when the run was not imported, was started
-  again, or its report has not tested cases, cases not run alone, crashes without an archive or on an
-  unhealthy tester, testers left out or with hidden cores, or an accounting problem.
+- **Exit status** of the script: 0 imported, 1 not started (nothing in QAHome: the message, the package or the
+  configuration is wrong), 2 nothing or too little tested (no import), 3 stopped with work left (no tester,
+  package store or database away, rows missing, disk full, another runner), 4 import not through, 5 the runner
+  itself failed.
+- **Mail** goes out after the first restart, when a run cannot start, and at the end when the run was not
+  imported, was started again, or its report has not tested cases, cases not run alone, crashes without an
+  archive or on an unhealthy tester, testers left out or with hidden cores, or an accounting problem. The
+  report's line `Why:` says why a run ended without an import. A mail takes at most 80 KB of the report.
 
 Two limits. A tester that was away when a request was sent takes part from the next request on. And a
 request that somebody cancels on the Builder's page is sent again: a run is cancelled in QAHome.
@@ -174,8 +189,10 @@ gives up, cases that never ran on a healthy tester are "not tested". A case that
 suite is never one of them: when it cannot run alone, for whatever reason, it is recorded from that first
 run, and the comment says how many there are and why. After the import a run cannot be completed any more: QAHome refuses a second import.
 
-If nothing could be tested at all, there is no import. QAHome then shows `START FAILED` or
-`NO RESULT (ENDED)`, as for a VM run that could not start.
+If nothing could be tested, or less than `import_min_percent` (50) of the cases, there is no import. QAHome then
+shows `START FAILED` or `NO RESULT (ENDED)`, as for a VM run that could not start. The import would make this
+run the build's newest and hide an earlier one, and a list of a few failures out of a few cases says little. The
+rows are there: the report has the URL to import the run all the same.
 
 ## 6. Builder and tester additions
 
@@ -308,8 +325,13 @@ whether a row is already there. The writer (`QahomeWriter`) writes the same rows
   have a row. After a lost connection it asks the database whether the commit got through.
 - **A database outage stops nothing.** Results wait in the runner's state and are written when the
   database is back.
-- **The import is called once.** Before a call, and after one without a clear answer, the runner looks
-  for the run in `verify_main`.
+- **There is one import.** Before each call, and after one without a clear answer, the runner looks for the run in
+  `verify_main`. QAHome writes that row first and its `num_new_fail` last, after all the failures: only a row with
+  that number is an import that went through. As long as there is no row the runner calls again (after 5 s, then
+  10 s, up to every 5 minutes, for `infra_wait_minutes`), so a QAHome that is restarted costs a minute. An import
+  that stopped half-way cannot be repeated, because QAHome refuses a second one: the mail says which rows to
+  delete before it is called by hand.
+- **A lock costs minutes, not the night.** A statement ends after 2 minutes and is tried again.
 
 How equality with CTP is checked:
 
@@ -392,8 +414,11 @@ tests 3,923. Without `_25_unstable` (88 cases) the Docker run tests 3,835. Nothi
 | Runner dies or fails | `run_shell_docker.sh` | Started again; it reads its ledger and the database and goes on with the same request |
 | Controller restarts | `start_consumer.sh`: continue mode | The same |
 | QAHome's cancel | Builder: lease ends; or the next run | The request is cancelled |
-| Database down | Runner | Results wait in the ledger; the run goes on |
-| Import without a clear answer | Runner | It looks for the run in `verify_main`, and calls again only when it is not there |
+| Database down | Runner | Results wait in the ledger; the run goes on. Away at the start or at the end for `infra_wait_minutes`: the runner stops and is started again |
+| Database refuses a row (a lock) | Runner | Tried 5 times, and once more at the end; then the run stops, and its next start writes what is missing |
+| Import without a clear answer, or QAHome is away | Runner | It looks for the run in `verify_main`, and calls again only when it is not there |
+| Import stopped half-way | Runner: `verify_main` without `num_new_fail` | Report and mail say what to delete and to call |
+| CTP updated itself and lost the edits of `apply.sh` | `run_shell_docker.sh` | The run goes on; a mail says that re-runs are not taken |
 | Disk of a tester fills up | Tester: free-disk floor (`admission_disk_free_min_gb`), health facts | No new cases there; cases hit by it are system faults |
 | Disk of a tester gets slow | Tester: disk probe | No new case there while 4 or more run; no alone runs there |
 | Disk of a tester hangs | Tester: disk probe | The tester is unusable until the write ends; cases that failed meanwhile are system faults |
@@ -434,7 +459,7 @@ CTP's script (`rerun_capture_script`), sourced from the case's first line as on 
 files a case writes and removes. More than 8 MB compressed is left out, and the case log says so.
 
 **Restarts and cancels.** The runner keeps a ledger as for a daily run, so the script can start it again
-(up to 4 times). The run's id has a digest of the request, so a batch number of another QAHome is another
+(4 starts in all). The run's id has a digest of the request, so a batch number of another QAHome is another
 run. When QAHome cancels, `run_rerun.sh` kills the runner, and `qahome_runner.jar cancel` ends its Builder
 request. A package that is gone (HTTP 4xx) ends a re-run at once.
 
@@ -450,6 +475,7 @@ The scripts are in `qahome/tests`; each says what it needs in its first lines.
 | `check_tester.sh` | Sections 6, 8 and 11 in containers, through the tester's executor: a fatal error, a timeout, crashes and repeats, a tester killed while a case runs, a re-run's fix files and log capture, real cases | Docker, an image |
 | `check_root_setup.sh` | Section 13: `tester_root_setup.sh` in a container of its own: check, apply, undo | Docker |
 | `check_analysis.sh` | Section 8: CTP's `analyze_failure.sh`, as QAHome calls it, on the archives of `check_tester.sh crash` | The same |
+| `check_scripts.sh` | The controller's scripts with a stand-in for the runner: when it is started again, the mails, the testcase commit in continue mode; what `apply.sh` changes in CTP | CTP `develop` |
 | `check_runner.sh` | Sections 3 to 5: the script, a real Builder, fake testers; the runner or the controller killed, restarts, `--resume`, QAHome's import and failure page | A local CUBRID and QAHome |
 | `check_rerun.sh` | Section 11, from the queue: a daily run, then QAHome's button, a pull request and a fix, the runner killed, a cancel; QAHome's page, logs and its own log reader. CTP's real consumer and producer, a real Builder, fake testers | The same, CTP `develop` |
 | `check_e2e.sh` | The whole chain with real testers, for either category: the message, CTP's consumer, the build's package in containers, 13 small cases with one known outcome each and 4 real ones, rows, texts, a crash and its archive, QAHome's import, pages and rerun button (a pass, a failure, a fix) | The same, Docker, a build's packages, a clone of the testcases |

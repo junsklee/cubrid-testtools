@@ -338,7 +338,7 @@ public class FaultsE2E extends LabClient {
         String[] n = rows("select total_scenario, executed_scenario, success_num + fail_num, test_rate from shell_main where main_id=" + r.main).get(0);
         check(n[1].equals(String.valueOf(HEALTHY.size())) && n[2].equals(String.valueOf(tested)) && Double.parseDouble(n[3]) < 100, "shell_main counts them: total/to run/run/test_rate " + String.join("/", n));
         check(r.report().contains("Not tested: " + missing.size()) && mailed(r), "the report says so, and the owner got a mail");
-        for (String n : new String[] {"1", "2"}) lab("tester", "start", n);   // they are back, and clear away what their cases left
+        for (String t : new String[] {"1", "2"}) lab("tester", "start", t);   // they are back, and clear away what their cases left
         waitFor("the dead testers' case directories are gone", 30, () -> caseDirs().isEmpty());
     }
 
