@@ -558,11 +558,11 @@ abstract class BuilderRun {
     private void giveUp(Judge.Phase phase) throws IOException {
         String reason = "no result for " + minutes(patience.lostMs(phase)) + (trouble == null ? "" : " (" + trouble + ")");
         log("giving up the open cases " + (phase == Judge.Phase.ALONE ? "that failed once" : "of the suite") + ": " + reason);
-        JSONArray open = new JSONArray();   // what the Builder may have still
+        JSONArray cancelled = new JSONArray();   // the Builder may have the others still
         for (String task : state.following().keySet()) {
-            if (state.phaseOfRequest(task) != phase || !cancel(task)) open.put(task);
+            if (state.phaseOfRequest(task) == phase && cancel(task)) cancelled.put(task);
         }
-        apply(new JSONObject().put("e", "giveup").put("phase", phase.name()).put("reason", reason).put("open", open));
+        apply(new JSONObject().put("e", "giveup").put("phase", phase.name()).put("reason", reason).put("cancelled", cancelled));
     }
 
     // ------------------------------------------------------------------ ledger
@@ -729,7 +729,7 @@ abstract class BuilderRun {
                         open.add(e.optString("taskId"));
                         break;
                     case "ended": open.remove(e.optString("taskId")); break;
-                    case "giveup": open.retainAll(BuilderClient.list(e.optJSONArray("open"))); break;
+                    case "giveup": open.removeAll(BuilderClient.list(e.optJSONArray("cancelled"))); break;
                     default: break;
                 }
             }

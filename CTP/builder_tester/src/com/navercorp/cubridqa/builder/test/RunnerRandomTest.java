@@ -49,6 +49,8 @@ public class RunnerRandomTest {
         {"core", "NOK/0/N/Y", "NOK/0/N/Y", "FAIL core file or fatal error found"},
     };
     private static final AtomicInteger checks = new AtomicInteger();
+    /** Kept here: Java forgets the level of a logger that nobody holds. */
+    private static final Logger LOG = Logger.getLogger("com.navercorp.cubridqa.builder");
 
     public static void main(String[] args) throws Exception {
         long first = args.length > 0 ? Long.parseLong(args[0]) : 1;
@@ -61,7 +63,7 @@ public class RunnerRandomTest {
             }
         }
         check(!runs.isEmpty(), "nothing to run: the kinds are " + Arrays.toString(KINDS));
-        Logger.getLogger("com.navercorp.cubridqa.builder").setLevel(Level.OFF);   // every write that fails says so
+        LOG.setLevel(Level.OFF);   // every write that fails says so
         // in memory where there is a place: every event is a synced write, and on a busy disk some take seconds
         File memory = new File("/dev/shm");
         File files = memory.canWrite() ? memory : new File(System.getProperty("java.io.tmpdir"));
