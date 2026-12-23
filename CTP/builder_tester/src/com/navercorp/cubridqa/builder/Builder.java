@@ -2191,7 +2191,7 @@ public class Builder {
             answer = body.call();
         } catch (Exception e) {
             boolean clientError = e instanceof IllegalArgumentException || e instanceof org.json.JSONException;
-            code = clientError ? 400 : 500;
+            code = clientError ? 400 : e instanceof ShellPlan.Unavailable ? 503 : 500;
             logger.log(clientError ? Level.INFO : Level.WARNING, exchange.getRequestURI().getPath() + ": " + e);
             answer = new JSONObject().put("status", "error").put("message", String.valueOf(e.getMessage()));
         }

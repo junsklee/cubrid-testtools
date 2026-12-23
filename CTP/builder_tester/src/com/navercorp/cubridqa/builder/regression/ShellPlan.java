@@ -5,12 +5,11 @@ import com.navercorp.cubridqa.builder.git.GitCredentials;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -21,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /**
  * The shell cases a regression run has at one testcase commit, chosen as CTP's Dispatch chooses
@@ -31,6 +31,17 @@ public final class ShellPlan {
     private static final String REPO = "cubrid-testcases-private-ex/";
     // Paths and scripts are bytes; Latin-1 keeps every one of them
     private static final Charset BYTES = StandardCharsets.ISO_8859_1;
+    /** Git's words for a remote that answers and has no such commit (protocol 2, protocol 0, a remote without the object). */
+    private static final Pattern NO_SUCH_COMMIT = Pattern.compile("not our ref|unadvertised object|couldn't find remote ref");
+    /** For one git command. GitCredentials ends a stalled fetch after 5 minutes. */
+    private static final int GIT_MINUTES = 10;
+
+    /** Something that is needed cannot be had now, but later perhaps: the Builder answers HTTP 503. */
+    public static final class Unavailable extends IOException {
+        public Unavailable(String message) {
+            super(message);
+        }
+    }
 
     public final List<String> run = new ArrayList<>();
     public final List<String> skippedByMacro = new ArrayList<>();
@@ -119,31 +130,53 @@ public final class ShellPlan {
         }
     }
 
-    /** Fetches commit into repo when it is not there yet, from the first of the remotes that has it. */
+    /**
+     * Fetches commit into repo when it is not there yet, from the first of the remotes that has it.
+     *
+     * @throws IllegalArgumentException when the remotes say that they do not have it
+     * @throws Unavailable              when one of them could not be asked
+     */
     public static void ensureCommit(File repo, Collection<String> remotes, String commit) throws Exception {
         RepoLocks.with(repo, () -> {
-            IOException last = null;
+            if (has(repo, commit)) {
+                return null;
+            }
+            String no = null;
+            String failed = null;
+            List<String> known = Arrays.asList(git(repo, 0, "remote").split("\n"));
             for (String remote : remotes) {
-                try {
-                    git(repo, 0, "cat-file", "-e", commit + "^{commit}");
-                    return null;
-                } catch (IOException missing) {
-                    last = missing;
+                if (!known.contains(remote)) {
+                    continue;
                 }
                 try {
                     git(repo, 0, "fetch", "--quiet", remote, commit);
-                } catch (IOException notThere) {
-                    last = notThere;
+                    if (has(repo, commit)) {
+                        return null;
+                    }
+                    no = "it is no commit";
+                } catch (IOException e) {
+                    if (NO_SUCH_COMMIT.matcher(e.getMessage()).find()) {
+                        no = e.getMessage();
+                    } else {
+                        failed = e.getMessage();
+                    }
                 }
             }
-            try {
-                git(repo, 0, "cat-file", "-e", commit + "^{commit}");
-                return null;
-            } catch (IOException missing) {
-                throw new IllegalArgumentException("Testcase commit " + commit + " is not in " + repo.getName()
-                    + " and cannot be fetched: " + (last != null ? last : missing).getMessage());
+            String what = "Testcase commit " + commit + " is not in " + repo.getName();
+            if (no != null && failed == null) {
+                throw new IllegalArgumentException(what + " and cannot be fetched: " + no);
             }
+            throw new Unavailable(what + " and cannot be fetched now: " + (failed != null ? failed : "none of the remotes " + remotes + " is set up"));
         });
+    }
+
+    private static boolean has(File repo, String commit) throws InterruptedException {
+        try {
+            git(repo, 0, "cat-file", "-e", commit + "^{commit}");
+            return true;
+        } catch (IOException missing) {
+            return false;
+        }
     }
 
     /** CTP: find "*.sh", then <name>/<anything>/<name>.sh. */
@@ -222,30 +255,26 @@ public final class ShellPlan {
     static String git(File repo, int maxExit, String... args) throws IOException, InterruptedException {
         List<String> cmd = new ArrayList<>(Arrays.asList("git", "-C", repo.getPath()));
         cmd.addAll(Arrays.asList(args));
+        // Files, not pipes: reading a pipe to its end would wait for a git that hangs, without a limit
+        File out = File.createTempFile("shell-plan", ".out");
         File errors = File.createTempFile("shell-plan", ".err");
         try {
-            ProcessBuilder pb = new ProcessBuilder(cmd).redirectError(errors);
+            ProcessBuilder pb = new ProcessBuilder(cmd).redirectOutput(out).redirectError(errors);
             GitCredentials.apply(pb);
+            pb.environment().put("LC_ALL", "C");
             Process p = pb.start();
             p.getOutputStream().close();
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            try (InputStream in = p.getInputStream()) {
-                byte[] buffer = new byte[1 << 16];
-                int n;
-                while ((n = in.read(buffer)) > 0) {
-                    out.write(buffer, 0, n);
-                }
-            }
-            if (!p.waitFor(1, TimeUnit.MINUTES)) {
+            if (!p.waitFor(GIT_MINUTES, TimeUnit.MINUTES)) {
                 p.destroyForcibly();
                 throw new IOException("git " + args[0] + " does not end");
             }
             if (p.exitValue() > maxExit) {
                 throw new IOException("git " + String.join(" ", args) + " ended with " + p.exitValue() + ": "
-                    + new String(java.nio.file.Files.readAllBytes(errors.toPath()), StandardCharsets.UTF_8).trim());
+                    + new String(Files.readAllBytes(errors.toPath()), StandardCharsets.UTF_8).trim());
             }
-            return new String(out.toByteArray(), BYTES);
+            return new String(Files.readAllBytes(out.toPath()), BYTES);
         } finally {
+            out.delete();
             errors.delete();
         }
     }

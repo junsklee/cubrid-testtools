@@ -78,15 +78,38 @@ public class ShellPlanTest {
             "a missing exclusion list stops the run");
         check(fails(() -> ShellPlan.of(repo.toFile(), first, "nothing", "", "", Collections.<String>emptyList())),
             "so does a directory without cases");
-        check(fails(() -> ShellPlan.ensureCommit(repo.toFile(), Collections.singletonList("origin"),
-            "0123456789012345678901234567890123456789")), "and a commit that cannot be found");
         withFix(repo, first);
+        fetched(repo, first);
+    }
+
+    /** A commit that is not in the clone is fetched. "It is not there" is an answer of a remote, not a fetch that failed. */
+    private static void fetched(Path repo, String first) throws Exception {
+        String none = "0123456789012345678901234567890123456789";
         Path clone = repo.resolve("clone");
         run(repo, "git", "clone", "-q", "--depth", "1", "file://" + repo, clone.toString());
+        for (String version : new String[] {"0", "2"}) {
+            run(clone, "git", "config", "protocol.version", version);
+            check(ensure(clone, none) instanceof IllegalArgumentException, "no remote has it, git protocol " + version + ": " + ensure(clone, none));
+        }
         run(repo, "git", "config", "uploadpack.allowAnySHA1InWant", "true");
-        ShellPlan.ensureCommit(clone.toFile(), Arrays.asList("upstream", "origin"), first);
-        check(ShellPlan.of(clone.toFile(), first, "shell", "", "", Collections.<String>emptyList()).run.size() == 9,
+        run(clone, "git", "remote", "add", "upstream", "file://" + repo.resolve("away"));
+        check(ensure(clone, none) instanceof ShellPlan.Unavailable, "one remote does not have it, the other cannot be asked: " + ensure(clone, none));
+        check(ensure(clone, first) == null && ShellPlan.of(clone.toFile(), first, "shell", "", "", Collections.<String>emptyList()).run.size() == 9,
             "a commit the clone lacks is fetched, from the remote that has it");
+        run(clone, "git", "remote", "remove", "origin");
+        check(ensure(clone, none) instanceof ShellPlan.Unavailable && ensure(clone, first) == null, "no remote can be asked: " + ensure(clone, none));
+        run(clone, "git", "remote", "remove", "upstream");
+        check(ensure(clone, none) instanceof ShellPlan.Unavailable, "there is no remote: " + ensure(clone, none));
+    }
+
+    /** What ensureCommit throws, or null. */
+    private static Exception ensure(Path clone, String commit) {
+        try {
+            ShellPlan.ensureCommit(clone.toFile(), Arrays.asList("upstream", "origin"), commit);
+            return null;
+        } catch (Exception e) {
+            return e;
+        }
     }
 
     /** The files of a fix over the commit: they add cases and change what is skipped, and they must change something. */
