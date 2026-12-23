@@ -125,6 +125,7 @@ public final class QahomeRunner {
     private String trouble;
     private long lastProgressLine;
     private int appended;
+    private final List<String> accountingProblems = new ArrayList<>();
 
     public QahomeRunner(RunnerConfig cfg, BuilderClient builder, QahomeWriter.Connections db, WriteQueue.Probe probe,
                         Importer importer, Timing timing, PrintStream out) {
@@ -419,6 +420,7 @@ public final class QahomeRunner {
         QahomeWriter.Counts c = counts[0];
         Map<String, String> notTested = state.notTested();
         List<String> problems = accounting(c, notTested);
+        accountingProblems.addAll(problems);
         String comment = comment(notTested, problems);
         if (!comment.isEmpty()) {
             problem = waitFor("shell_main.comment", () -> {
@@ -806,6 +808,7 @@ public final class QahomeRunner {
         for (Map.Entry<String, String> w : warnings.entrySet()) b.append("Tester ").append(w.getKey()).append(": ").append(w.getValue()).append('\n');
         for (Map.Entry<String, String> w : excluded.entrySet()) b.append("Left out ").append(w.getKey()).append(": ").append(w.getValue()).append('\n');
         if (queue != null) for (String f : queue.failed()) b.append("Write given up: ").append(f).append('\n');
+        for (String p : accountingProblems) b.append("Accounting problem: ").append(p).append('\n');
         try {
             Files.write(new File(cfg.runDir(), "report.txt").toPath(), b.toString().getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
