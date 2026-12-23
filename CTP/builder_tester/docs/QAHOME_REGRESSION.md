@@ -264,8 +264,8 @@ fault** in the answer, and the runner sends the case elsewhere.
   kernel kill `cub_server` in two of three real cases. `regression_memory_limit_mb` sets one explicitly.
   `scratch: disk` keeps the case's scratch layer in the work directory.
 - **What is left behind.** A tester that starts, once it has its port, removes the containers and work directories
-  that an earlier process of the same instance left (instances share Docker, so only its own). Its log names them, and
-  with them the cases that ran when the host went down. A container that Docker
+  that an earlier process of the same instance left (instances share Docker, so only its own). Its log names their
+  cases: after a crash of the host, what ran then. A container that Docker
   does not remove within 5 minutes no longer holds its case's slot: the tester answers, and tries again every 10
   minutes.
 - **CTP** comes from the repository at the commit the Builder fixed for the request (`shell_ctp_from_repo`), whatever

@@ -177,6 +177,7 @@ public class RegressionExecutorTest {
         List<Path> left = caseDirectories(dir);
         JSONObject owner = new JSONObject(text(left.get(0).resolve(".regression_owner")));
         check(left.size() == 1 && owner.getString("tester").equals("executor-test:18990") && !owner.getString("process").isEmpty()
+            && owner.getString("case").equals(CASE)
             && owner.getString("image").isEmpty() && owner.getString("scratch").isEmpty(), "its case's directory says whose it is: " + owner);
         // another tester's, and one that is not known to be anybody's
         for (String[] other : new String[][] {{"other", new JSONObject(owner.toString()).put("tester", "executor-test:18991").toString()}, {"nobody", "{\"tes"}}) {

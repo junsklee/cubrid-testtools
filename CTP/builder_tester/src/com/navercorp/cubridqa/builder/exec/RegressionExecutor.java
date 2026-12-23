@@ -211,19 +211,15 @@ public final class RegressionExecutor {
     public boolean removeLeftovers(Logger log) {
         try {
             String text = DockerCtl.output(60, Arrays.asList("docker", "ps", "-a", "--filter", "label=" + INSTANCE_LABEL + "=" + instance,
-                "--format", "{{.ID}} {{.Label \"" + PROCESS_LABEL + "\"}} {{.Names}}"));
+                "--format", "{{.ID}} {{.Label \"" + PROCESS_LABEL + "\"}}"));
             List<String> rm = new ArrayList<>(Arrays.asList("docker", "rm", "-f"));
-            List<String> names = new ArrayList<>();   // with the cases' names: after a crash of the host, what ran then
             for (String line : text.split("\n")) {
                 String[] w = line.trim().split("\\s+");
-                if (!w[0].isEmpty() && !(w.length > 1 && process.equals(w[1]))) {
-                    rm.add(w[0]);
-                    names.add(w[w.length - 1]);
-                }
+                if (!w[0].isEmpty() && !(w.length > 1 && process.equals(w[1]))) rm.add(w[0]);
             }
             if (rm.size() > 3) {
                 DockerCtl.output(120, rm);
-                log.warning("Removed " + names.size() + " regression container(s) an earlier run of this tester left behind: " + String.join(", ", names));
+                log.warning("Removed " + (rm.size() - 3) + " regression container(s) an earlier run of this tester left behind");
             }
         } catch (IOException e) {
             log.warning("Could not remove the regression containers left behind: " + e.getMessage());
@@ -232,7 +228,7 @@ public final class RegressionExecutor {
             Thread.currentThread().interrupt();
             return false;
         }
-        int dirs = 0;
+        List<String> cases = new ArrayList<>();
         for (Path attempt : list(Paths.get(config.getWorkDir()), "test_*")) {
             for (Path dir : list(attempt, "regression_*")) {
                 String owner = readText(dir.resolve(OWNER_FILE), 10_000);
@@ -249,11 +245,12 @@ public final class RegressionExecutor {
                 if (!o.optString("scratch").isEmpty()) ShellScratch.remove(Paths.get(o.getString("scratch")), image, log);
                 ShellScratch.remove(dir, image, log);
                 SafeIo.deleteDirectory(attempt.toFile());
-                dirs++;
+                cases.add(o.optString("case", "?"));
             }
         }
-        if (dirs > 0) {
-            log.warning("Removed the work directories of " + dirs + " case(s) an earlier run of this tester left behind");
+        if (!cases.isEmpty()) {
+            // when the host went down, this is what ran then: its containers are gone, but not the directories
+            log.warning("Removed the work directories of " + cases.size() + " case(s) an earlier run of this tester left behind: " + String.join(", ", cases));
         }
         return true;
     }
@@ -410,7 +407,7 @@ public final class RegressionExecutor {
             return "cancelled";
         }
         Path dockerWorkDir = Files.createTempDirectory(workDir, "regression_");
-        own(dockerWorkDir, "", null);
+        own(dockerWorkDir, request.getTestName(), "", null);
         Path out = dockerWorkDir.resolve("regression");
         Files.createDirectories(out);
         String runId = opts.optString("run", "unknown");
@@ -499,7 +496,7 @@ public final class RegressionExecutor {
             ? ShellScratch.create(config.getShellScratchDir(), dockerWorkDir.getFileName().toString(),
                 config.getShellScratchMaxUsedPercent(), log)
             : null;
-        own(dockerWorkDir, image, scratch);
+        own(dockerWorkDir, request.getTestName(), image, scratch);
         List<String> cmd = new ArrayList<>(Arrays.asList("docker", "run", "--rm"));
         OptimizedDockerExecutor.addRuntimeLimits(config, request, cmd, log, false);
         if (config.getRegressionMemoryLimitMb() > 0) {
@@ -671,10 +668,10 @@ public final class RegressionExecutor {
     }
 
     /** Writes whose the case's directory is. image: what can delete root's files in it, empty before a container ran there. */
-    private void own(Path dir, String image, Path scratch) throws IOException {
+    private void own(Path dir, String test, String image, Path scratch) throws IOException {
         Path part = dir.resolve(OWNER_FILE + ".part");
         Files.write(part, new JSONObject().put("tester", instance).put("process", process)
-            .put("image", image).put("scratch", scratch == null ? "" : scratch.toString()).toString().getBytes(StandardCharsets.UTF_8));
+            .put("case", test).put("image", image).put("scratch", scratch == null ? "" : scratch.toString()).toString().getBytes(StandardCharsets.UTF_8));
         Files.move(part, dir.resolve(OWNER_FILE), StandardCopyOption.ATOMIC_MOVE);
     }
 
