@@ -49,6 +49,7 @@ public class RegressionTesterTest {
             script(root);
             for (String mode : new String[] {"full", "stacks", "renamed", "inside"}) crash(root.resolve(mode), mode);
             containerGone(root.resolve("gone"));
+            leftBehind(root.resolve("left"));
         } finally {
             for (Container c : started) {
                 if (c.process.isAlive()) c.gone();
@@ -681,6 +682,19 @@ public class RegressionTesterTest {
                 }
             }
         }
+    }
+
+    /** A process the case left behind goes on printing, no whole lines: the script's last marker is seen all the same. */
+    static void leftBehind(Path root) throws Exception {
+        Container c = new Container(root);
+        write(c.cases.resolve("x.sh"), "(for i in $(seq 100); do printf .; sleep 0.02; done) &\necho 'x-1 : OK' >> x.result\n");
+        write(c.initPath.resolve("shell_utils.sh"), "function do_check_more_errors { sleep 0.5; }\nfunction do_save_snapshot_by_type { :; }\n");
+        CaseCrashes.install(c.initPath, c.out, c.out.toString(), "10.0.0.7", 22, "qa", c.account.toString(), "");
+        Process p = c.start();
+        check(p.waitFor(60, TimeUnit.SECONDS), "the script ends");
+        RegressionAnswer a = c.answer(c.crashes(3));
+        check(a.console.afterText().contains("..") && a.console.done() && a.fault() == null && shown(a).passed(),
+            "a pass: " + a.fault() + " [" + a.console.afterText() + "]");
     }
 
     /**

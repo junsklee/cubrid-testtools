@@ -119,7 +119,8 @@ public final class RegressionScript {
         s.append("elif [ -n \"$HOST_UID\" ] && [ -n \"$HOST_GID\" ]; then\n");
         s.append("  chown -R \"$HOST_UID:$HOST_GID\" \"$QDR_OUT\" 2>/dev/null || true\n");
         s.append("fi\n");
-        s.append("printf '@@QDR-DONE %s@@\\n' '").append(token).append("'\n");
+        // A process the case left behind may have printed half a line
+        s.append("printf '\\n@@QDR-DONE %s@@\\n' '").append(token).append("'\n");
         s.append("exit 0\n");
         return s.toString();
     }
