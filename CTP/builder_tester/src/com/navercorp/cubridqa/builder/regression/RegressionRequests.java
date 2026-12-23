@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
+import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
 /**
@@ -28,6 +29,7 @@ import java.util.zip.GZIPOutputStream;
 public final class RegressionRequests {
     private static final Logger LOG = Logger.getLogger(RegressionRequests.class.getName());
     private static final long LEASE_CHECK_MS = 5_000L;
+    private static final long TIDY_MS = TimeUnit.HOURS.toMillis(1);
     static final long MAX_WAIT_MS = 30_000L;
     static final long PAGE_BYTES = 8L << 20;
     // A suite's journal is some hundred MB
@@ -50,6 +52,8 @@ public final class RegressionRequests {
     private final long restMs;
     private final Host host;
     private final Map<String, RegressionRequest> held = new ConcurrentHashMap<>();
+    /** Held while a journal is packed or unpacked, and while one is read that no request here holds. */
+    private final Object packing = new Object();
 
     /**
      * @param dir    where the journals are; created when the first request comes
@@ -75,23 +79,31 @@ public final class RegressionRequests {
     }
 
     /**
-     * Notes that id is the request of its run and key, on disk, so it holds over a restart too. Returns null,
-     * or the id of the request that was taken under them before: a runner whose answer got lost sends its
-     * request again, and that must not run the cases twice.
+     * Takes a new request, and notes that id is the request of its run and key, on disk, so it holds over a
+     * restart too. Returns null, or the id of the request that was taken under them before: a runner whose
+     * answer got lost sends its request again, and that must not run the cases twice.
      */
-    public synchronized String claim(RegressionOptions options, String id) throws IOException {
-        if (options == null || options.key.isEmpty()) {
-            return null;
-        }
-        Path file = keyFile(options.run, options.key);
-        String before = taskOf(file);
+    public synchronized String take(String id, JSONObject request) throws IOException {
+        RegressionOptions options = RegressionOptions.of(request);
+        String before = known(options);
         if (before != null) {
             return before;
         }
-        Files.createDirectories(file.getParent());
+        accept(id, request);
+        if (options.key.isEmpty()) {
+            return null;
+        }
+        // The key comes last: whoever finds it asks for the results of its request
+        Path file = keyFile(options.run, options.key);
         Path part = file.resolveSibling(file.getFileName() + ".part");
-        Files.write(part, id.getBytes(StandardCharsets.UTF_8));
-        Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        try {
+            Files.createDirectories(file.getParent());
+            Files.write(part, id.getBytes(StandardCharsets.UTF_8));
+            Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            ended(id, "error", "The request's key could not be written: " + e);
+            throw e;
+        }
         return null;
     }
 
@@ -115,7 +127,6 @@ public final class RegressionRequests {
             return null;
         }
         Files.createDirectories(dir);
-        tidy(System.currentTimeMillis());
         RegressionRequest r = new RegressionRequest(id, options, ResultJournal.open(journalFile(id)), restMs, System.currentTimeMillis());
         held.put(id, r);
         return r;
@@ -151,13 +162,16 @@ public final class RegressionRequests {
             return r.results(after, waitMs, PAGE_BYTES);
         }
         File file = journalFile(id);
-        if (file.isFile()) {
-            try (ResultJournal journal = ResultJournal.open(file)) {
-                String end = journal.endState();
-                ResultJournal.Page page = journal.read(after, PAGE_BYTES);
-                return new JSONObject().put("taskId", id)
-                    .put("state", end != null ? end : "interrupted").put("message", journal.endMessage())
-                    .put("entries", page.entries).put("next", page.next).put("more", page.more);
+        synchronized (packing) {
+            unpack(file);
+            if (file.isFile()) {
+                try (ResultJournal journal = ResultJournal.open(file)) {
+                    String end = journal.endState();
+                    ResultJournal.Page page = journal.read(after, PAGE_BYTES);
+                    return new JSONObject().put("taskId", id)
+                        .put("state", end != null ? end : "interrupted").put("message", journal.endMessage())
+                        .put("entries", page.entries).put("next", page.next).put("more", page.more);
+                }
             }
         }
         JSONObject record = host.endedRequest(id);
@@ -183,7 +197,7 @@ public final class RegressionRequests {
     }
 
     /** Compresses the journals of requests that ended days ago and deletes the old ones, and old keys. */
-    void tidy(long now) {
+    public void tidy(long now) {
         File[] keys = dir.resolve(KEYS).toFile().listFiles();
         for (File key : keys == null ? new File[0] : keys) {
             if (now - key.lastModified() > KEEP_MS && !key.delete()) {
@@ -199,7 +213,9 @@ public final class RegressionRequests {
                     Files.delete(file.toPath());
                 } else if (name.endsWith(PLAIN) && age > PLAIN_MS
                         && !held.containsKey(name.substring(0, name.length() - PLAIN.length()))) {
-                    pack(file);
+                    synchronized (packing) {
+                        pack(file);
+                    }
                 }
             } catch (IOException e) {
                 LOG.warning("Tidying up " + file + ": " + e);
@@ -222,13 +238,35 @@ public final class RegressionRequests {
         Files.delete(file.toPath());
     }
 
-    /** A runner that died, or that QAHome's cancel killed, asks no more: its request must not run for hours. */
+    /** A packed journal that is asked for again; it is packed again days after that. */
+    private void unpack(File file) throws IOException {
+        Path packed = dir.resolve(file.getName() + ".gz");
+        if (file.isFile() || !Files.isRegularFile(packed)) {
+            return;
+        }
+        Path part = dir.resolve(file.getName() + ".part");
+        try (InputStream in = new GZIPInputStream(Files.newInputStream(packed))) {
+            Files.copy(in, part, StandardCopyOption.REPLACE_EXISTING);
+        }
+        Files.move(part, file.toPath(), StandardCopyOption.ATOMIC_MOVE);
+        Files.delete(packed);
+    }
+
+    /**
+     * A runner that died, or that QAHome's cancel killed, asks no more: its request must not run for hours. Every
+     * hour this thread also tidies up.
+     */
     private void watchLeases() {
+        long tidied = System.nanoTime();
         while (true) {
             try {
                 Thread.sleep(LEASE_CHECK_MS);
             } catch (InterruptedException e) {
                 return;
+            }
+            if (System.nanoTime() - tidied > TimeUnit.MILLISECONDS.toNanos(TIDY_MS)) {
+                tidy(System.currentTimeMillis());
+                tidied = System.nanoTime();
             }
             for (RegressionRequest r : held.values()) {
                 if (r.leaseOver(System.currentTimeMillis())) {

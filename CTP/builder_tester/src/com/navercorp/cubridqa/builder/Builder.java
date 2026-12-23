@@ -495,7 +495,7 @@ public class Builder {
                 }
                 
                 if (regression) {
-                    takenBefore = regressions.claim(RegressionOptions.of(request), requestId);
+                    takenBefore = regressions.take(requestId, request);
                     if (takenBefore != null) {
                         sendTakenBefore(exchange, takenBefore);
                         return;
@@ -505,9 +505,6 @@ public class Builder {
                 // Record the request in metadata (with secrets redacted) once it is accepted: recording
                 // it before the checks above left a request folder behind for every rejected request.
                 logRotationManager.recordRequest(requestId, sanitizeRequestForLog(request));
-                if (regression) {
-                    regressions.accept(requestId, request);
-                }
 
                 // Log request with request ID
                 if (buildOnly) {

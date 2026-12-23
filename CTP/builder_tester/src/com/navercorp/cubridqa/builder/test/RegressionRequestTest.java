@@ -9,6 +9,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -281,17 +282,18 @@ public class RegressionRequestTest {
     private static void keysAreTakenOnce(Path dir) throws Exception {
         Path home = dir.resolve("keys");
         RegressionRequests all = new RegressionRequests(home.toFile(), 5 * MIN, null);
-        RegressionOptions first = keyed("run-1", "s1");
-        check(all.known(first) == null && all.claim(first, "req_1") == null, "a new key");
-        check("req_1".equals(all.known(first)) && "req_1".equals(all.claim(first, "req_2")), "the key again: the first request");
-        check(all.claim(keyed("run-1", "s2"), "req_3") == null && all.claim(keyed("run-2", "s1"), "req_4") == null,
+        JSONObject first = keyed("run-1", "s1");
+        check(known(all, first) == null && all.take("req_1", first) == null && all.get("req_1") != null, "a new key");
+        check("req_1".equals(known(all, first)) && "req_1".equals(all.take("req_2", first)) && all.get("req_2") == null, "the key again: the first request");
+        check(all.take("req_3", keyed("run-1", "s2")) == null && all.take("req_4", keyed("run-2", "s1")) == null,
             "another key, or another run: a request of its own");
-        check(all.claim(keyed("run-1", ""), "req_5") == null && all.known(keyed("run-1", "")) == null, "without a key nothing is remembered");
+        check(all.take("req_5", keyed("run-1", "")) == null && all.get("req_5") != null && known(all, keyed("run-1", "")) == null,
+            "without a key nothing is remembered");
         RegressionRequests afterRestart = new RegressionRequests(home.toFile(), 5 * MIN, null);
-        check("req_1".equals(afterRestart.known(first)) && "req_4".equals(afterRestart.claim(keyed("run-2", "s1"), "req_6")), "a restarted Builder knows them");
+        check("req_1".equals(known(afterRestart, first)) && "req_4".equals(afterRestart.take("req_6", keyed("run-2", "s1"))), "a restarted Builder knows them");
         File key = home.resolve("keys/run-1~s1").toFile();
         check(key.isFile() && key.setLastModified(System.currentTimeMillis() - 15 * 24 * 60 * MIN), "age one");
-        afterRestart.accept("req_7", request());
+        afterRestart.tidy(System.currentTimeMillis());
         check(!key.exists() && home.resolve("keys/run-1~s2").toFile().isFile(), "deleted after two weeks");
         for (String bad : new String[] {"../x", "a~b", "a b"}) {
             boolean refused = false;
@@ -304,7 +306,7 @@ public class RegressionRequestTest {
         }
         // two at the same moment: one wins, both get its id
         for (int round = 0; round < 20; round++) {
-            RegressionOptions o = keyed("run-3", "r" + round);
+            JSONObject o = keyed("run-3", "r" + round);
             java.util.Set<String> ids = java.util.concurrent.ConcurrentHashMap.newKeySet();
             java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
             Thread[] threads = new Thread[6];
@@ -313,7 +315,7 @@ public class RegressionRequestTest {
                 threads[t] = new Thread(() -> {
                     try {
                         go.await();
-                        String before = all.claim(o, id);
+                        String before = all.take(id, o);
                         ids.add(before == null ? id : before);
                     } catch (Exception e) {
                         ids.add(e.toString());
@@ -326,12 +328,45 @@ public class RegressionRequestTest {
             if (ids.size() != 1) check(false, "claims at the same moment: " + ids);
         }
         check(true, "claims at the same moment: one request");
+
+        // a runner that sends its request again finds it as soon as it is known
+        for (int round = 0; round < 200; round++) {
+            JSONObject r = keyed("run-4", "r" + round);
+            String id = "req_4_" + round;
+            Thread taker = new Thread(() -> {
+                try {
+                    all.take(id, r);
+                } catch (IOException e) {
+                    e.printStackTrace();
+                }
+            });
+            taker.start();
+            while (known(all, r) == null) Thread.yield();
+            if (all.get(id) == null) check(false, "known, but not to be found, round " + round);
+            taker.join();
+        }
+        // and one whose key cannot be written is not taken
+        Path full = Files.createDirectories(dir.resolve("full"));
+        Files.write(full.resolve("keys"), new byte[1]);
+        RegressionRequests none = new RegressionRequests(full.toFile(), 5 * MIN, null);
+        boolean refused = false;
+        try {
+            none.take("req_9", first);
+        } catch (IOException e) {
+            refused = true;
+        }
+        check(refused && none.get("req_9") == null, "no key, no request");
     }
 
-    private static RegressionOptions keyed(String run, String key) {
+    private static String known(RegressionRequests all, JSONObject request) throws IOException {
+        return all.known(RegressionOptions.of(request));
+    }
+
+    private static JSONObject keyed(String run, String key) {
         JSONObject r = request();
         r.getJSONObject("regression").put("run", run).put("key", key);
-        return RegressionOptions.of(r);
+        RegressionOptions.of(r);
+        return r;
     }
 
     private static void leaseCancels(Path dir) throws Exception {
@@ -366,19 +401,39 @@ public class RegressionRequestTest {
 
     private static void oldJournalsArePacked(Path dir) throws Exception {
         Path home = dir.resolve("old");
-        RegressionRequests all = new RegressionRequests(home.toFile(), 5 * MIN, null);
-        all.accept("four-days", request());
-        all.ended("four-days", "done", null);
-        all.accept("fresh", request());
-        all.ended("fresh", "done", null);
+        RegressionRequests all = new RegressionRequests(home.toFile(), 5 * MIN, new RegressionRequests.Host() {
+            @Override
+            public void cancel(String requestId, String why) {
+            }
+
+            @Override
+            public JSONObject endedRequest(String requestId) {
+                return null;
+            }
+        });
+        for (String id : new String[] {"four-days", "fresh"}) {
+            all.accept(id, request()).journal().append(entry("a result"));
+            all.ended(id, "done", null);
+        }
+        all.accept("running", request());
         File plain = home.resolve("four-days.jsonl").toFile();
-        check(plain.setLastModified(System.currentTimeMillis() - 4 * 24 * 60 * MIN), "age one");
-        all.accept("next", request());
         File packed = home.resolve("four-days.jsonl.gz").toFile();
-        check(!plain.exists() && packed.isFile() && home.resolve("fresh.jsonl").toFile().isFile(), "old journals are compressed");
+        long old = System.currentTimeMillis() - 4 * 24 * 60 * MIN;
+        check(plain.setLastModified(old) && home.resolve("running.jsonl").toFile().setLastModified(old), "age two");
+        all.tidy(System.currentTimeMillis());
+        check(!plain.exists() && packed.isFile() && home.resolve("fresh.jsonl").toFile().isFile() && home.resolve("running.jsonl").toFile().isFile(),
+            "old journals are compressed");
+        for (int round = 0; round < 2; round++) {
+            JSONObject page = ask(all, "four-days", 0);
+            check(page.getString("state").equals("done") && page.getJSONArray("entries").length() == 2
+                && page.getJSONArray("entries").getJSONObject(0).getString("test").equals("a result"), "and still answer: " + page);
+        }
+        check(plain.isFile() && !packed.exists() && plain.setLastModified(old), "unpacked again");
+        all.tidy(System.currentTimeMillis());
+        check(packed.isFile() && !plain.exists(), "until the next time");
         check(packed.setLastModified(System.currentTimeMillis() - 15 * 24 * 60 * MIN), "age it more");
-        all.accept("next2", request());
-        check(!packed.exists(), "and deleted after two weeks");
+        all.tidy(System.currentTimeMillis());
+        check(!packed.exists() && ask(all, "four-days", 0).getString("state").equals("not_found"), "and deleted after two weeks");
     }
 
     // ------------------------------------------------------------------
