@@ -190,7 +190,7 @@ public final class QahomeRunner extends BuilderRun {
             writer.resume(mainId);
             log("going on with shell_main " + mainId + ": " + state.phases());
         }
-        queue = new WriteQueue(probe);
+        queue = new WriteQueue(probe, timing.writePauseMs);
         writeReplayed();
 
         follow();
@@ -204,10 +204,10 @@ public final class QahomeRunner extends BuilderRun {
         if (plan == null) {
             return "no case plan of " + cfg.tcCommit + ": " + problem[0];
         }
-        apply(new JSONObject().put("e", "plan").put("tcCommit", cfg.tcCommit).put("run", plan.getJSONArray("run"))
-            .put("macro", plan.optJSONArray("skippedByMacro")).put("list", plan.optJSONArray("skippedByList")));
+        apply(new JSONObject().put("e", "plan").put("tcCommit", cfg.tcCommit).put("ctpCommit", plan.optString("ctpCommit"))
+            .put("run", plan.getJSONArray("run")).put("macro", plan.optJSONArray("skippedByMacro")).put("list", plan.optJSONArray("skippedByList")));
         log("plan: " + state.plannedCount() + " cases to run, " + state.skippedByMacro().size() + " skipped by macro, "
-            + state.skippedByList().size() + " by the list");
+            + state.skippedByList().size() + " by the list" + (state.ctpCommit().isEmpty() ? "" : "; CTP " + state.ctpCommit()));
         return null;
     }
 
@@ -334,6 +334,7 @@ public final class QahomeRunner extends BuilderRun {
             return end(Outcome.IMPORT_FAILED, "feedback_notice_qahome_url is not set");
         }
         long until = now() + timing.infraWaitMs;
+        long pause = timing.pauseMs;     // doubles: a QAHome that restarts is back within a minute
         long begun = 0;
         String last = "";
         while (true) {
@@ -363,7 +364,6 @@ public final class QahomeRunner extends BuilderRun {
             if (there == Import.THROUGH) {
                 break;
             }
-            long pause = timing.importPauseMs;
             if (there == Import.BEGUN) {
                 if (begun == 0) {
                     begun = now();
@@ -383,6 +383,7 @@ public final class QahomeRunner extends BuilderRun {
                 pause = Math.min(pause, until - now());
             }
             Thread.sleep(Math.max(1, pause));
+            pause = Math.min(2 * pause, timing.importPauseMs);
         }
         imported = true;
         append(new JSONObject().put("e", "imported").put("at", System.currentTimeMillis()));
@@ -516,6 +517,7 @@ public final class QahomeRunner extends BuilderRun {
         if (state != null && state.planned()) {
             b.append("Planned: ").append(state.plannedCount()).append(" to run, ").append(state.skippedByMacro().size()).append(" skipped by macro, ")
                 .append(state.skippedByList().size()).append(" by the list\n");
+            if (!state.ctpCommit().isEmpty()) b.append("CTP: ").append(state.ctpCommit()).append('\n');
             b.append("Phases: ").append(state.phases()).append('\n');
             Map<String, String> nt = state.notTested();
             b.append("Not tested: ").append(nt.size()).append('\n');

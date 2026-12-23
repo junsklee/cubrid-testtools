@@ -79,7 +79,9 @@ abstract class BuilderRun {
         public long aloneBudgetMs;
         /** How long, in all, failed cases wait for a tester whose disk is not slow; then they run alone anyway. */
         public long slowDiskWaitMs = 30 * 60_000L;
-        /** Between two calls of QAHome's import, while it does not go through. */
+        /** The first pause after a write that failed (it doubles up to a minute). */
+        public long writePauseMs = 2_000L;
+        /** The longest pause between two calls of QAHome's import that do not go through (it starts at pauseMs and doubles). */
         public long importPauseMs = 5 * 60_000L;
         /** An import that is not through after this long stopped half-way. */
         public long importMs = 30 * 60_000L;
@@ -441,9 +443,12 @@ abstract class BuilderRun {
         RunState.Submission s = state.pending();
         boolean alone = s.phase == Judge.Phase.ALONE;
         List<String> on = state.testersFor(s.cases, testers);
+        JSONObject request = request(s.key, s.cases, on, alone);
+        // CTP as it was when the run began, whatever is merged meanwhile
+        if (!state.ctpCommit().isEmpty()) request.getJSONObject("regression").put("ctpCommit", state.ctpCommit());
         String id;
         try {
-            id = builder.submit(request(s.key, s.cases, on, alone));
+            id = builder.submit(request);
         } catch (IOException e) {
             trouble = "the Builder did not take " + s.cases.size() + " cases: " + e.getMessage();
             log(trouble);

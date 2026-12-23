@@ -58,10 +58,6 @@ public final class WriteQueue implements AutoCloseable {
     private long troubleSince;
     private String trouble;
 
-    public WriteQueue(Probe probe) {
-        this(probe, 2_000L);
-    }
-
     /** @param firstWaitMs wait after a first failure; it doubles up to a minute */
     public WriteQueue(Probe probe, long firstWaitMs) {
         this.probe = probe;

@@ -33,6 +33,8 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
     private int steps;
     private int breakAt = -1;
     private boolean breakAfter;
+    /** The error for an insert or update with these parameters, or null: a lock somebody holds, for instance. */
+    public volatile java.util.function.BiFunction<String, Map<Integer, Object>, String> refuse;
     /** While true nothing can be opened. */
     public volatile boolean away;
 
@@ -166,6 +168,10 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
         }
 
         private int update(String sql, Map<Integer, Object> params) throws SQLException {
+            String error = refuse == null ? null : refuse.apply(sql, params);
+            if (error != null) {
+                throw new SQLException(error);
+            }
             Matcher ins = INSERT.matcher(sql);
             if (ins.matches()) {
                 Map<String, Object> row = new LinkedHashMap<>();

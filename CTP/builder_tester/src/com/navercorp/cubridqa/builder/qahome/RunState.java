@@ -42,6 +42,7 @@ public final class RunState {
     private final List<String> skippedByMacro = new ArrayList<>();
     private final List<String> skippedByList = new ArrayList<>();
     private String tcCommit;
+    private String ctpCommit = "";
     /** test -> the request it was submitted in and has no result of yet */
     private final Map<String, String> inFlight = new LinkedHashMap<>();
     /** request -> the number of the last journal entry read */
@@ -69,6 +70,7 @@ public final class RunState {
                     throw new IllegalStateException("the run has a plan already");
                 }
                 tcCommit = event.getString("tcCommit");
+                ctpCommit = event.optString("ctpCommit");
                 for (String t : strings(event.getJSONArray("run"))) cases.put(t, new Judge.CaseState(t));
                 skippedByMacro.addAll(strings(event.optJSONArray("macro")));
                 skippedByList.addAll(strings(event.optJSONArray("list")));
@@ -188,6 +190,8 @@ public final class RunState {
 
     public boolean planned() { return tcCommit != null; }
     public String tcCommit() { return tcCommit; }
+    /** CTP's commit, the same for every request of the run; empty when the Builder named none. */
+    public String ctpCommit() { return ctpCommit; }
     public List<String> skippedByMacro() { return Collections.unmodifiableList(skippedByMacro); }
     public List<String> skippedByList() { return Collections.unmodifiableList(skippedByList); }
     public int plannedCount() { return cases.size(); }

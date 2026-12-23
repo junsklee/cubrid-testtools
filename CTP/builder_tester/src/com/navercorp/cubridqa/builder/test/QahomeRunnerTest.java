@@ -41,7 +41,8 @@ public class QahomeRunnerTest {
     private static final String COMMIT = "0123456789abcdef0123456789abcdef01234567";
     private static final String PREFIX = "cubrid-testcases-private-ex/";
     private static final List<String> CASES = Arrays.asList("pass", "flaky", "fail", "core", "fault1", "slow");
-    private static File root;
+    static File root;
+    static final String CTP_COMMIT = "c7bc7bc7bc7bc7bc7bc7bc7bc7bc7bc7bc7bc7bc";
 
     public static void main(String[] args) throws Exception {
         root = Files.createTempDirectory("qahome_runner_test").toFile();
@@ -102,8 +103,9 @@ public class QahomeRunnerTest {
         volatile boolean unplacedIsError;
         /** Called when a request was accepted. */
         volatile Runnable onAccept;
-        /** Instead of a page of results; null: the page. */
+        /** Instead of a page of results, oddPages times (0: always); null: the page. */
         volatile String resultsBody;
+        final AtomicInteger oddPages = new AtomicInteger();
         /** /queue/remove gives no answer. */
         volatile boolean removeAway;
         /** This tester does not answer: a request that names it is refused. */
@@ -208,7 +210,7 @@ public class QahomeRunnerTest {
                     .put("crashes", crash("AUTO_f_20261223_120000", "full", "Core dumped in on_a_full_disk")));
             }
             String r = n + "-1 : OK\n";
-            switch (n) {
+            switch (n.replaceAll("_\\d+$", "")) {   // flaky_01, flaky_02, ...
                 case "flaky": r = alone ? r : n + "-1 : NOK\n"; break;
                 case "fail": r = n + "-1 : NOK\n"; break;
                 case "core":
@@ -247,7 +249,7 @@ public class QahomeRunnerTest {
                 }
                 JSONArray run = new JSONArray();
                 for (String n : plan) run.put(path(n));
-                send(ex, 200, new JSONObject().put("tcCommit", b.getString("tcCommit")).put("run", run)
+                send(ex, 200, new JSONObject().put("tcCommit", b.getString("tcCommit")).put("ctpCommit", CTP_COMMIT).put("run", run)
                     .put("skippedByMacro", new JSONArray().put(path("m1"))).put("skippedByList", new JSONArray().put(path("l1"))));
             });
             server.createContext("/testers", ex -> {
@@ -307,8 +309,10 @@ public class QahomeRunnerTest {
                     ex.close();
                     return;
                 }
-                if (resultsBody != null) {
-                    send(ex, 200, resultsBody);
+                String odd = resultsBody;
+                if (odd != null) {
+                    if (oddPages.decrementAndGet() == 0) resultsBody = null;
+                    send(ex, 200, odd);
                     return;
                 }
                 Map<String, String> q = new HashMap<>();
@@ -399,6 +403,7 @@ public class QahomeRunnerTest {
             timing.infraWaitMs = 3_000;
             timing.aloneBudgetMs = cfg.aloneBudgetMinutes == 0 ? 0 : 60_000;
             timing.progressMs = 60_000;
+            timing.writePauseMs = 5;
             timing.importPauseMs = 50;
             timing.importMs = 600;
         }
@@ -409,7 +414,7 @@ public class QahomeRunnerTest {
         }
 
         QahomeRunner.Outcome go() throws Exception {
-            QahomeRunner r = new QahomeRunner(cfg, new BuilderClient(builder.url, 2_000, 10_000), db, db, url -> {
+            QahomeRunner r = new QahomeRunner(cfg, new BuilderClient(cfg.builderUrl, 2_000, 10_000), db, db, url -> {
                 imports.incrementAndGet();
                 if (!importWorks) throw new IOException("Connection refused");
                 if (import_ != null) return import_.get(url);
@@ -497,6 +502,10 @@ public class QahomeRunnerTest {
                 "normal: totals in shell_main: " + m);
             check(r.log().contains("system fault, again"), "normal: the fault was run again");
             check(r.builder.faultedAt.equals(Arrays.asList("fault1@10.0.0.1:8090")), "normal: the fault was on the first tester: " + r.builder.faultedAt);
+            for (JSONObject b : r.builder.bodies) {
+                check(CTP_COMMIT.equals(b.getJSONObject("regression").optString("ctpCommit")), "normal: every request names the CTP commit of the plan: " + b);
+            }
+            check(r.report().contains("\nCTP: " + CTP_COMMIT + "\n"), "normal: so does the report");
             JSONObject again1 = r.builder.bodies.get(1);
             check(r.builder.bodies.get(0).getJSONArray("workerIps").length() == 2 && again1.getJSONArray("tests").toString().contains("fault1")
                 && again1.getJSONArray("tests").length() == 1 && again1.getJSONArray("workerIps").toString().equals("[\"10.0.0.2:8090\"]"),

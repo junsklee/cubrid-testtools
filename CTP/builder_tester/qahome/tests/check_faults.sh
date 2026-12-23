@@ -6,7 +6,7 @@
 #   container dockerrun tester host frozen     a case's container is killed; "docker run" fails; a tester's process dies and
 #                                              comes back; its host is gone for good; its host stands still without a word
 #   builder runner consumer cancel power       each part killed in mid-run; QAHome's cancel; everything at once
-#   disk slowdisk memory                       a tester's disk is full or slow, its memory short
+#   disk slowdisk memory                       a case fills a tester's disk; its disk is slow; its memory is short
 #   database qahome                            QAHome's database or web server is away
 #   nobody package two                         no tester is left; the build's package is broken; two messages in the queue
 #
@@ -23,7 +23,7 @@ cleanup() { set +e; bash "$here/lab.sh" stop; [ -n "$QDR_KEEP" ] && echo "kept: 
 trap cleanup EXIT
 bash "$here/lab.sh" make
 bash "$here/lab.sh" start
-bash "$here/lab.sh" cases nap3_1 nap3_2 nap3_3 nap3_4 nap3_5 flaky wrong eats1 eats2 unstable
+bash "$here/lab.sh" cases nap3_1 nap3_2 nap3_3 nap3_4 nap3_5 flaky wrong eats1 eats2 holds1 holds2 unstable
 bash "$here/lab.sh" build "$QDR_BUILD" "$QDR_ENGINE" "$QDR_PACKAGES"
 cp=$(cat "$lab/classes/bt.cp"):$lab/ctp/common/lib/cubrid_jdbc.jar
 mkdir -p "$lab/e2e"

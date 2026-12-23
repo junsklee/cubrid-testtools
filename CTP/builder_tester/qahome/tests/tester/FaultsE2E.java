@@ -162,6 +162,7 @@ public class FaultsE2E extends LabClient {
         lab("builder", "kill");
         Thread.sleep(3_000);
         lab("builder", "start");
+        r.mayForget = true;
         r.end("the Builder restarted");
         check(log(r).contains("interrupted"), "the runner saw that its request was interrupted");
     }
@@ -215,22 +216,26 @@ public class FaultsE2E extends LabClient {
         }
         lab("builder", "start");
         lab("consumer", "start");
+        r.mayForget = true;
         r.end("everything restarted");
     }
 
     // ------------------------------------------------------------------ the testers' machines
 
-    /** The disk of tester 1 is a small one: a case that needs 2 GB fits only on tester 2. */
+    /**
+     * The cases of tester 1 keep their files on a small disk: one that needs 2 GB fits only on tester 2. (A whole
+     * tester on it would get no case at all: the Builder leaves out a tester whose work directory has less than 5 GB.)
+     */
     static void disk() throws Exception {
         File small = new File(System.getProperty("small.disk"), "qdr-lab-disk");
         check(small.isDirectory() || small.mkdirs(), "a small file system: " + sh("df", "-m", small.getPath()).replaceAll("(?s).*\n(?=.)", "").trim());
         lab("tester", "stop", "1");
-        lab("tester", "start", "1", "work_dir=" + small, "admission_disk_free_min_gb=0", "regression_disk_free_min_mb=100");
+        lab("tester", "start", "1", "shell_scratch_dir=" + small, "shell_scratch_max_used_percent=0", "regression_disk_free_min_mb=100");
         try {
             Map<String, String> cases = new TreeMap<>(HEALTHY);
             cases.put("eats1", "OK/0/N/N");
             cases.put("eats2", "OK/0/N/N");
-            Run r = begin("shell", cases, "extra_excludes=shell/_25_unstable");
+            Run r = begin("shell", cases, "scratch=tester", "extra_excludes=shell/_25_unstable shell/_qdr/holds1 shell/_qdr/holds2");
             r.end("a full disk");
             check(r.faults(1) >= 1, "system faults on tester 1: " + r.line("System fault"));
             check(r.report().matches("(?s).*System fault, \\dx: [^\\n]*free.*"), "they name the disk");
@@ -251,7 +256,7 @@ public class FaultsE2E extends LabClient {
         waitFor("a slow disk", 30, () -> json(get("http://" + T1 + "/health")).getJSONObject("regression").getJSONObject("disk").optBoolean("slow"));
         Run r = begin("shell");
         r.end("a slow disk");
-        check(r.nodes("where case_file like '%/flaky.sh' or case_file like '%/wrong.sh'").equals("[2]"), "failed cases ran alone on the fast disk only");
+        check(r.nodes("where (case_file like '%/flaky.sh' or case_file like '%/wrong.sh')").equals("[2]"), "failed cases ran alone on the fast disk only");
         check(r.report().matches("(?s).*Disk of 127\\.0\\.0\\.1:18191: slow at [1-9].*"), "the report says so: " + r.line("Disk of 127.0.0.1:18191"));
     }
 
@@ -261,13 +266,14 @@ public class FaultsE2E extends LabClient {
         lab("tester", "stop", "1");
         lab("tester", "start", "1", "max_concurrent_tests=2", "max_concurrent_tests_heavy_queue=2", "max_concurrent_tests_post_heavy=2",
             "admission_mem_avail_floor_mb=0", "shell_evict_mem_avail_floor_mb=1000000");
-        Run r = begin("shell", HEALTHY, "testers=" + T1);
+        Map<String, String> cases = new TreeMap<>(HEALTHY);
+        cases.put("holds1", "OK/0/N/N");
+        cases.put("holds2", "OK/0/N/N");
+        Run r = begin("shell", cases, "testers=" + T1, "extra_excludes=shell/_25_unstable shell/_qdr/eats1 shell/_qdr/eats2");
         r.end("memory runs short");
         check(r.faults(1) == 0, "stopping a case for memory is no system fault");
         check(r.report().contains("stopped for memory and run again"), "the report counts them: " + r.line("On " + T1));
-        int more = 0;
-        for (Map.Entry<String, Integer> e : asked().entrySet()) more += e.getValue();
-        check(more > HEALTHY.size() + 2, "cases started again: " + asked());
+        check(asked().get("holds1") + asked().get("holds2") > 2, "cases started again: " + asked());
     }
 
     // ------------------------------------------------------------------ QAHome's side
@@ -280,7 +286,7 @@ public class FaultsE2E extends LabClient {
         try {
             long until = System.currentTimeMillis() + 20_000;
             while (System.currentTimeMillis() < until) Thread.sleep(500);
-            check(log(r).contains("writes waiting") && !finished(r), "the run goes on without it: " + last(log(r)));
+            check(log(r).contains("write failed") && !log(r).contains("runner exit"), "the run goes on without it: " + last(log(r)));
         } finally {
             cubrid("cubrid broker start");
         }
@@ -308,7 +314,7 @@ public class FaultsE2E extends LabClient {
 
     /** All testers die and stay away: what was tested is imported, the rest is "not tested" and nothing is a failure. */
     static void nobody() throws Exception {
-        Run r = begin("shell", HEALTHY, "infra_wait_minutes=1", "lease_minutes=2");
+        Run r = begin("shell", HEALTHY, "infra_wait_minutes=1", "lease_minutes=2", "import_min_percent=10");
         waitFor("two rows", 60, () -> count("select count(*) from shell_items where is_skipped='0' and main_id=" + r.main) >= 2);
         lab("tester", "kill", "1");
         lab("tester", "kill", "2");
@@ -332,6 +338,8 @@ public class FaultsE2E extends LabClient {
         String[] n = rows("select total_scenario, executed_scenario, success_num + fail_num, test_rate from shell_main where main_id=" + r.main).get(0);
         check(n[1].equals(String.valueOf(HEALTHY.size())) && n[2].equals(String.valueOf(tested)) && Double.parseDouble(n[3]) < 100, "shell_main counts them: total/to run/run/test_rate " + String.join("/", n));
         check(r.report().contains("Not tested: " + missing.size()) && mailed(r), "the report says so, and the owner got a mail");
+        for (String n : new String[] {"1", "2"}) lab("tester", "start", n);   // they are back, and clear away what their cases left
+        waitFor("the dead testers' case directories are gone", 30, () -> caseDirs().isEmpty());
     }
 
     /** The build's package is no package: no case can run anywhere, and QAHome gets no failure. */
@@ -369,13 +377,15 @@ public class FaultsE2E extends LabClient {
         final String category, msg;
         final int main;
         final Map<String, String> expected = new TreeMap<>();
+        /** What a case at work had found out may be gone with the Builder: "flaky" passes then as if it had never failed. */
+        boolean mayForget;
 
         Run(String category, String msg, Map<String, String> cases) throws Exception {
             this.category = category;
             this.msg = msg;
             expected.putAll(cases);
             // of the repository's cases those that this run leaves out
-            for (String c : new String[] {"eats1", "eats2", "x"}) if (!cases.containsKey(c)) expected.put(c, "skipped 2");
+            for (String c : new String[] {"eats1", "eats2", "holds1", "holds2", "x"}) if (!cases.containsKey(c)) expected.put(c, "skipped 2");
             waitFor("shell_main of message " + msg, 240, () -> mainId(msg) > 0);
             main = mainId(msg);
         }
@@ -388,6 +398,8 @@ public class FaultsE2E extends LabClient {
 
         void whole(String what) throws Exception {
             Map<String, String> got = outcomes(main);
+            boolean forgot = mayForget && "OK/0/N/N".equals(got.get("flaky")) && asked().get("flaky") == 2;
+            if (forgot) expected.put("flaky", "OK/0/N/N");
             check(got.equals(expected), what + ": every case has its row and its verdict" + (got.equals(expected) ? "" : ": expected " + expected + ", got " + got));
             int run = 0, ok = 0;
             for (String v : expected.values()) {
@@ -397,7 +409,7 @@ public class FaultsE2E extends LabClient {
             }
             check(numbers(main).startsWith(expected.size() + "/" + run + "/0/" + (expected.size() - run) + "/" + ok + "/" + (run - ok) + "/N 100"), what + ": shell_main's numbers: " + numbers(main));
             check(count("select count(*) from shell_main where msg_id='" + msg + "'") == 1 && imports(main) == 1, what + ": one shell_main, imported once");
-            check(retried(main).toString().equals("[flaky, wrong]"), what + ": shell_retry_log has the first failures only: " + retried(main));
+            check(retried(main).toString().equals(forgot ? "[wrong]" : "[flaky, wrong]"), what + ": shell_retry_log has the first failures only: " + retried(main));
             check(report().contains("Outcome: IMPORTED (exit 0)") && report().contains("Not tested: 0") && !report().contains("Accounting"), what + ": the report: " + line("Outcome") + ", " + line("Not tested"));
         }
 
@@ -431,7 +443,7 @@ public class FaultsE2E extends LabClient {
 
     static Run begin(String category, Map<String, String> cases, String... conf) throws Exception {
         List<String> c = new ArrayList<>(Arrays.asList("conf", "testers=" + T1 + "," + T2, "case_timeout_minutes=2", "lease_minutes=5", "infra_wait_minutes=5",
-            "tester_wait_minutes=1", "runner_restart_pause_seconds=1", "extra_excludes=shell/_25_unstable shell/_qdr/eats1 shell/_qdr/eats2"));
+            "tester_wait_minutes=1", "runner_restart_pause_seconds=1", "extra_excludes=shell/_25_unstable shell/_qdr/eats1 shell/_qdr/eats2 shell/_qdr/holds1 shell/_qdr/holds2"));
         c.addAll(Arrays.asList(conf));
         lab(c.toArray(new String[0]));
         resetCounter();

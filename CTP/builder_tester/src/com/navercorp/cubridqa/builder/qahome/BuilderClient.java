@@ -256,6 +256,10 @@ public final class BuilderClient {
         if (archives != null && !archives.optBoolean("ok", true)) {
             w.add("crash archives are not kept there (" + archives.optString("problem") + ")");
         }
+        JSONObject address = r.optJSONObject("address");
+        if (address != null && !address.optString("problem").isEmpty()) {
+            w.add("QAHome may not find its crash archives (" + address.getString("problem") + ")");
+        }
         return w.isEmpty() ? null : String.join("; ", w);
     }
 

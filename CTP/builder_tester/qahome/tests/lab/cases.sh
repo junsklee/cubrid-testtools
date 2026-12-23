@@ -15,6 +15,7 @@
 #   crash     passes, but leaves a core file
 #   hang      never ends
 #   eats*     writes 2 GB into its directory; passes when all of it fits
+#   holds*    holds 400 MB of memory for 8 s and passes
 #   macro     not for Linux (LINUX_NOT_SUPPORTED);  listed: in the exclusion list;  _25_unstable/x: left out by the scope
 set -e
 dir=$1 host=${2%:*} port=${2##*:}; shift 2
@@ -49,6 +50,7 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
             'gcore -o $CUBRID/core $(pgrep -x cub_master | head -n 1) > /dev/null 2>&1' 'cubrid server stop qdrdb' 'cubrid deletedb qdrdb' 'write_ok' ;;
         hang) small hang 'echo "now it hangs"' 'sleep 3600' 'write_ok' ;;
         eats*) small "$1" 'if dd if=/dev/zero of=big.dat bs=1M count=2048 && sync; then write_ok; else write_nok "2 GB did not fit"; fi' 'rm -f big.dat' ;;
+        holds*) small "$1" 'head -c 400M /dev/zero | tail -c 400M | sleep 8' 'write_ok' ;;
         macro) small macro ': << LINUX_NOT_SUPPORTED' 'LINUX_NOT_SUPPORTED' 'write_nok "this case is not for Linux"' ;;
         listed) small listed 'write_nok "this case is in the exclusion list"'; listed=shell/_qdr/listed ;;
         unstable) small x 'write_nok "this case is unstable"'; mkdir -p shell/_25_unstable; mv shell/_qdr/x shell/_25_unstable/x ;;
