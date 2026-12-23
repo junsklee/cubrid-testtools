@@ -14,9 +14,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
@@ -42,25 +44,40 @@ public final class ShellPlan {
      * @param macro       testcase_exclude_by_macro; empty: none
      * @param excludeFile testcase_exclude_from_file, relative to the repository; empty: none
      * @param extra       more entries, as lines of that file
+     * @param files       files written over the commit's (a fix that is tried)
      */
     public static ShellPlan of(File repo, String commit, String root, String macro, String excludeFile,
-                               Collection<String> extra) throws IOException, InterruptedException {
+                               Collection<String> extra, CaseFiles files) throws IOException, InterruptedException {
         if (!commit.matches("[0-9a-f]{40}")) {
             throw new IllegalArgumentException("Not a full commit hash: " + commit);
         }
         ShellPlan plan = new ShellPlan();
-        for (String path : git(repo, 0, "ls-tree", "-r", "-z", commit, "--", root + "/").split("\0")) {
+        Set<String> links = new HashSet<>();
+        Set<String> there = new HashSet<>();
+        for (String entry : git(repo, 0, "ls-tree", "-r", "-z", commit, "--", root + "/").split("\0")) {
             // <mode> <type> <hash>\t<path>; "find -type f" finds no symbolic links (120000)
-            int tab = path.indexOf('\t');
-            if (tab > 0 && path.startsWith("100") && isCase(path.substring(tab + 1))) {
-                plan.run.add(path.substring(tab + 1));
+            int tab = entry.indexOf('\t');
+            if (tab <= 0) {
+                continue;
+            }
+            String path = entry.substring(tab + 1);
+            if (entry.startsWith("120000")) {
+                links.add(path);
+            } else if (entry.startsWith("100")) {
+                if (files.asMap().containsKey(path)) {
+                    there.add(path);
+                }
+                if (isCase(path)) {
+                    plan.run.add(path);
+                }
             }
         }
+        plan.with(files, repo, commit, root, links, there);
         if (plan.run.isEmpty()) {
             throw new IllegalArgumentException("No shell case under " + root + "/ at " + commit);
         }
         if (macro != null && !macro.trim().isEmpty()) {
-            plan.skipByMacro(git(repo, 1, "grep", "-a", "-z", "-e", macro.trim(), commit, "--", root + "/"), commit, macro.trim());
+            plan.skipByMacro(git(repo, 1, "grep", "-a", "-z", "-e", macro.trim(), commit, "--", root + "/"), commit, macro.trim(), files);
         }
         List<String> entries = new ArrayList<>();
         if (excludeFile != null && !excludeFile.trim().isEmpty()) {
@@ -69,6 +86,37 @@ public final class ShellPlan {
         entries.addAll(extra);
         plan.skipByList(entries);
         return plan;
+    }
+
+    /** The commit's own cases. */
+    public static ShellPlan of(File repo, String commit, String root, String macro, String excludeFile,
+                               Collection<String> extra) throws IOException, InterruptedException {
+        return of(repo, commit, root, macro, excludeFile, extra, CaseFiles.NONE);
+    }
+
+    /** CTP's checks of a fix (rerun_common.sh: rerun_tc_fix_script), and the cases it adds. */
+    private void with(CaseFiles files, File repo, String commit, String root, Set<String> links, Set<String> there)
+            throws IOException, InterruptedException {
+        boolean changes = files.isEmpty();
+        for (Map.Entry<String, byte[]> f : files.asMap().entrySet()) {
+            String path = f.getKey();
+            if (!path.startsWith(root + "/")) {
+                throw new IllegalArgumentException("the fix file " + path + " is not under " + root + "/");
+            }
+            for (int end = path.indexOf('/'); end > 0; end = end == path.length() ? -1 : (path + "/").indexOf('/', end + 1)) {
+                if (links.contains(path.substring(0, end))) {
+                    throw new IllegalArgumentException("the fix file " + path + " goes through the symlink " + path.substring(0, end));
+                }
+            }
+            changes |= !there.contains(path)
+                || !git(repo, 0, "cat-file", "blob", commit + ":" + path).equals(new String(f.getValue(), BYTES));
+            if (isCase(path) && !run.contains(path)) {
+                run.add(path);
+            }
+        }
+        if (!changes) {
+            throw new IllegalArgumentException("the fix changes nothing on " + commit);
+        }
     }
 
     /** Fetches commit into repo when it is not there yet, from the first of the remotes that has it. */
@@ -109,7 +157,7 @@ public final class ShellPlan {
      * CTP greps the key and splits "file:line" at every colon: with exactly two parts, a line that
      * starts with the key (blanks do not count) skips the case. A line with a colon does not.
      */
-    private void skipByMacro(String found, String commit, String macro) {
+    private void skipByMacro(String found, String commit, String macro, CaseFiles files) {
         Set<String> skip = new LinkedHashSet<>();
         for (String line : found.split("\n")) {
             int nul = line.indexOf('\0');
@@ -117,10 +165,14 @@ public final class ShellPlan {
                 continue;
             }
             String path = line.substring(commit.length() + 1, nul);
-            for (String text : line.substring(nul + 1).split("\r")) {
-                String[] items = (path + ":" + text).split(":");
-                if (items.length == 2 && items[1].replaceAll("[ \t]", "").startsWith(macro)) {
-                    skip.add(path);
+            if (!files.asMap().containsKey(path) && skips(path, line.substring(nul + 1), macro)) {
+                skip.add(path);
+            }
+        }
+        for (Map.Entry<String, byte[]> f : files.asMap().entrySet()) {
+            for (String line : new String(f.getValue(), BYTES).split("\n")) {
+                if (line.contains(macro) && skips(f.getKey(), line, macro)) {
+                    skip.add(f.getKey());
                 }
             }
         }
@@ -129,6 +181,16 @@ public final class ShellPlan {
                 skippedByMacro.add(path);
             }
         }
+    }
+
+    private static boolean skips(String path, String line, String macro) {
+        for (String text : line.split("\r")) {
+            String[] items = (path + ":" + text).split(":");
+            if (items.length == 2 && items[1].replaceAll("[ \t]", "").startsWith(macro)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** CTP looks for each entry, with a '/' at its end, anywhere in the case's path. */

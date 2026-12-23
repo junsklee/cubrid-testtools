@@ -12,6 +12,7 @@ import com.navercorp.cubridqa.builder.regression.RegressionAnswer;
 import com.navercorp.cubridqa.builder.regression.RegressionConsole;
 import com.navercorp.cubridqa.builder.regression.RegressionHealth;
 import com.navercorp.cubridqa.builder.regression.RegressionScript;
+import com.navercorp.cubridqa.builder.regression.RerunCase;
 import com.navercorp.cubridqa.builder.tester.CancelledRequests;
 import com.navercorp.cubridqa.builder.tester.SafeIo;
 import com.navercorp.cubridqa.builder.tester.TestRequest;
@@ -350,6 +351,12 @@ public final class RegressionExecutor {
             return TestStatus.ENVIRONMENT_ERROR.getValue();
         }
         boolean shared = config.isTcCheckoutShared();
+        if (opts.has("files") && !shared) {
+            // Other cases of the request may work in the same checkout; in the shared mode a container writes over its own view
+            a.fault = "files of a fix need tc_checkout_mode=shared on the tester";
+            return TestStatus.ENVIRONMENT_ERROR.getValue();
+        }
+        RerunCase.install(opts, out);
         Path repo;
         String relativeDir;
         try {
@@ -373,7 +380,7 @@ public final class RegressionExecutor {
             for (String k : env.keySet()) caseEnv.put(k, String.valueOf(env.get(k)));
         }
         String script = EnvScriptFactory.optimizedSetup(request.getTestName(), request.getExpectedBuildVersion(), relativeDir,
-                "/workspace/CTP", EnvScriptFactory.TESTCASE_MOUNT, false, requestId, shared)
+                "/workspace/CTP", RegressionScript.TESTCASE_MOUNT, false, requestId, shared)
             .append(RegressionScript.body(request.getTestScript(), token, caseEnv))
             .toString();
         Path scriptPath = dockerWorkDir.resolve("run_test.sh");
@@ -411,7 +418,7 @@ public final class RegressionExecutor {
             cmd.addAll(Arrays.asList("-v", scratch + ":/workspace/runtime"));
         }
         cmd.addAll(Arrays.asList("-v", dockerWorkDir + ":/workspace"));
-        EnvScriptFactory.addTestcaseVolumes(cmd, repo, shared);
+        EnvScriptFactory.addTestcaseVolumes(cmd, repo, RegressionScript.TESTCASE_MOUNT, shared);
         cmd.addAll(Arrays.asList("-e", "CTP_HOME=/workspace/CTP", "-e", "init_path=/workspace/CTP/shell/init_path",
             "-e", "HOST_UID=" + OptimizedDockerExecutor.getHostUid(), "-e", "HOST_GID=" + OptimizedDockerExecutor.getHostGid()));
         if (config.isShellOverlayVolatile()) {
@@ -504,6 +511,7 @@ public final class RegressionExecutor {
         }
         a.result = caseCrashes.relink(readText(out.resolve(RegressionScript.RESULT_FILE), CONSOLE_MAX_BYTES));
         a.coresFound = coresFound(out);
+        a.capture = RerunCase.captured(out);
         a.finalCheck = readText(out.resolve(RegressionScript.FINAL_CHECK_FILE), 64 * 1024);
         String fcExit = readText(out.resolve(RegressionScript.FINAL_CHECK_EXIT_FILE), 100);
         if (fcExit != null && fcExit.trim().matches("[0-9]{1,3}")) {

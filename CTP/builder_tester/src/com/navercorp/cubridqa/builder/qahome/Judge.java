@@ -44,10 +44,22 @@ public final class Judge {
         public final int infraMaxTries;
         /** Whether a timeout runs once more alone, like a failure (D8, alone_timeouts). */
         public final boolean aloneTimeouts;
+        /** Whether a failure runs once more alone; not in a re-run, where every case runs once. */
+        public final boolean aloneFailures;
 
         public Rules(int infraMaxTries, boolean aloneTimeouts) {
+            this(infraMaxTries, aloneTimeouts, true);
+        }
+
+        private Rules(int infraMaxTries, boolean aloneTimeouts, boolean aloneFailures) {
             this.infraMaxTries = Math.max(1, infraMaxTries);
             this.aloneTimeouts = aloneTimeouts;
+            this.aloneFailures = aloneFailures;
+        }
+
+        /** The first result of a case counts, whatever it is. */
+        public static Rules once(int infraMaxTries) {
+            return new Rules(infraMaxTries, false, false);
         }
     }
 
@@ -150,9 +162,9 @@ public final class Judge {
             s.phase = Phase.DONE;
             return new Decision(Action.RECORD, s.test, at, retry, "crash");
         }
-        if (alone || (timedOut && !rules.aloneTimeouts)) {
+        if (alone || !(timedOut ? rules.aloneTimeouts : rules.aloneFailures)) {
             s.phase = Phase.DONE;
-            return new Decision(Action.RECORD, s.test, at, retry, alone ? "failed alone too" : "timed out");
+            return new Decision(Action.RECORD, s.test, at, retry, alone ? "failed alone too" : timedOut ? "timed out" : "failed");
         }
         s.phase = Phase.ALONE;
         s.firstFailureAt = at;
@@ -174,7 +186,7 @@ public final class Judge {
         return seen.optBoolean("timedOut", false);
     }
 
-    private static ResultText text(String test, JSONObject entry, JSONObject seen) {
+    static ResultText text(String test, JSONObject entry, JSONObject seen) {
         return new ResultText(CASE_FILE_PREFIX + test, seen.optString("result", ""), seen.optString("console", ""),
             timedOut(seen), new Date(entry.getLong("at")));
     }

@@ -108,6 +108,12 @@ public class RunnerCoreTest {
         Judge noAlone = new Judge(new Judge.Rules(4, false));
         s = new Judge.CaseState(T);
         check(judge(noAlone, s, ran("", true), 2).action == Judge.Action.RECORD, "alone_timeouts=no: recorded at once, as CTP");
+        for (JSONObject entry : new JSONObject[] {ran("x : NOK\n", false), ran("x : OK\n", false), ran("", true)}) {
+            Judge once = new Judge(Judge.Rules.once(4));
+            s = new Judge.CaseState(T);
+            check(judge(once, s, fault("a:8090", "x"), 2).action == Judge.Action.AGAIN && judge(once, s, entry, 2).action == Judge.Action.RECORD
+                && s.phase() == Judge.Phase.DONE, "a re-run: the first result counts, a system fault is none");
+        }
 
         s = new Judge.CaseState(T);
         Judge.Decision first = judge(s, ran("bug_1-1 : NOK\n", false), 2);

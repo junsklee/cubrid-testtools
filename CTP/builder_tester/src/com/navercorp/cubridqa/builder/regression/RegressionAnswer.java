@@ -35,6 +35,8 @@ public final class RegressionAnswer {
     public int coresFound = -1;
     /** What became of each crash CTP's check found in the case or after it (CaseCrashes.toJson), or null. */
     public JSONArray crashes;
+    /** The files of the case a re-run keeps (RerunCase.captured), or null. */
+    public JSONObject capture;
 
     /** Why the case says nothing about the product, or null. */
     public String fault() {
@@ -106,6 +108,9 @@ public final class RegressionAnswer {
         }
         if (crashes != null) {
             o.put("crashes", crashes);
+        }
+        if (capture != null) {
+            o.put("capture", capture);
         }
         return o;
     }

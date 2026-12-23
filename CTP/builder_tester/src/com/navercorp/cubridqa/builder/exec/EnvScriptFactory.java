@@ -40,8 +40,13 @@ public class EnvScriptFactory {
      * script puts its own overlay over the whole of it, so a case still sees a writable tree.
      */
     public static void addTestcaseVolumes(List<String> dockerCommand, Path shellRepoRoot, boolean readOnly) {
+        addTestcaseVolumes(dockerCommand, shellRepoRoot, TESTCASE_MOUNT, readOnly);
+    }
+
+    /** The checkout at another place in the container (a regression case: RegressionScript.TESTCASE_MOUNT). */
+    static void addTestcaseVolumes(List<String> dockerCommand, Path shellRepoRoot, String mountPoint, boolean readOnly) {
         dockerCommand.add("-v");
-        dockerCommand.add(shellRepoRoot.toString() + ":" + TESTCASE_MOUNT + (readOnly ? ":ro" : ":rw"));
+        dockerCommand.add(shellRepoRoot.toString() + ":" + mountPoint + (readOnly ? ":ro" : ":rw"));
         for (Path objects : TcRepoSync.borrowedObjectDirs(shellRepoRoot)) {
             dockerCommand.add("-v");
             dockerCommand.add(objects + ":" + objects + ":ro");

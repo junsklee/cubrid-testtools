@@ -1,6 +1,8 @@
 package com.navercorp.cubridqa.builder.test;
 
+import com.navercorp.cubridqa.builder.regression.CaseFiles;
 import com.navercorp.cubridqa.builder.regression.ShellPlan;
+import org.json.JSONArray;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -78,12 +80,45 @@ public class ShellPlanTest {
             "so does a directory without cases");
         check(fails(() -> ShellPlan.ensureCommit(repo.toFile(), Collections.singletonList("origin"),
             "0123456789012345678901234567890123456789")), "and a commit that cannot be found");
+        withFix(repo, first);
         Path clone = repo.resolve("clone");
         run(repo, "git", "clone", "-q", "--depth", "1", "file://" + repo, clone.toString());
         run(repo, "git", "config", "uploadpack.allowAnySHA1InWant", "true");
         ShellPlan.ensureCommit(clone.toFile(), Arrays.asList("upstream", "origin"), first);
         check(ShellPlan.of(clone.toFile(), first, "shell", "", "", Collections.<String>emptyList()).run.size() == 9,
             "a commit the clone lacks is fetched, from the remote that has it");
+    }
+
+    /** The files of a fix over the commit: they add cases and change what is skipped, and they must change something. */
+    private static void withFix(Path repo, String first) throws Exception {
+        String linux = "LINUX_NOT_SUPPORTED";
+        ShellPlan p = fixed(repo, first, linux, "shell/_01/new/cases/new.sh", "echo new\n", "shell/_01/macro/cases/macro.sh", "#!/bin/bash\necho runs now\n",
+            "shell/_01/b/other/b.sh", "#!/bin/bash\n " + linux + "\n");
+        check(p.run.contains("shell/_01/new/cases/new.sh") && p.run.contains("shell/_01/macro/cases/macro.sh")
+            && p.skippedByMacro.contains("shell/_01/b/other/b.sh") && p.skippedByMacro.contains("shell/_01/crlf/cases/crlf.sh")
+            && !p.run.contains("shell/_01/b/other/b.sh"), "a fix's own lines decide for its files: " + p.toJSON());
+        check(p.run.size() == 8 && p.skippedByMacro.size() == 2, "and nothing else changes: " + p.toJSON());
+        String[][] bad = {
+            {"other/x.sh", "x", "is not under shell/"},
+            {"shell/_01/link/cases/link.sh", "x", "goes through the symlink shell/_01/link/cases/link.sh"},
+            {"shell/_01/link/cases/link.sh/x", "x", "goes through the symlink shell/_01/link/cases/link.sh"},
+            {"shell/_01/a/cases/a.sh", "#!/bin/bash\necho ok\n", "the fix changes nothing"}};
+        for (String[] b : bad) {
+            try {
+                fixed(repo, first, linux, b[0], b[1]);
+                check(false, "accepted " + b[0]);
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains(b[2]), b[0] + ": " + e.getMessage());
+            }
+        }
+        check(fixed(repo, first, linux, "shell/_01/a/cases/a.sh", "#!/bin/bash\necho ok\n", "shell/_01/a/cases/helper.sh", "echo changed\n").run.size() == 7,
+            "one changed file is enough");
+    }
+
+    private static ShellPlan fixed(Path repo, String commit, String macro, String... files) throws Exception {
+        JSONArray list = new JSONArray();
+        for (int i = 0; i < files.length; i += 2) list.put(RerunCaseTest.file(files[i], files[i + 1]));
+        return ShellPlan.of(repo.toFile(), commit, "shell", macro, "", Collections.<String>emptyList(), CaseFiles.of(list));
     }
 
     /** The real repository: the same sets as CTP's own commands print in a checkout. */

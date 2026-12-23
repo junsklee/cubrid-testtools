@@ -17,6 +17,11 @@ import java.util.Map;
  * <p>The after-case check is CTP's own, run by crash_check.sh, which CaseCrashes.install puts into OUT.
  */
 public final class RegressionScript {
+    /**
+     * Where the container has the checkout: as on the CTP nodes, because the case's path is in its console and
+     * its .result, and QAHome knows a testcase file by ".../cubrid-testcases-private-ex/" in front of it.
+     */
+    public static final String TESTCASE_MOUNT = "/home/shell/cubrid-testcases-private-ex";
     /** The directory of the files below, inside the container; on the host it is work dir/regression. */
     public static final String OUT = "/workspace/regression";
     public static final String RESULT_FILE = "result";
@@ -65,6 +70,8 @@ public final class RegressionScript {
         // The checkout is the host user's: cases read their branch with git rev-parse
         s.append("git config --global --add safe.directory '*' >/dev/null 2>&1 || true\n");
         s.append("cd \"$TESTCASE_DIR\" || { echo \"regression: cannot enter $TESTCASE_DIR\"; exit 3; }\n");
+        s.append("[ ! -f \"$QDR_OUT/").append(RerunCase.SCRIPT).append("\" ] || bash \"$QDR_OUT/").append(RerunCase.SCRIPT)
+            .append("\" before \"$TESTCASE_ROOT\" '").append(testScript).append("' || exit 3\n");
         // A committed or left-over .result must never count; CTP empties it before the case
         s.append("rm -f '").append(result).append("' '/workspace/").append(result).append("'\n");
         s.append("echo > '").append(result).append("'\n");
@@ -96,6 +103,8 @@ public final class RegressionScript {
         s.append(") > \"$QDR_OUT/").append(FINAL_CHECK_FILE).append("\" 2>&1\n");
         s.append("echo $? > \"$QDR_OUT/").append(FINAL_CHECK_EXIT_FILE).append("\"\n");
         s.append(save);
+        s.append("[ ! -f \"$QDR_OUT/").append(RerunCase.SCRIPT).append("\" ] || bash \"$QDR_OUT/").append(RerunCase.SCRIPT)
+            .append("\" after\n");
         // The container's own counters: cgroup v2, then v1
         s.append("{\n");
         s.append("  for f in /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control; do\n");

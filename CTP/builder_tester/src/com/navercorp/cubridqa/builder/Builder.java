@@ -11,6 +11,7 @@ import com.navercorp.cubridqa.builder.concurrency.BuildGate;
 import com.navercorp.cubridqa.builder.git.TcPinLookup;
 import com.navercorp.cubridqa.builder.git.TcPinTable;
 import com.navercorp.cubridqa.builder.git.TcSelection;
+import com.navercorp.cubridqa.builder.regression.CaseFiles;
 import com.navercorp.cubridqa.builder.regression.RegressionOptions;
 import com.navercorp.cubridqa.builder.regression.RegressionRequest;
 import com.navercorp.cubridqa.builder.regression.RegressionRequests;
@@ -2093,8 +2094,9 @@ public class Builder {
         for (int i = 0; more != null && i < more.length(); i++) {
             extra.add(more.getString(i));
         }
+        CaseFiles files = CaseFiles.of(body.optJSONArray("files"));
         ShellPlan.ensureCommit(repo, remotes, commit);
-        return ShellPlan.of(repo, commit, root, body.optString("excludeMacro", ""), excludeFile, extra).toJSON()
+        return ShellPlan.of(repo, commit, root, body.optString("excludeMacro", ""), excludeFile, extra, files).toJSON()
             .put("tcCommit", commit);
     }
 

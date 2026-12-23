@@ -47,6 +47,37 @@ public final class RegressionOptions {
     public final Map<String, String> caseEnv;
     /** The text of CTP's CTP_CORE_EXCLUDE_FILE: crashes whose stack matches it are not reported; empty: none. */
     public final String coreExcludes;
+    /** Written over the testcase commit's files in every container of the request. */
+    public final CaseFiles files;
+    /** What to keep of the files a case writes, or null. */
+    public final Capture capture;
+
+    /**
+     * CTP's log capture of a re-run (rerun_common.sh: rerun_capture_script): the first line of the case's script
+     * sources {@code $HOME/<dir>/capture.sh}, which copies text files the case writes to {@code $HOME/<dir>/capture}.
+     */
+    public static final class Capture {
+        private static final Pattern DIR = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}){0,3}");
+
+        public final String dir;
+        public final String script;
+
+        private Capture(JSONObject o) {
+            dir = o.optString("dir", "");
+            require(DIR.matcher(dir).matches(), "capture.dir must be a directory below $HOME");
+            script = o.optString("script", "");
+            require(!script.trim().isEmpty() && script.length() <= 64 * 1024, "capture.script must have 1 to 64 K characters");
+        }
+
+        public static Capture of(JSONObject regression) {
+            JSONObject o = regression.optJSONObject("capture");
+            return o == null ? null : new Capture(o);
+        }
+
+        JSONObject toJson() {
+            return new JSONObject().put("dir", dir).put("script", script);
+        }
+    }
 
     private RegressionOptions(JSONObject o, JSONArray builds) {
         run = o.optString("run", "").trim();
@@ -69,6 +100,8 @@ public final class RegressionOptions {
         crashFullArchives = intIn(o, "crashFullArchives", 3, 1, 1000);
         coreExcludes = o.optString("coreExcludes", "");
         require(coreExcludes.length() <= 64 * 1024, "coreExcludes is longer than 64 KB");
+        files = CaseFiles.of(o.optJSONArray("files"));
+        capture = Capture.of(o);
         caseEnv = new TreeMap<>();
         JSONObject env = o.optJSONObject("caseEnv");
         if (env != null) {
@@ -101,7 +134,7 @@ public final class RegressionOptions {
 
     /** What a tester needs to know, sent with every case. */
     public JSONObject forTester() {
-        return new JSONObject()
+        JSONObject o = new JSONObject()
             .put("run", run)
             .put("build", build)
             .put("caseTimeoutMinutes", caseTimeoutMinutes)
@@ -109,6 +142,9 @@ public final class RegressionOptions {
             .put("crashFullArchives", crashFullArchives)
             .put("coreExcludes", coreExcludes)
             .put("caseEnv", new JSONObject(caseEnv));
+        if (!files.isEmpty()) o.put("files", files.toJson());
+        if (capture != null) o.put("capture", capture.toJson());
+        return o;
     }
 
     private static int intIn(JSONObject o, String name, int byDefault, int min, int max) {

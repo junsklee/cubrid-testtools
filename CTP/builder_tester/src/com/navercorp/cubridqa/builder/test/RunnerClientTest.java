@@ -108,13 +108,13 @@ public class RunnerClientTest {
             BuilderClient c = new BuilderClient(base + "/", 2_000, 5_000);
             check(c.url().equals(base), "a trailing slash is dropped");
 
-            JSONObject plan = c.plan(COMMIT, "LINUX_NOT_SUPPORTED", "shell/config/x.conf", Collections.singletonList("shell/_25_unstable"));
+            JSONObject plan = c.plan(COMMIT, "LINUX_NOT_SUPPORTED", "shell/config/x.conf", Collections.singletonList("shell/_25_unstable"), null);
             check(plan.getJSONArray("run").length() == 1, "plan: the cases");
             JSONObject sent = new JSONObject(lastBody.get());
             check(sent.getString("excludeMacro").equals("LINUX_NOT_SUPPORTED") && sent.getJSONArray("extraExcludes").getString(0).equals("shell/_25_unstable"),
                 "plan: macro, list and extra excludes are sent: " + sent);
             try {
-                c.plan("nope", "", "", Collections.emptyList());
+                c.plan("nope", "", "", Collections.emptyList(), null);
                 check(false, "plan of a bad commit throws");
             } catch (BuilderClient.Refused e) {
                 check(e.permanent() && e.getMessage().contains("40 hex"), "plan of a bad commit: a permanent refusal with the Builder's reason: " + e.getMessage());

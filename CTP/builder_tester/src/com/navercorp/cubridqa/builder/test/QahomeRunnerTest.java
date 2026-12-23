@@ -101,6 +101,10 @@ public class QahomeRunnerTest {
         final AtomicInteger ids = new AtomicInteger();
         final AtomicInteger executions = new AtomicInteger();
         volatile long caseMs = 2;
+        /** The answer for a HEAD of the package, and a refusal of the plan (HTTP 400), or null. */
+        volatile int packageCode = 200;
+        volatile String planRefused;
+        final List<JSONObject> planBodies = Collections.synchronizedList(new ArrayList<>());
 
         final class Req {
             final String id;
@@ -111,6 +115,7 @@ public class QahomeRunnerTest {
             volatile boolean cancel;
             String fails;
             boolean hangs;
+            boolean capture;
 
             Req(String id, List<String> tests, boolean alone) {
                 this.id = id;
@@ -129,6 +134,10 @@ public class QahomeRunnerTest {
                         executions.incrementAndGet();
                         JSONObject e = new JSONObject().put("test", t).put("node", "10.0.0.1:8090").put("at", System.currentTimeMillis())
                             .put("result", result(name(t), alone));
+                        if (capture) {
+                            e.getJSONObject("result").getJSONObject("regression").put("capture", new JSONObject().put("tgz",
+                                java.util.Base64.getEncoder().encodeToString(("tgz of " + name(t)).getBytes(StandardCharsets.UTF_8))));
+                        }
                         synchronized (this) {
                             journal.add(e);
                             notifyAll();
@@ -198,6 +207,11 @@ public class QahomeRunnerTest {
             url = "http://127.0.0.1:" + server.getAddress().getPort();
             server.createContext("/shell-plan", ex -> {
                 JSONObject b = new JSONObject(body(ex));
+                planBodies.add(b);
+                if (planRefused != null) {
+                    send(ex, 400, new JSONObject().put("status", "error").put("message", planRefused));
+                    return;
+                }
                 JSONArray run = new JSONArray();
                 for (String n : plan) run.put(path(n));
                 send(ex, 200, new JSONObject().put("tcCommit", b.getString("tcCommit")).put("run", run)
@@ -229,6 +243,7 @@ public class QahomeRunnerTest {
                         Req r = new Req(id, tests, o.optInt("maxPerTester", 0) == 1);
                         if ((r.alone ? failAlone : failSuite).getAndUpdate(n -> Math.max(0, n - 1)) > 0) r.fails = "package download failed: HTTP 503";
                         r.hangs = hang.getAndUpdate(n -> Math.max(0, n - 1)) > 0;
+                        r.capture = o.has("capture");
                         keys.put(key, id);
                         requests.put(id, r);
                         Thread t = new Thread(r::work, "fake-" + id);
@@ -270,7 +285,7 @@ public class QahomeRunnerTest {
                 send(ex, r != null ? 200 : 404, new JSONObject().put("status", r != null ? "cancelled" : "not_found"));
             });
             server.createContext("/pkg/", ex -> {
-                ex.sendResponseHeaders(200, -1);
+                ex.sendResponseHeaders(packageCode, -1);
                 ex.close();
             });
             server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool(r -> {

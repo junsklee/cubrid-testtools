@@ -54,6 +54,8 @@ public final class RunnerConfig {
     public final int aloneMaxPerTester;
     /** While failed cases run alone, tests at once on a tester, those of other requests included; 0: no limit. */
     public final int aloneTesterMaxTests;
+    /** Re-runs from the failure page: cases at once on a tester, and never more than aloneTesterMaxTests. */
+    public final int rerunMaxPerTester;
     /** How long the start waits for the testers that are not usable, when others are. */
     public final int testerWaitMinutes;
     /** The directories of older runs are deleted. */
@@ -89,15 +91,14 @@ public final class RunnerConfig {
         tcBranch = need(env, "TC_PIN_BRANCH", "[A-Za-z0-9._/-]+");
         tcCommit = need(env, TC_PIN_VAR, "[0-9a-f]{40}");
 
-        builderUrl = check("builder_url", get(p, "builder_url", ""), "https?://[A-Za-z0-9.:_-]+/?");
+        builderUrl = builderUrl(p);
         testers = new ArrayList<>();
         for (String t : get(p, "testers", "").split("[,\\s]+")) {
             if (t.isEmpty()) continue;
             testers.add(check("testers", t, "[A-Za-z0-9.-]+:\\d{1,5}"));
         }
         if (testers.isEmpty()) throw new IllegalArgumentException("testers names no tester (host:port, ...)");
-        String ctpHome = env.getOrDefault("CTP_HOME", ".");
-        stateRoot = new File(get(p, "state_dir", ctpHome + "/result/shell_docker"));
+        stateRoot = stateRoot(p, env);
         excludeMacro = get(p, "exclude_macro", "LINUX_NOT_SUPPORTED");
         excludeFile = get(p, "exclude_file", "shell/config/daily_regression_test_excluded_list_linux.conf");
         List<String> extra = new ArrayList<>();
@@ -110,6 +111,7 @@ public final class RunnerConfig {
         maxPerTester = num(p, "max_per_tester", 0, 0, 1000);
         aloneMaxPerTester = num(p, "alone_max_per_tester", 1, 1, 1000);
         aloneTesterMaxTests = num(p, "alone_tester_max_tests", 4, 0, 1000);
+        rerunMaxPerTester = num(p, "rerun_max_per_tester", 4, 1, 1000);
         testerWaitMinutes = num(p, "tester_wait_minutes", 10, 0, 24 * 60);
         stateKeepDays = num(p, "state_keep_days", 14, 1, 3650);
         caseTimeoutMinutes = num(p, "case_timeout_minutes", 90, 1, 24 * 60);
@@ -164,11 +166,33 @@ public final class RunnerConfig {
 
     /** Reads the file and the environment of the message. */
     public static RunnerConfig load(File conf, Map<String, String> env) throws IOException {
+        return new RunnerConfig(read(conf), env);
+    }
+
+    private static Properties read(File conf) throws IOException {
         Properties p = new Properties();
         try (InputStream in = Files.newInputStream(conf.toPath())) {
             p.load(in);
         }
-        return new RunnerConfig(p, env);
+        return p;
+    }
+
+    /** builder_url alone, for a command without a message. */
+    static String builderUrl(File conf) throws IOException {
+        return builderUrl(read(conf));
+    }
+
+    /** state_dir alone. */
+    static File stateRoot(File conf, Map<String, String> env) throws IOException {
+        return stateRoot(read(conf), env);
+    }
+
+    private static String builderUrl(Properties p) {
+        return check("builder_url", get(p, "builder_url", ""), "https?://[A-Za-z0-9.:_-]+/?");
+    }
+
+    private static File stateRoot(Properties p, Map<String, String> env) {
+        return new File(get(p, "state_dir", env.getOrDefault("CTP_HOME", ".") + "/result/shell_docker"));
     }
 
     public static RunnerConfig of(Properties p, Map<String, String> env) {
@@ -192,13 +216,22 @@ public final class RunnerConfig {
      * @param key names the submission: the Builder takes a second request of the run with the same key for the first
      */
     public JSONObject request(String key, List<String> tests, List<String> onTesters, boolean alone) {
+        return request(key, tests, onTesters, alone ? aloneMaxPerTester : maxPerTester, alone ? aloneTesterMaxTests : 0);
+    }
+
+    /** The request of a re-run: its testers take as few tests as while failed cases run alone. */
+    JSONObject rerunRequest(String key, List<String> tests, List<String> onTesters) {
+        return request(key, tests, onTesters, rerunMaxPerTester, aloneTesterMaxTests);
+    }
+
+    /** The limits: cases of this request at once on a tester, and tests of anybody there meanwhile; 0: none. */
+    private JSONObject request(String key, List<String> tests, List<String> onTesters, int maxPer, int testerMax) {
         JSONObject regression = new JSONObject().put("run", msgId).put("key", key).put("packageUrl", packageUrl)
             .put("caseTimeoutMinutes", caseTimeoutMinutes).put("scratch", scratch).put("leaseMinutes", leaseMinutes)
             .put("crashFullArchives", crashFullArchives).put("caseEnv", new JSONObject(caseEnv));
         if (!coreExcludes.isEmpty()) regression.put("coreExcludes", coreExcludes);
-        int per = alone ? aloneMaxPerTester : maxPerTester;
-        if (per > 0) regression.put("maxPerTester", per);
-        if (alone && aloneTesterMaxTests > 0) regression.put("testerMaxTests", aloneTesterMaxTests);
+        if (maxPer > 0) regression.put("maxPerTester", maxPer);
+        if (testerMax > 0) regression.put("testerMaxTests", testerMax);
         return new JSONObject()
             .put("officialBuilds", new JSONArray().put(build)).put("buildType", buildType()).put("testType", "shell")
             .put("tcSource", "commit").put("tcCommit", tcCommit).put("shellTcBranch", tcBranch)

@@ -102,10 +102,16 @@ public final class BuilderClient {
         return base;
     }
 
-    /** POST /shell-plan: {run, skippedByMacro, skippedByList, tcCommit}. */
-    public JSONObject plan(String tcCommit, String excludeMacro, String excludeFile, List<String> extraExcludes) throws IOException {
+    /**
+     * POST /shell-plan: {run, skippedByMacro, skippedByList, tcCommit}.
+     *
+     * @param files a fix over the commit, as a request has it (regression.files), or null
+     */
+    public JSONObject plan(String tcCommit, String excludeMacro, String excludeFile, List<String> extraExcludes, JSONArray files)
+            throws IOException {
         JSONObject body = new JSONObject().put("tcCommit", tcCommit).put("excludeMacro", excludeMacro)
             .put("excludeFile", excludeFile).put("extraExcludes", new JSONArray(extraExcludes));
+        if (files != null) body.put("files", files);
         JSONObject p = ok(call("POST", "/shell-plan", body, readMs));
         if (!p.has("run") || !tcCommit.equals(p.optString("tcCommit"))) {
             throw new Refused(200, "/shell-plan answered without a plan of " + tcCommit + ": " + cut(p));
