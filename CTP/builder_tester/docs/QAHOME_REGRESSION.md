@@ -218,6 +218,7 @@ section 11.
 | `testerMaxTests` | While the request runs, its testers take at most this many tests at once, whoever sent them. A busy tester drains to that number first. For alone runs: a developer's 40 tests beside a failed case would make its second run no better than its first. `/status` shows it as `quietLimit` |
 | Lease | A request whose results nobody asked for in `leaseMinutes` is cancelled at its testers (checked every 5 s); its journal stays |
 | Rest | A tester with three system faults in a row gets no new case of the request for 5 minutes, then one to try. A broken tester otherwise swallows the suite in minutes |
+| Vanished testers (`TesterWatch`) | A host that loses its power, is reset or freezes closes no connection; the Builder would wait for its cases' answers for hours. While a tester has cases of the request, its `/health` is asked every 15 s. After 5 minutes without an answer (`regression_tester_lost_seconds`), or when another process answers than the one that took the case, those cases are system faults |
 | After a Builder restart | Requests that ran end `interrupted`; their cases are stopped at the testers first, so nothing runs twice |
 | Cases without a result | A case the scheduler could not place, or that a tester refused (`rejected`), has no entry: the runner submits it again |
 
@@ -383,7 +384,7 @@ tests 3,923. Without `_25_unstable` (88 cases) the Docker run tests 3,835. Nothi
 | Container killed, `docker run` fails | Tester: no result | System fault, run again |
 | Case hangs past its timeout | Tester | Its processes are ended as CTP does, the crash check runs, a failure with `is_timeout=Y` |
 | Tester process restarts | Builder: connection lost | The cases in flight are system faults. The restarted tester removes the containers and directories it left behind |
-| Tester host dies | Builder: no answer | Its cases are system faults, new ones go to the other testers |
+| Tester host dies, freezes or loses its network | Builder: no answer from `/health` for 5 minutes, or a new process behind it | Its cases are system faults, new ones go to the other testers |
 | Tester broken but answering | Builder: three faults in a row | It rests for 5 minutes, then gets one case to try |
 | No tester left | Runner: patience | Waits, asks again, and after `infra_wait_minutes` section 5 |
 | Builder restarts | Runner: request `interrupted` | The journal is read to its end and the rest submitted again |
@@ -451,9 +452,9 @@ The scripts are in `qahome/tests`; each says what it needs in its first lines.
 | `check_analysis.sh` | Section 8: CTP's `analyze_failure.sh`, as QAHome calls it, on the archives of `check_tester.sh crash` | The same |
 | `check_runner.sh` | Sections 3 to 5: the script, a real Builder, fake testers; the runner or the controller killed, restarts, `--resume`, QAHome's import and failure page | A local CUBRID and QAHome |
 | `check_rerun.sh` | Section 11, from the queue: a daily run, then QAHome's button, a pull request and a fix, the runner killed, a cancel; QAHome's page, logs and its own log reader. CTP's real consumer and producer, a real Builder, fake testers | The same, CTP `develop` |
-| `lab.sh` | The laboratory `check_rerun.sh` and the end-to-end tests run in: a broker and build store on local ports, a CTP tree with `apply.sh`, local testcase repositories, stand-ins for upload and mail. It refuses testers and Builders that are not on this machine | The same |
-| End to end | A message in a local broker to imported results in a local QAHome, through `start_consumer.sh` | Docker, broker, QAHome |
-| Faults | Every line of section 10 | The same, two testers |
+| `check_e2e.sh` | The whole chain with real testers, for either category: the message, CTP's consumer, the build's package in containers, 13 small cases with one known outcome each and 4 real ones, rows, texts, a crash and its archive, QAHome's import, pages and rerun button (a pass, a failure, a fix) | The same, Docker, a build's packages, a clone of the testcases |
+| `check_faults.sh` | Every line of section 10 in runs of their own, with real testers: whatever is killed, stopped, full, slow or away, every case ends with the row it has on a healthy system, once | The same |
+| `lab.sh` | The laboratory of the last three: a broker and build store on local ports, a CTP tree with `apply.sh`, local testcase repositories, stand-ins for upload and mail. It refuses testers and Builders that are not on this machine | The same |
 
 ## 13. Machines
 

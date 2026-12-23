@@ -13,11 +13,14 @@
 #   lab.sh conf KEY=VALUE ...        lines of the controller's shell_docker.conf
 #   lab.sh send shell|shell_debug BUILD     the daily message, as CTP's producer sends and records it
 #   lab.sh consumer start|stop|kill  CTP's start_consumer.sh for run_shell_docker
+#   lab.sh cancel                    what QAHome's queue monitor does to cancel the run (CancelRunningTaskAction)
 #   lab.sh producer                  one pass of CTP's start_rerun_producer.sh
 #   lab.sh builder start|stop|kill   a real Builder on port ${QDR_BUILDER_PORT:-18089}
 #   lab.sh tester start N [KEY=VALUE ...]   a real tester on port 1819N: conf/tester_8core_16gb.conf, made small for this
 #                                    machine (one case at a time), then the lines given
 #   lab.sh tester stop|kill N        kill: SIGKILL, its containers go on running
+#   lab.sh tester freeze|thaw N      the process stands still, its connections stay open: as a host that lost its power
+#                                    testerN/docker.fail: "docker run" of a case fails as often as the number in it says
 #
 # The test cases' containers reach $QDR_COUNTER_PORT (31618) of the Docker bridge: "GET /NAME" answers how often NAME was
 # asked for, and log/hub.log has the time of each. So a case can tell its first run from its second, and a test how
@@ -175,6 +178,7 @@ scheduling_node_poll_interval_seconds=1
 use_docker=false
 max_concurrent_requests=4
 ctp_sql_repo=file://$lab/git/cubrid-testtools.git
+regression_tester_lost_seconds=20
 CONF
     lab_java tables
     echo "lab in $lab"
@@ -230,7 +234,22 @@ tester() {
     [[ "$n" =~ ^[1-9]$ ]] || die "tester start|stop|kill N"
     case "$1" in
         start)
-            mkdir -p "$d/home" "$d/work"
+            mkdir -p "$d/home" "$d/work" "$d/bin"
+            cat > "$d/bin/docker" <<SH
+#!/bin/bash
+# lab.sh: "docker run" of a test case fails while $d/docker.fail has a number above 0
+if [ "\$1" = run ] && [ -s "$d/docker.fail" ] && [[ " \$* " == *" --name qdr-lab${n}_"* ]]; then
+    exec 9>> "$d/docker.fail.lock"; flock 9
+    left=\$(cat "$d/docker.fail")
+    if [ "\$left" -gt 0 ]; then
+        echo \$((left - 1)) > "$d/docker.fail"
+        echo "docker: Error response from daemon: the lab says no." >&2
+        exit 125
+    fi
+fi
+exec $(command -v docker) "\$@"
+SH
+            chmod +x "$d/bin/docker"
             [ -d "$d/tc" ] || git clone -q "$lab/git/cubrid-testcases-private-ex.git" "$d/tc"
             {   cat "$here/../conf/tester_8core_16gb.conf"
                 cat <<CONF
@@ -253,12 +272,14 @@ regression_container_prefix=qdr-lab$n
 regression_finish_minutes=3
 CONF
                 printf '%s\n' "${@:3}"; } > "$d/tester.conf"
-            up "tester$n" nice java -Xmx512m -Dfile.encoding=UTF-8 "-Duser.home=$d/home" "-Dtester.project.root=$d" -cp "$(cat "$lab/classes/bt.cp")" com.navercorp.cubridqa.builder.Tester "$d/tester.conf"
+            PATH=$d/bin:$PATH up "tester$n" nice java -Xmx512m -Dfile.encoding=UTF-8 "-Duser.home=$d/home" "-Dtester.project.root=$d" -cp "$(cat "$lab/classes/bt.cp")" com.navercorp.cubridqa.builder.Tester "$d/tester.conf"
             for i in $(seq 1 200); do curl -sf "http://127.0.0.1:1819$n/health" > /dev/null && return; alive "tester$n" || break; sleep 0.3; done
             tail -n 30 "$lab/log/tester$n.log"; die "no tester $n" ;;
         stop) down "tester$n" ;;
         kill) down "tester$n" KILL ;;
-        *) die "tester start|stop|kill N" ;;
+        freeze) pkill -STOP -s "$(cat "$lab/run/tester$n.pid")" ;;
+        thaw) pkill -CONT -s "$(cat "$lab/run/tester$n.pid")" ;;
+        *) die "tester start|stop|kill|freeze|thaw N" ;;
     esac
 }
 
@@ -269,6 +290,15 @@ consumer() {
         kill) down consumer KILL ;;
         *) die "consumer start|stop|kill" ;;
     esac
+}
+
+cancel() {
+    ! ps -u "$USER" -o command | grep '[s]tart_consumer.sh' | grep -qv "$lab/" || die "another consumer runs in this account, and stop_consumer.sh would kill it"
+    controller bash -c 'cd "$CTP_HOME/common/script" && sh stop_consumer.sh' > "$lab/log/cancel.log" 2>&1
+    ! pgrep -s "$(cat "$lab/run/consumer.pid")" > /dev/null || die "Fail to stop consumer"
+    find "$lab/ctp/common/sched/result" "$lab/ctp/common/sched/status" -mindepth 1 -delete
+    down consumer
+    consumer start
 }
 
 controller_up() {
@@ -302,8 +332,9 @@ case "$cmd" in
     send) case "$1" in shell) d= ;; shell_debug) d=-debug ;; *) die "send shell|shell_debug BUILD" ;; esac
         lab_java send "$1" "$2" "$store/$2/drop/CUBRID-$2-Linux.x86_64$d.sh" "$lab/repo/store_01/$2/drop" ;;
     consumer) consumer "$1" ;;
+    cancel) cancel ;;
     producer) controller bash "$lab/ctp/common/script/start_rerun_producer.sh" --once ;;
     builder) builder "$1" ;;
     tester) tester "$@" ;;
-    *) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
