@@ -98,7 +98,6 @@ public class RunnerTroubleTest {
             for (int i = 11; i <= 20; i++) r.builder.plan.add(String.format("flaky_%02d", i));
             for (int i = 21; i <= 50; i++) r.builder.plan.add(String.format("pass_%02d", i));
             r.builder.caseMs = 40;
-            r.timing.aloneBudgetMs = 2_300;       // 18 failed cases need 18 x 40 ms; the suite takes longer than the rest
             r.builder.interruptAfter.set(20);
             r.builder.onAccept = () -> {
                 if (r.builder.requests.size() == 1) r.builder.refuse.set(2);
@@ -555,13 +554,18 @@ public class RunnerTroubleTest {
         }
     }
 
-    /** A tester hides core files. The runner dies when every case has its end, and the next start finds no tester: its comment says it all the same. */
+    /**
+     * One tester hides core files, the other is left out. The runner dies when every case has its end, and the next start finds no
+     * tester: its comment and its report say both all the same.
+     */
     private static void warningKept() throws Exception {
-        String warning = "tester 10.0.0.2:8090: core files are not found there (kernel.core_pattern)";
+        String warning = "tester 10.0.0.1:8090: core files are not found there (kernel.core_pattern)";
         QahomeRunnerTest.Run r = run("msg-warning");
         int last = 0;
         try {
             r.builder.coresHidden = true;
+            r.builder.deadTester = "10.0.0.2:8090";
+            r.timing.testerWaitMs = 1;
             check(r.go() == QahomeRunner.Outcome.IMPORTED && String.valueOf(r.main().get("comment")).contains(warning), "a tester that hides cores: the comment: " + r.main().get("comment"));
             List<String> events = Files.readAllLines(new File(r.cfg.runDir(), "run.jsonl").toPath());
             for (int i = 0; i < events.size(); i++) if (events.get(i).contains("\"e\":\"ended\"")) last = i + 1;
@@ -571,10 +575,13 @@ public class RunnerTroubleTest {
         QahomeRunnerTest.Run again = run("msg-warning-2");
         try {
             again.builder.coresHidden = true;
+            again.builder.deadTester = "10.0.0.2:8090";
+            again.timing.testerWaitMs = 1;
             dies(again, last);
             again.builder.testers = "error";
             check(again.go() == QahomeRunner.Outcome.IMPORTED && String.valueOf(again.main().get("comment")).contains(warning)
-                && again.report().contains("\nTester 10.0.0.2:8090: core files are not found there"), "a tester that hides cores, after a restart: " + again.main().get("comment"));
+                && again.report().contains("\nTester 10.0.0.1:8090: core files are not found there") && again.report().contains("\nLeft out 10.0.0.2:8090: does not answer"),
+                "testers that hide cores or are left out, after a restart: " + again.main().get("comment") + "\n" + again.report());
         } finally {
             again.stop();
         }

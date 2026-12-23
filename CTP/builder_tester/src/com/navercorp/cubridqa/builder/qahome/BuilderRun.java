@@ -569,8 +569,9 @@ abstract class BuilderRun {
 
     /** An event of the ledger that is opened: rebuilds the state. */
     private void replay(JSONObject e, long at) {
-        if ("warning".equals(e.optString("e"))) {
-            warnings.put(e.getString("tester"), e.getString("text"));
+        if ("testers".equals(e.optString("e"))) {
+            take(warnings, e.getJSONObject("warnings"));
+            take(excluded, e.getJSONObject("leftOut"));
             return;
         }
         if (!RunState.isStateEvent(e)) {
@@ -746,6 +747,7 @@ abstract class BuilderRun {
         Map<String, JSONObject> health = builder.testers(cfg.testers);
         List<String> ok = new ArrayList<>();
         Map<String, String> bad = new LinkedHashMap<>();
+        Map<String, String> warned = new LinkedHashMap<>(warnings);
         for (Map.Entry<String, JSONObject> h : health.entrySet()) {
             lookAtDisk(h.getKey(), BuilderClient.diskSpeed(h.getValue()));
             String p = BuilderClient.testerProblem(h.getValue());
@@ -755,21 +757,26 @@ abstract class BuilderRun {
             }
             ok.add(h.getKey());
             String w = BuilderClient.testerWarning(h.getValue());
-            if (w != null && !w.equals(warnings.get(h.getKey()))) {
-                // In the ledger, because the run's comment has it, and a later start may not ask the testers any more
-                append(new JSONObject().put("e", "warning").put("tester", h.getKey()).put("text", w));
-                warnings.put(h.getKey(), w);
-                log("tester " + h.getKey() + ": " + w);
-            }
+            if (w != null && !w.equals(warned.put(h.getKey(), w))) log("tester " + h.getKey() + ": " + w);
+        }
+        if (!warned.equals(warnings) || !bad.keySet().equals(excluded.keySet())) {
+            // For the run's comment and report: a later start may have only rows or the import left, and asks no tester
+            append(new JSONObject().put("e", "testers").put("warnings", new JSONObject(warned)).put("leftOut", new JSONObject(bad)));
         }
         if (!ok.equals(usable) || !bad.equals(excluded)) {
             log("testers: " + (ok.isEmpty() ? "none usable" : "using " + ok) + (bad.isEmpty() ? "" : "; left out: " + bad));
         }
         usable = ok;
         seenUsable.addAll(ok);
+        warnings.putAll(warned);
         excluded.clear();
         excluded.putAll(bad);
         return ok.isEmpty() ? "no usable tester: " + bad : null;
+    }
+
+    private static void take(Map<String, String> to, JSONObject from) {
+        to.clear();
+        for (String tester : from.keySet()) to.put(tester, from.getString(tester));
     }
 
     // ------------------------------------------------------------------ plumbing
