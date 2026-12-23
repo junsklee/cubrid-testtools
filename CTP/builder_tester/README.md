@@ -10,6 +10,7 @@ This README is a high-level overview. Detailed docs are in the docs/ directory:
 - docs/configuration/README.md – All configuration options and defaults
 - docs/DOCKER_OPTIMIZATION.md – Docker performance optimization (80-90% faster)
 - docs/VM_MODE.md – Running shell cases on QA VMs exactly as regression does (`execution_mode=vm`)
+- docs/QAHOME_REGRESSION.md – QAHome's daily shell regression in Docker: the design; docs/QAHOME_REGRESSION_RUNBOOK.md: how to deploy and operate it
 - log/LOG_MANAGEMENT.md – Request-based logging design and operations
 
 ## Isolated per-commit builds
