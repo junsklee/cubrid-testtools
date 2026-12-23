@@ -62,7 +62,7 @@ public class RegressionExecutorTest {
      * Directories, a configuration and the docker of a tester.
      *
      * @param container what a container does, in bash: $W is its /workspace, say START, say END 0 and say DONE print the
-     *                  markers of its script, until FILE waits for a file, phase NAME says where it is
+     *                  markers of its script (DONE after a good check), until FILE waits for a file, phase NAME says where it is
      */
     private static void stage(Path dir, String container) throws Exception {
         for (String d : new String[] {"bin", "home/cubrid-testtools/CTP/shell/init_path", "work", "cases/shell/_01/x/cases", "src"}) {
@@ -81,7 +81,7 @@ public class RegressionExecutorTest {
             + "run)\n"
             + "  W=$(printf '%s\\n' \"$@\" | sed -n 's|:/workspace$||p'); T=$(sed -n \"s/^printf '@@QDR-START.* '\\(.*\\)'$/\\1/p\" $W/run_test.sh)\n"
             + "  printf '%s\\n' \"$@\" | grep -A 1 -x -- --name | tail -n 1 > name\n"
-            + "  say() { printf '\\n@@QDR-%s@@\\n' \"$1 $T${2:+ $2}\"; }\n"
+            + "  say() { [ $1 != DONE ] || echo 0 > $W/regression/final_check.exit; printf '\\n@@QDR-%s@@\\n' \"$1 $T${2:+ $2}\"; }\n"
             + "  until_() { while [ ! -f $1 ]; do sleep 0.05; done; }\n"
             + "  phase() { echo $1 > phase; }\n"
             + "  . ./container.sh;;\n"

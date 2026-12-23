@@ -31,6 +31,8 @@ else
     unset CTP_CORE_EXCLUDE_FILE
 fi
 
+QDR_FUNCTION=$1
+QDR_LINE=""
 QDR_KEEP=""
 QDR_ASK=""
 QDR_OLD_DIR=""
@@ -56,10 +58,10 @@ qdr_put() {
     command cat > "$1.tmp" && command mv -f "$1.tmp" "$1"
 }
 
-# qdr_save [LINE]: the case's result so far, and LINE, are what the tester answers when this container goes no further.
-# After the case, and again after its check, RegressionScript puts the whole result there.
+# qdr_save: the case's result so far is what the tester answers when this container goes no further, with QDR_LINE in the
+# place of a crash's text that is not complete.
 qdr_save() {
-    { [ ! -f "$QDR_RESULT" ] || command cat "$QDR_RESULT"; [ -z "$1" ] || echo "$1"; } | qdr_put "$QDR_OUT/result"
+    { [ ! -f "$QDR_RESULT" ] || command cat "$QDR_RESULT"; [ -z "$QDR_LINE" ] || echo "$QDR_LINE"; } | qdr_put "$QDR_OUT/result"
 }
 
 # qdr_rename_in OLD NEW FILE FROM: in FILE after its first FROM bytes. The names have the same length and the file
@@ -71,7 +73,8 @@ qdr_rename_in() {
 
 qdr_ask() {
     local name=${backup_dir##*/} new n=1 i=0 kb
-    # the text of a crash is complete here, before anything big is written
+    # the text of a crash is complete here, before anything big is written; that of a snapshot comes last
+    [ "$QDR_FUNCTION" != do_check_more_errors ] || QDR_LINE=""
     qdr_save
     kb=$(du -skc "$CUBRID" "$test_case_dir" "$init_path" 2> /dev/null | tail -n 1 | cut -f1)
     # nothing slow between the directory and its question: the tester takes them in turn
@@ -198,10 +201,17 @@ QDR_CASE=${2%/cases*}
 QDR_RESULT=$QDR_CASE/cases/${QDR_CASE##*/}.result
 # what the result had before this check: the names of an earlier crash there are not this one's
 QDR_RESULT_SIZE=$(stat -c %s "$QDR_RESULT" 2> /dev/null)
-# A crash counts also when the stacks of its cores never end: until CTP's text is complete, a line like its own stands in
-# for it. With a list of excluded cores only the check knows whether it is one.
-if [ "$1" = do_check_more_errors ] && [ ! -s "$QDR_OUT/core_excludes" ] &&
-    [ -n "$(find "$init_path" "$CUBRID" "$QDR_CASE" -name 'core*' -type f -print -quit 2> /dev/null)" ]; then
-    qdr_save ": NOK found core file (CTP's check of it did not finish)"
+# A crash counts also when this check is cut off, by a gdb that never ends for example: until CTP's text is complete, a
+# line like its own stands in for it. A check that did not end has excluded no core either.
+if [ "$1" = do_save_snapshot_by_type ]; then
+    QDR_LINE=": NOK found $3 error (CTP's snapshot of it did not finish)"
+elif [ -n "$(find "$init_path" "$CUBRID" "$QDR_CASE" -name 'core*' -type f -print -quit 2> /dev/null)" ]; then
+    QDR_LINE=": NOK found core file (CTP's check of it did not finish)"
 fi
+[ -z "$QDR_LINE" ] || qdr_save
 "$@"
+QDR_EXIT=$?
+QDR_LINE=""
+# Only what is there already: the tester takes it for a case that is over, or that crashed
+[ ! -f "$QDR_OUT/result" ] || qdr_save
+exit $QDR_EXIT

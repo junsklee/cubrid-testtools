@@ -74,7 +74,7 @@ public class TesterCheck {
                     .put("caseTimeoutMinutes", timeout).put("scratch", "disk").put("crashFullArchives", 1)
                     .put("caseEnv", new JSONObject().put("TEST_BIG_SPACE", "/workspace/runtime/big")));
             if ("rerun".equals(expect)) asRerun(req.getJSONObject("regression"), testPath);
-            if (script.contains("excludes")) req.getJSONObject("regression").put("coreExcludes", "no_such_function\n");
+            if (script.contains("exclude")) req.getJSONObject("regression").put("coreExcludes", script.equals("qdr_excluded.sh") ? "cub_master\n" : "no_such_function\n");
             Path work = Files.createTempDirectory(Paths.get(config.getWorkDir()), "test_");
             if (script.startsWith("qdr_gone")) removeContainer(config, work, script);
             long t0 = System.currentTimeMillis();
@@ -163,8 +163,8 @@ public class TesterCheck {
     private static volatile boolean archived;
 
     /**
-     * Removes the case's container once the case goes on after its crash (qdr_gone_inside), or while the archive of the
-     * crash is written (qdr_gone_after).
+     * Removes the case's container once the case goes on after its crash (qdr_gone_inside) or its failed server start
+     * (qdr_gone_start), or while the archive of the crash is written (qdr_gone_after).
      */
     private static void removeContainer(Config config, Path work, String script) {
         Thread t = new Thread(() -> {
@@ -175,8 +175,9 @@ public class TesterCheck {
                     if (dirs == null || dirs.length == 0) continue;
                     Path out = dirs[0].toPath().resolve("regression");
                     Path text = out.resolve("result");
-                    if (!Files.exists(text) || !new String(Files.readAllBytes(text), StandardCharsets.UTF_8).contains("NOK found core file on host")) continue;
-                    if (!Files.exists(out.resolve(script.startsWith("qdr_gone_inside") ? "crash.1.archived" : "crash.1.answer"))) continue;
+                    if (!Files.exists(text) || !new String(Files.readAllBytes(text), StandardCharsets.UTF_8).contains(
+                        script.equals("qdr_gone_start.sh") ? "NOK found SERVER-START error on host" : "NOK found core file on host")) continue;
+                    if (!Files.exists(out.resolve(script.equals("qdr_gone_after.sh") ? "crash.1.answer" : "crash.1.archived"))) continue;
                     run("docker", "rm", "-f", containers(config, script.replace(".sh", "")).split("\n")[0]);
                     archived = Files.exists(out.resolve("crash.1.archived"));
                     return;
@@ -205,13 +206,20 @@ public class TesterCheck {
                     "with all of CTP's text");
                 check(kept.equals(inside ? "full" : "none"), "its archive: " + kept);
                 break;
-            case "qdr_gdb.sh":
-                check(ran && "fail".equals(status) && g.optInt("coresFound") == 1 && result.contains(" : OK")
-                    && result.contains(": NOK found core file (CTP's check of it did not finish)"), "a core counts though its stacks never end");
+            case "qdr_gone_start.sh":
+                check(ran && "fail".equals(status) && result.contains(" : OK") && kept.equals("full")
+                    && result.contains(": NOK found SERVER-START error on host " + config.getRegressionSshHost() + " ("),
+                    "a failed server start inside the case counts, though the container went after it: " + kept);
                 break;
+            case "qdr_killed_check.sh":
+            case "qdr_gdb.sh":
             case "qdr_gdb_excludes.sh":
-                check(!g.optBoolean("caseRan") && fault.contains("after-case check did not finish") && "execution_error".equals(status),
-                    "with an exclusion list it is a fault");
+                check(ran && "fail".equals(status) && g.optInt("coresFound") == 1 && result.contains(" : OK")
+                    && result.contains(": NOK found core file (CTP's check of it did not finish)"), "a core counts though its "
+                    + (script.contains("killed") ? "check is killed" : "stacks never end" + (script.contains("excludes") ? ", also with an exclusion list" : "")));
+                break;
+            case "qdr_excluded.sh":
+                check(ran && "pass".equals(status) && g.optInt("coresFound") == 1 && !result.contains("NOK"), "a core that the list excludes is none");
                 break;
             case "qdr_stop.sh":
                 check(ran && g.optBoolean("timedOut") && "fail".equals(status), "a timeout");

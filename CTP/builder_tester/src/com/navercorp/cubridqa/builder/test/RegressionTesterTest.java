@@ -49,6 +49,8 @@ public class RegressionTesterTest {
             script(root);
             for (String mode : new String[] {"full", "stacks", "renamed", "inside"}) crash(root.resolve(mode), mode);
             containerGone(root.resolve("gone"));
+            checkEnds(root.resolve("ends"));
+            snapshot(root.resolve("snapshot"));
             timeout(root.resolve("timeout"));
             leftBehind(root.resolve("left"));
             diskFull(root.resolve("full_disk"));
@@ -232,6 +234,7 @@ public class RegressionTesterTest {
     static RegressionAnswer ran(String result) throws Exception {
         RegressionAnswer a = new RegressionAnswer();
         a.console = read(out("", "console text", 0, "", true), 1 << 20);
+        a.finalCheckExit = 0;
         a.result = result;
         a.floorMb = 1024;
         a.diskFreeMinMb = 50_000;
@@ -323,10 +326,18 @@ public class RegressionTesterTest {
             check(cut.fault().contains("free disk space"), "but not on a full disk: " + cut.fault());
         }
 
+        // Nobody knows what a check that did not come to its end would have found
         RegressionAnswer noCtp = ran("x : OK\n");
         noCtp.finalCheckExit = 9;
-        noCtp.finalCheck = "regression: CTP shell_utils.sh not found\n";
-        check(noCtp.fault().contains("shell_utils.sh"), noCtp.fault());
+        noCtp.finalCheck = "regression: CTP's shell_utils.sh cannot be read\n";
+        check(noCtp.fault().equals("CTP's after-case check ended with exit code 9: regression: CTP's shell_utils.sh cannot be read"), noCtp.fault());
+        noCtp.finalCheckExit = 137;
+        noCtp.finalCheck = null;
+        check(noCtp.fault().equals("CTP's after-case check ended with exit code 137: no output"), noCtp.fault());
+        noCtp.finalCheckExit = null;
+        check(noCtp.fault().equals("CTP's after-case check ended with no exit code: no output"), noCtp.fault());
+        noCtp.result = "x : OK\n: NOK found core file (CTP's check of it did not finish)\n";
+        check(noCtp.fault() == null, "but a crash counts: " + noCtp.fault());
 
         RegressionAnswer image = new RegressionAnswer();
         image.fault = "no image of the build: download failed";
@@ -535,6 +546,22 @@ public class RegressionTesterTest {
             CaseCrashes.install(initPath, out, out.toString(), "10.0.0.7", 22, "qa", account.toString(), coreExcludes);
         }
 
+        /**
+         * CTP's own functions, with stand-ins for what they call. While $CUBRID/gdb_hangs is there, the stacks of a core do
+         * not end; $CUBRID/killed_at_rel: the check's shell is killed in the middle.
+         */
+        void ctpsOwn(String coreExcludes) throws Exception {
+            Path jar = Arrays.stream(System.getProperty("java.class.path").split(java.io.File.pathSeparator)).filter(p -> p.endsWith("json.jar"))
+                .map(java.nio.file.Paths::get).findFirst().get();
+            Files.copy(jar.toAbsolutePath().resolve("../../../shell/init_path/shell_utils.sh").normalize(), initPath.resolve("shell_utils.sh"));
+            script(root.resolve("bin/cubrid_rel"), "[ ! -f $CUBRID/killed_at_rel ] || pkill -9 -f " + out + "/crash_check.sh\n"
+                + "echo 'CUBRID 11.5 (11.5.0.2856-1b26459) (64bit release build for Linux)'\n");
+            script(root.resolve("bin/convert_to_git_url.sh"), "echo a case\n");
+            script(root.resolve("bin/analyzer.sh"), "touch $CUBRID/reads_stacks\nwhile [ -f $CUBRID/gdb_hangs ]; do sleep 0.1; done\n"
+                + "[ \"$1\" = -f ] || echo 'CORE ANALYZER'\necho 'SUMMARY: [f() at a.c:1]'\necho 'PROCESS NAME: [cub_server]'\n");
+            CaseCrashes.install(initPath, out, out.toString(), "10.0.0.7", 22, "qa", account.toString(), coreExcludes);
+        }
+
         /** The tester's side of its crashes, as in the executor. */
         CaseCrashes crashes(int maxFull) {
             return new CaseCrashes(new CrashStore(root.resolve("host/ERROR_BACKUP"), "8090", 15, 0, LOG), "run", maxFull,
@@ -574,6 +601,8 @@ public class RegressionTesterTest {
             a.result = Files.exists(result) ? crashes.relink(text(result)) : null;
             Path cores = out.resolve(RegressionScript.CORES_FILE);
             a.coresFound = Files.exists(cores) ? Integer.parseInt(text(cores).trim()) : -1;
+            Path exit = out.resolve(RegressionScript.FINAL_CHECK_EXIT_FILE);
+            a.finalCheckExit = Files.exists(exit) ? Integer.valueOf(text(exit).trim()) : null;
             return a;
         }
     }
@@ -644,10 +673,10 @@ public class RegressionTesterTest {
             check(a.crashes.length() == 1 && a.crashes.getJSONObject(0).getString("kept").equals("none"), "without an archive: " + a.crashes);
         }
 
-        // while the script writes the whole result down once more, after the check
+        // while the whole result is written down once more, after the check
         Container last = new Container(root.resolve("last"));
         write(last.cases.resolve("x.sh"), after);
-        script(last.root.resolve("bin/cat"), "if [ \"$1\" = x.result ] && [ -f " + last.out + "/crash.1.archived ]; then touch " + last.root
+        script(last.root.resolve("bin/cat"), "if [[ $1 = *x.result ]] && [ -f " + last.out + "/crash.1.archived ]; then touch " + last.root
             + "/saving; sleep 600; fi\nexec /bin/cat \"$@\"\n");
         last.ctp("");
         CaseCrashes archived = last.crashes(3);
@@ -679,29 +708,97 @@ public class RegressionTesterTest {
             && r.result.contains("reportShellCoreIssue("), "a crash inside the case: " + r.fault() + "\n" + r.result);
         check(!shown(r).passed() && shown(r).hasCore(), "QAHome shows it: " + r.result);
 
-        // while the stacks are read: CTP has written nothing of the crash yet
+        // while the stacks are read. With an exclusion list CTP has written nothing of the crash yet, and excluded nothing
         for (String theCase : new String[] {after, inside}) {
-            for (String excludes : new String[] {"", "some_function\n"}) {
+            for (String excludes : new String[] {"", "f\\(\\)\n"}) {
                 Container c = new Container(root.resolve("stacks" + theCase.length() + "_" + excludes.length()));
                 write(c.cases.resolve("x.sh"), theCase);
                 write(c.cubrid.resolve("gdb_hangs"), "");
-                c.ctp(excludes);
+                c.ctpsOwn(excludes);
                 CaseCrashes crashes = c.crashes(3);
                 Process p = c.start();
-                await("the check", () -> Files.exists(c.account.resolve("temp_log")) || Files.exists(c.cases.resolve("temp_log")));
+                await("the stacks", () -> Files.exists(c.cubrid.resolve("reads_stacks")));
                 check(!crashes.poll(), "nothing asked yet");
                 c.gone();
                 p.waitFor();
                 RegressionAnswer a = c.answer(crashes);
-                if (excludes.isEmpty()) {
-                    check(a.fault() == null && a.caseRan() && a.crashes == null && a.result.contains("x-1 : OK"), "a core counts: " + a.fault());
-                    check(!shown(a).passed() && shown(a).hasCore() && shown(a).items().get(1).equals(": NOK found core file (CTP's check of it did not finish)"),
-                        "QAHome shows a crash: " + shown(a).items());
-                } else {
-                    check(!a.caseRan() && a.fault().equals(theCase == after ? "CTP's after-case check did not finish; the case had left 1 core file(s)"
-                        : "the container ended while the case ran"), "with an exclusion list nobody knows whether it is a crash: " + a.fault());
-                }
+                check(a.fault() == null && a.caseRan() && a.crashes == null && a.result.contains("x-1 : OK"), "a core counts: " + a.fault());
+                check(!shown(a).passed() && shown(a).hasCore() && shown(a).items().get(1).equals(": NOK found core file (CTP's check of it did not finish)"),
+                    "QAHome shows a crash: " + shown(a).items());
             }
+        }
+    }
+
+    /** How CTP's own after-case check ends, and what an answer says of it. */
+    static void checkEnds(Path root) throws Exception {
+        String ok = "echo 'x-1 : OK' >> x.result\n";
+        String core = ok + "echo core-bytes > $CUBRID/core.77\n";
+        String checked = core + ". $init_path/shell_utils.sh\ndo_check_more_errors $(pwd) > /dev/null 2>&1\ntouch $CUBRID/goes_on\n";
+        String fatal = ok + "echo 'FATAL ERROR *** x' > $CUBRID/log/server/db_2.err\n";
+        // the case, the exclusion list, the cores left at the case's end, and what the result has of a crash
+        for (String[] m : new String[][] {{ok, "", "0", ""}, {ok, "f\\(\\)\n", "0", ""}, {fatal, "", "0", "fatal error"}, {core, "", "1", "core file"},
+                {core, "g\\(\\)\n", "1", "core file"}, {core, "f\\(\\)\n", "1", ""}, {checked, "f\\(\\)\n", "0", ""}}) {
+            Container c = new Container(root.resolve("m" + checks));
+            write(c.cases.resolve("x.sh"), m[0]);
+            c.ctpsOwn(m[1]);
+            CaseCrashes crashes = c.crashes(3);
+            Process p = c.start();
+            await("its end", () -> {
+                crashes.poll();
+                return !p.isAlive();
+            });
+            RegressionAnswer a = c.answer(crashes);
+            check(a.console.done() && a.finalCheckExit == 0 && a.fault() == null && a.coresFound == Integer.parseInt(m[2]), "a check that comes to its end: "
+                + a.finalCheckExit + " " + a.fault());
+            check(m[3].isEmpty() ? a.result.equals("\nx-1 : OK\n") && a.crashes == null : a.result.contains(": NOK found " + m[3] + " on host 10.0.0.7(")
+                && shown(a).hasCore() && a.crashes.length() == 1, m[3] + " expected: " + a.result);
+        }
+
+        // its shell is killed, by a job of the case for example
+        for (boolean crashed : new boolean[] {true, false}) {
+            Container c = new Container(root.resolve("killed" + crashed));
+            write(c.cases.resolve("x.sh"), (crashed ? core : ok) + "touch $CUBRID/killed_at_rel\n");
+            c.ctpsOwn("");
+            check(c.start().waitFor(60, TimeUnit.SECONDS), "the script goes on");
+            RegressionAnswer a = c.answer(c.crashes(3));
+            check(a.console.done() && a.finalCheckExit == 137, "killed: " + a.finalCheckExit);
+            check(crashed ? a.fault() == null && shown(a).hasCore() && a.result.contains("x-1 : OK") : a.fault().startsWith("CTP's after-case check ended with exit code 137: "),
+                "a crash it found counts, else nobody knows: " + a.fault() + " " + a.result);
+        }
+
+        // the container goes after a check in the case that excluded its core
+        Container c = new Container(root.resolve("excluded"));
+        write(c.cases.resolve("x.sh"), checked + "sleep 600\n");
+        c.ctpsOwn("f\\(\\)\n");
+        Process p = c.start();
+        await("the case goes on", () -> Files.exists(c.cubrid.resolve("goes_on")));
+        c.gone();
+        p.waitFor();
+        RegressionAnswer a = c.answer(c.crashes(3));
+        check(!a.caseRan() && "the container ended while the case ran".equals(a.fault()) && a.result.equals("\nx-1 : OK\n"), "no crash: " + a.fault() + " " + a.result);
+    }
+
+    /** A server start that failed inside the case: CTP names it in the result only when its archive is made. */
+    static void snapshot(Path root) throws Exception {
+        for (boolean made : new boolean[] {false, true}) {
+            Container c = new Container(root.resolve(made ? "made" : "cut_off"));
+            write(c.cases.resolve("x.sh"), "echo 'x-1 : OK' >> x.result\n. $init_path/shell_utils.sh\ndo_save_snapshot_by_type $(pwd) SERVER-START > /dev/null 2>&1\n"
+                + "touch $CUBRID/goes_on\nsleep 600\n");
+            if (!made) script(c.root.resolve("bin/gzip"), "touch $CUBRID/packs\nsleep 600\n");
+            c.ctpsOwn("");
+            CaseCrashes crashes = c.crashes(3);
+            Process p = c.start();
+            await("its archive", () -> {
+                crashes.poll();
+                return Files.exists(c.cubrid.resolve(made ? "goes_on" : "packs"));
+            });
+            c.gone();
+            p.waitFor();
+            RegressionAnswer a = c.answer(crashes);
+            check(!a.console.ended() && a.fault() == null && a.caseRan() && a.crashes.getJSONObject(0).getString("kept").equals(made ? "full" : "none"),
+                "it counts: " + a.fault() + " " + a.crashes);
+            check(!shown(a).passed() && a.result.contains("x-1 : OK") && shown(a).items().get(1).trim().startsWith(made ? ": NOK found SERVER-START error on host 10.0.0.7 ("
+                : ": NOK found SERVER-START error (CTP's snapshot of it did not finish)"), "QAHome shows it: " + shown(a).items());
         }
     }
 
@@ -716,7 +813,7 @@ public class RegressionTesterTest {
             // a server that dies with a core when it is told to stop, or a stop that hangs whatever it is told
             script(c.root.resolve("bin/cubrid"), "[ \"$1 $2\" = 'service stop' ] || exit 1\n"
                 + (hangs ? "trap '' TERM\nwhile :; do sleep 1; done\n" : "pkill -P $(cat " + c.out + "/case.pid) -f 'sleep 600'\nsleep 1\necho core > $CUBRID/core.77\n"));
-            c.ctp("");
+            c.ctpsOwn(hangs ? "" : "g\\(\\)\n");
             CaseCrashes crashes = c.crashes(3);
             Process p = c.start();
             await("the case", () -> Files.exists(c.root.resolve("server")) && !text(c.root.resolve("server")).trim().isEmpty());
@@ -732,7 +829,7 @@ public class RegressionTesterTest {
             check(k.waitFor(20, TimeUnit.SECONDS) && text(c.root.resolve("timeout")).endsWith("timeout-handled\n"), "the timeout is handled");
             RegressionAnswer a = c.answer(crashes);
             a.timedOut = true;
-            check(a.console.done() && a.fault() == null, "the after-case check ran: " + a.fault());
+            check(a.console.done() && a.finalCheckExit == 0 && a.fault() == null, "the after-case check ran: " + a.fault());
             check(!a.result.contains("x-2"), "the case did not go on when its command ended: " + a.result);
             check(!Files.exists(java.nio.file.Paths.get("/proc", text(c.root.resolve("server")).trim(), "stat")), "its server is gone");
             check(hangs ? a.coresFound == 0 && a.result.equals("\nx-1 : OK\n") : a.coresFound == 1 && shown(a).hasCore(),

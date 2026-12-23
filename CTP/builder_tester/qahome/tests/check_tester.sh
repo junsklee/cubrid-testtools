@@ -5,10 +5,11 @@
 #   check_tester.sh crash IMAGE                        two crashes with one SUMMARY (gcore of a server): the first is kept in
 #                                                      full, the second keeps its stacks and opens the first; then a tester
 #                                                      killed while a case runs, and what the next one cleans up
-#   check_tester.sh cut IMAGE                          checks that are cut off: the container is removed after a crash inside
-#                                                      the case and while an archive is written, a gdb that never ends (with and
-#                                                      without an exclusion list); a server that leaves a core when it is stopped
-#                                                      at the timeout; a job that goes on printing after its case
+#   check_tester.sh cut IMAGE                          checks that are cut off: the container is removed after a crash or a failed
+#                                                      server start inside the case and while an archive is written, a gdb that
+#                                                      never ends (with and without an exclusion list), a check that is killed; a core
+#                                                      that the list excludes; a server that leaves a core when it is stopped at the
+#                                                      timeout; a job that goes on printing after its case
 #   check_tester.sh rerun IMAGE                        what a re-run of a failed case adds: the files of a fix, and CTP's log
 #                                                      capture (QDR_CTP: a CTP that has rerun_common.sh), also at a timeout
 #   check_tester.sh cases IMAGE CASES_ROOT shell/...   real cases of a checkout (CASES_ROOT holds shell/); all must run
@@ -104,6 +105,11 @@ case "$mode" in
         put qdr_gone_inside write_ok "$core" 'cubrid server stop qdrdb' 'cubrid deletedb qdrdb' 'echo the case goes on' 'sleep 600'
         # the first one, so that a full archive is written: that takes seconds
         put qdr_gone_after write_ok "$core" 'head -c 400M /dev/urandom > $CUBRID/fill'
+        # a log volume that is none: the server does not start, and CTP's cubrid wrapper backs that up
+        put qdr_gone_start write_ok 'cubrid server stop qdrdb' 'dd if=/dev/zero of=qdrdb_lgat bs=1M count=1 conv=notrunc' \
+            'cubrid server start qdrdb' 'echo the case goes on' 'sleep 600'
+        put qdr_killed_check write_ok "$core" '(until grep -qs "did not finish" /workspace/regression/result; do sleep 0.01; done; pkill -9 -f crash_check.sh) &'
+        put qdr_excluded write_ok "$core"
         put qdr_gdb write_ok "$core" "$gdb"
         put qdr_gdb_excludes write_ok "$core" "$gdb"
         put qdr_stop write_ok 'gcore -o $CUBRID/held $(pgrep -x cub_master | head -n 1) > /dev/null 2>&1' \
@@ -112,7 +118,7 @@ case "$mode" in
         c() { echo "shell/_qdr/$1/cases/$1.sh"; }
         run 18991 "$work/tc" "$image" 1 cut $(c qdr_stop) > "$work/second.log" 2>&1 &
         rc=0
-        run 18990 "$work/tc" "$image" 10 cut $(c qdr_gone_after) $(c qdr_gone_inside) $(c qdr_dots) $(c qdr_gdb) $(c qdr_gdb_excludes) || rc=1
+        run 18990 "$work/tc" "$image" 10 cut $(for n in gone_after gone_inside gone_start killed_check excluded dots gdb gdb_excludes; do c qdr_$n; done) || rc=1
         wait $! || rc=1
         cat "$work/second.log"
         [ $rc = 0 ] && echo "CUT CHECK PASSED" || { echo "CUT CHECK FAILED"; exit 1; };;

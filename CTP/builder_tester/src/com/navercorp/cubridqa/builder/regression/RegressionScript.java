@@ -32,8 +32,6 @@ public final class RegressionScript {
     public static final String ENV_FILE = "env.sh";
     /** How many core files the case left, written before the after-case check looks into them. */
     public static final String CORES_FILE = "cores.found";
-    /** Exit code of the after-case check when it could not run at all. */
-    public static final int NO_CHECK_EXIT = 9;
 
     private RegressionScript() {}
 
@@ -83,10 +81,11 @@ public final class RegressionScript {
         s.append("QDR_EXIT=$?\n");
         s.append("printf '\\n@@QDR-END %s %s@@\\n' '").append(token).append("' \"$QDR_EXIT\"\n");
 
-        // The text so far, should the after-case check never end. Whole or not at all: a crash may be in the one before
-        String save = "if [ -f '" + result + "' ]; then cat '" + result + "' > \"$QDR_OUT/" + RESULT_FILE + ".new\" && mv -f \"$QDR_OUT/"
-            + RESULT_FILE + ".new\" \"$QDR_OUT/" + RESULT_FILE + "\"; else rm -f \"$QDR_OUT/" + RESULT_FILE + "\"; fi\n";
-        s.append(save);
+        // The text so far; crash_check.sh puts the whole one there when the after-case check is through. In one step: a
+        // crash may be in the one before
+        s.append("if [ -f '").append(result).append("' ]; then cat '").append(result).append("' > \"$QDR_OUT/").append(RESULT_FILE)
+            .append(".new\" && mv -f \"$QDR_OUT/").append(RESULT_FILE).append(".new\" \"$QDR_OUT/").append(RESULT_FILE)
+            .append("\"; else rm -f \"$QDR_OUT/").append(RESULT_FILE).append("\"; fi\n");
         // What the servers say of a full disk, for the tester, which reads this output (RegressionConsole)
         s.append("grep -arsE -m 1 '").append(RegressionHealth.DISK_FULL).append("' \"$CUBRID/log\" 2>/dev/null | head -c 1000\n");
         // CTP's doFinalCheck: do_check_more_errors in the case's environment, from the home directory of the
@@ -104,7 +103,6 @@ public final class RegressionScript {
         s.append("  bash \"$QDR_OUT/").append(CaseCrashes.SCRIPT).append("\" do_check_more_errors \"$TESTCASE_DIR\"\n");
         s.append(") > \"$QDR_OUT/").append(FINAL_CHECK_FILE).append("\" 2>&1\n");
         s.append("echo $? > \"$QDR_OUT/").append(FINAL_CHECK_EXIT_FILE).append("\"\n");
-        s.append(save);
         s.append("[ ! -f \"$QDR_OUT/").append(RerunCase.SCRIPT).append("\" ] || bash \"$QDR_OUT/").append(RerunCase.SCRIPT)
             .append("\" after\n");
         // The container's own counters: cgroup v2, then v1

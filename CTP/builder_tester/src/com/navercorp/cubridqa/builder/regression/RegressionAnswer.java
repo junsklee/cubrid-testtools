@@ -33,7 +33,7 @@ public final class RegressionAnswer {
     public RegressionConsole console;
     /** The case's .result after CTP's after-case check, or as far as that came; null when the script wrote none. */
     public String result;
-    /** Output of the after-case check and its exit code (9: CTP's shell_utils.sh missing). */
+    /** Output of the after-case check and its exit code; 0 when it came to its end. */
     public String finalCheck;
     public Integer finalCheckExit;
     public volatile boolean timedOut;
@@ -103,9 +103,7 @@ public final class RegressionAnswer {
             return "no container ran";
         }
         if (!console.started()) {
-            String tail = console.setupTail().trim();
-            if (tail.length() > 1500) tail = "..." + tail.substring(tail.length() - 1500);
-            return "the case did not start: " + (tail.isEmpty() ? "no output" : tail);
+            return "the case did not start: " + tail(console.setupTail());
         }
         // A crash in the result counts, whatever became of its archive, of the check and of the container after it
         if (!console.done() && !crashInResult()) {
@@ -115,8 +113,9 @@ public final class RegressionAnswer {
             return "CTP's after-case check did not finish"
                 + (coresFound > 0 ? "; the case had left " + coresFound + " core file(s)" : "");
         }
-        if (finalCheckExit != null && finalCheckExit == RegressionScript.NO_CHECK_EXIT) {
-            return "CTP's after-case check could not run: " + (finalCheck == null ? "no output" : finalCheck.trim());
+        if ((finalCheckExit == null || finalCheckExit != 0) && !crashInResult()) {
+            return "CTP's after-case check ended with " + (finalCheckExit == null ? "no exit code" : "exit code " + finalCheckExit)
+                + ": " + tail(finalCheck);
         }
         String unhealthy = RegressionHealth.fault(diskFreeMinMb, floorMb, oomKills, pidsLimitHits);
         if (unhealthy == null) {
@@ -132,6 +131,11 @@ public final class RegressionAnswer {
                 + (timedOut ? ", and it timed out" : ", and it failed");
         }
         return unhealthy;
+    }
+
+    private static String tail(String output) {
+        String s = output == null ? "" : output.trim();
+        return s.isEmpty() ? "no output" : s.length() > 1500 ? "..." + s.substring(s.length() - 1500) : s;
     }
 
     /** Whether the case and the after-case check ran to their end, or as far as a crash. */
