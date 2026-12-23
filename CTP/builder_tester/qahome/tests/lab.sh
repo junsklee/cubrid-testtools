@@ -7,6 +7,7 @@
 #   lab.sh make                      a new lab in $QDR_LAB (an old one there is removed)
 #   lab.sh start | stop | status     the message queue and the package store; stop ends everything of the lab
 #   lab.sh tc REPO                   cubrid-testcases-private-ex: branch develop (and refs/pull/*) of this repository
+#   lab.sh cases NAME... [-- REPO COMMIT PATH...]   the same with a new repository of small cases (lab/cases.sh)
 #   lab.sh build BUILD SHA40 [DIR]   a build of store_01: its packages (from DIR, else empty files), its row in QAHome's
 #                                    database, and its row in the testcase pin table (develop as it is now)
 #   lab.sh conf KEY=VALUE ...        lines of the controller's shell_docker.conf
@@ -45,6 +46,9 @@ java_home=${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)"
 queue=QUEUE_CUBRID_QA_SHELL_LINUX
 
 die() { echo "lab.sh: $*" >&2; exit 1; }
+
+# this machine's address on Docker's bridge
+bridge() { ip -4 -o addr show docker0 2>/dev/null | awk '{sub("/.*", "", $4); print $4}'; }
 
 # in the controller's account: nothing of this shell's environment gets in
 controller() {
@@ -191,6 +195,8 @@ commit_file() {
     unset GIT_INDEX_FILE
 }
 
+take_cases() { git -C "$1" push -q "$lab/git/cubrid-testcases-private-ex.git" +develop:develop '+refs/pull/*:refs/pull/*'; }
+
 head_of() { git -C "$lab/git/$1.git" rev-parse refs/heads/develop; }
 
 new_build() {
@@ -198,7 +204,7 @@ new_build() {
     [[ "$engine" =~ ^[0-9a-f]{40}$ ]] && [ "${engine#"${b##*-}"}" != "$engine" ] || die "$engine is not the commit of $b"
     mkdir -p "$drop"
     for f in "CUBRID-$b-Linux.x86_64"{,-debug}.{sh,tar.gz}; do
-        if [ -n "$dir" ] && [ -f "$dir/$f" ]; then ln -sf "$(readlink -f "$dir/$f")" "$drop/$f"; else [ -e "$drop/$f" ] || echo "no package" > "$drop/$f"; fi
+        if [ -n "$dir" ] && [ -f "$dir/$f" ]; then cp -fl "$dir/$f" "$drop/$f" 2>/dev/null || cp -f "$dir/$f" "$drop/$f"; else [ -e "$drop/$f" ] || echo "no package" > "$drop/$f"; fi
     done
     printf "$row%s\t%s\t%s\t%s\tfinal\n" "$engine" "$(head_of cubrid-testcases)" "$(head_of cubrid-testcases-private)" "$(head_of cubrid-testcases-private-ex)" \
         | commit_file "$lab/git/cubrid.git" tc-pin "develop/$b.tsv"
@@ -209,7 +215,7 @@ builder() {
     case "$1" in
         start)
             [ -d "$lab/builder/tc" ] || git clone -q -o upstream "$lab/git/cubrid-testcases-private-ex.git" "$lab/builder/tc"
-            up builder java "-Duser.home=$lab/builder/home" -cp "$(cat "$lab/classes/bt.cp")" com.navercorp.cubridqa.builder.Builder "$lab/builder/builder.conf"
+            up builder java -Dfile.encoding=UTF-8 "-Duser.home=$lab/builder/home" -cp "$(cat "$lab/classes/bt.cp")" com.navercorp.cubridqa.builder.Builder "$lab/builder/builder.conf"
             local i
             for i in $(seq 1 100); do curl -sf "http://127.0.0.1:$builder_port/health" > /dev/null && return; alive builder || break; sleep 0.3; done
             tail -n 30 "$lab/log/builder.log"; die "no Builder" ;;
@@ -247,7 +253,7 @@ regression_container_prefix=qdr-lab$n
 regression_finish_minutes=3
 CONF
                 printf '%s\n' "${@:3}"; } > "$d/tester.conf"
-            up "tester$n" nice java -Xmx512m "-Duser.home=$d/home" "-Dtester.project.root=$d" -cp "$(cat "$lab/classes/bt.cp")" com.navercorp.cubridqa.builder.Tester "$d/tester.conf"
+            up "tester$n" nice java -Xmx512m -Dfile.encoding=UTF-8 "-Duser.home=$d/home" "-Dtester.project.root=$d" -cp "$(cat "$lab/classes/bt.cp")" com.navercorp.cubridqa.builder.Tester "$d/tester.conf"
             for i in $(seq 1 200); do curl -sf "http://127.0.0.1:1819$n/health" > /dev/null && return; alive "tester$n" || break; sleep 0.3; done
             tail -n 30 "$lab/log/tester$n.log"; die "no tester $n" ;;
         stop) down "tester$n" ;;
@@ -284,12 +290,13 @@ case "$cmd" in
     make) make_lab ;;
     start)
         controller_up hub java -Xmx256m -cp "$lab/classes/lab:$lab/ctp/common/sched/lib/cubridqa-scheduler.jar" Lab hub "$QDR_BROKER_URL" "$store_port" "$lab/repo" \
-            "$(ip -4 -o addr show docker0 2>/dev/null | awk '{sub("/.*", "", $4); print $4}'):$counter_port"
+            "$(bridge):$counter_port"
         for i in $(seq 1 100); do grep -q '^hub: ' "$lab/log/hub.log" 2>/dev/null && exit 0; alive hub || break; sleep 0.2; done
         tail -n 20 "$lab/log/hub.log"; die "no message queue" ;;
     stop) stop_all ;;
     status) for f in "$lab"/run/*.pid; do [ -f "$f" ] && { n=$(basename "$f" .pid); echo "$n: $(alive "$n" && echo "runs, pid $(cat "$f")" || echo dead)"; }; done ;;
-    tc) git -C "$1" push -q "$lab/git/cubrid-testcases-private-ex.git" +develop:develop '+refs/pull/*:refs/pull/*' ;;
+    tc) take_cases "$1" ;;
+    cases) rm -rf "$lab/tc-src"; bash "$here/lab/cases.sh" "$lab/tc-src" "$(bridge):$counter_port" "$@"; take_cases "$lab/tc-src" ;;
     build) new_build "$@" ;;
     conf) setconf "$@" ;;
     send) case "$1" in shell) d= ;; shell_debug) d=-debug ;; *) die "send shell|shell_debug BUILD" ;; esac
@@ -298,5 +305,5 @@ case "$cmd" in
     producer) controller bash "$lab/ctp/common/script/start_rerun_producer.sh" --once ;;
     builder) builder "$1" ;;
     tester) tester "$@" ;;
-    *) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

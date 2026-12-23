@@ -1,3 +1,4 @@
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -14,13 +15,19 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** What the checks that drive a lab (lab.sh) share: the lab's commands, QAHome's pages, its database, waiting, counting. */
 class LabClient {
+    /** Where the small cases are. */
+    static final String DIR = "shell/_qdr/";
     static int failures;
+    static String build;
     static String labSh, dbUrl, qahomeUrl, qahomeDir;
     static File lab;
     static String cookie;
@@ -78,6 +85,81 @@ class LabClient {
         }
     }
 
+    // ------------------------------------------------------------------ QAHome's rerun requests
+
+    /** A request of the AI fix page, as RerunBatches.createBatch writes it: the page itself needs a GitHub sign-in. */
+    static int batch(String verifyMain, String scope, String ref, String sha, String[][] cases) throws Exception {
+        try (Connection c = db()) {
+            int id;
+            try (PreparedStatement st = c.prepareStatement("insert into verify_rerun_batch(verify_main_id, build_id, sce_cat, env_os, env_bit, src_tb, src_id, scope, status,"
+                + " token, feedback_url, log_dir, requested_by, tc_ref, tc_sha, ai_pr_id, build_pick) select id, build_id, sce_cat, env_os, env_bit, src_tb, src_id, ?, 'NEW',"
+                + " '', ?, './qaresult_en/web/test_error/rerun', 'qdrlab', ?, ?, ?, 'FAILED' from verify_main where id=" + verifyMain)) {
+                st.setString(1, scope);
+                st.setString(2, qahomeUrl + "/rerun.nhn");
+                st.setString(3, ref);
+                st.setString(4, sha);
+                st.setObject(5, scope.equals("PR") ? 1 : null);
+                st.executeUpdate();
+            }
+            try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("select max(id) from verify_rerun_batch")) {
+                rs.next();
+                id = rs.getInt(1);
+            }
+            for (String[] one : cases) {
+                try (PreparedStatement st = c.prepareStatement("insert into verify_rerun(batch_id, verify_item_id, sce_id, status, ai_fix_id) values(?, ?, ?, 'REQUESTED', ?)")) {
+                    st.setInt(1, id);
+                    st.setInt(2, Integer.parseInt(one[0]));
+                    st.setString(3, DIR + one[1] + "/cases/" + one[1] + ".sh");
+                    st.setObject(4, one[2] == null ? null : Integer.valueOf(one[2]));
+                    st.executeUpdate();
+                }
+            }
+            try (Statement st = c.createStatement()) {
+                st.executeUpdate("update verify_rerun_batch set status='REQUESTED' where id=" + id);
+            }
+            return id;
+        }
+    }
+
+    static int fix(String item, String name, String path, String content) throws Exception {
+        try (Connection c = db()) {
+            try (PreparedStatement st = c.prepareStatement("insert into verify_ai_fix(analysis_id, verify_item_id, build_id, case_file, fix_kind, status, outcome, repo, base_branch,"
+                + " input_files_json, proposal_json, created_by) values(0, ?, ?, ?, 'answer', 'COMPLETED', 'changed', 'CUBRID/cubrid-testcases-private-ex', 'develop', ?, ?, 'qdrlab')")) {
+                st.setInt(1, Integer.parseInt(item));
+                st.setString(2, build);
+                st.setString(3, DIR + name + "/cases/" + name + ".sh");
+                st.setString(4, new JSONArray().put(new JSONObject().put("path", path).put("encoding", "")).toString());
+                st.setString(5, new JSONArray().put(new JSONObject().put("path", path).put("content", content)).toString());
+                st.executeUpdate();
+            }
+            try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("select max(id) from verify_ai_fix")) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    static void batchEnded(int id, String expected, String commit) throws Exception {
+        List<String> got = new ArrayList<>();
+        for (String[] r : rows("select sce_id, status from verify_rerun where batch_id=" + id + " order by sce_id")) got.add(r[0].replaceAll(".*/|\\.sh$", "") + " " + r[1]);
+        String why = "";
+        if (!got.toString().equals(expected)) {
+            for (String[] r : rows("select sce_id, message from verify_rerun where batch_id=" + id)) why += "\n      " + r[0] + ": " + r[1];
+            why += "\n" + log(id, "runner.log") + log(id, "harness/harness.log");
+        }
+        check(got.toString().equals(expected), "request " + id + ": " + got + why);
+        String[] b = rows("select status, node, tc_commit, orig_msg_id from verify_rerun_batch where id=" + id).get(0);
+        check(b[0].equals("DONE") && b[1].contains("@") && commit.equals(b[2]), "request " + id + " is " + b[0] + " on " + b[1] + ", testcases " + b[2].substring(0, 10));
+    }
+
+    static String message(int batch, String name) throws Exception {
+        return one("select message from verify_rerun where sce_id like '%/" + name + ".sh' and batch_id=?", String.valueOf(batch));
+    }
+
+    static String log(int batch, String file) throws IOException {
+        return read(new File(qahomeDir, "webapps/qaresult/test_error/rerun/" + batch + "/" + file));
+    }
+
     // ------------------------------------------------------------------ database, processes
 
     static Connection db() throws Exception {
@@ -111,6 +193,65 @@ class LabClient {
                 return rs.next() && rs.getString(1) != null ? rs.getString(1).trim() : "";
             }
         }
+    }
+
+    // ------------------------------------------------------------------ a run's rows
+
+    static int mainId(String msg) throws Exception {
+        String id = one("select max(main_id) from shell_main where msg_id=?", msg);
+        return id.isEmpty() ? 0 : Integer.parseInt(id);
+    }
+
+    static String caseName(String file) {
+        return file.replaceAll(".*/", "").replaceAll("\\.sh$", "");
+    }
+
+    /** By the case's name: "OK/retry_count/is_timeout/has_core", or "skipped 1" (by macro), "skipped 2" (by a list). */
+    static Map<String, String> outcomes(int main) throws Exception {
+        Map<String, String> got = new TreeMap<>();
+        for (String[] r : rows("select case_file, test_result, retry_count, is_timeout, has_core, is_skipped from shell_items where main_id=" + main)) {
+            String v = r[5].equals("0") ? r[1] + "/" + r[2] + "/" + r[3] + "/" + r[4] : "skipped " + r[5];
+            if (!r[0].startsWith("cubrid-testcases-private-ex/shell/")) v = "BAD case_file " + r[0] + " " + v;
+            String before = got.put(caseName(r[0]), v);
+            if (before != null) got.put(caseName(r[0]), "TWICE " + before + " " + v);
+        }
+        return got;
+    }
+
+    /** The cases with a first attempt in shell_retry_log, one name per attempt. */
+    static List<String> retried(int main) throws Exception {
+        List<String> l = new ArrayList<>();
+        for (String[] r : rows("select case_file from shell_retry_log where main_id=" + main)) l.add(caseName(r[0]));
+        Collections.sort(l);
+        return l;
+    }
+
+    /** total/executed/macro/temp/success/fail/test_error, then QAHome's test_rate */
+    static String numbers(int main) throws Exception {
+        String[] r = rows("select total_scenario, executed_scenario, skipped_macro, skipped_temp, success_num, fail_num, test_error, test_rate from shell_main where main_id=" + main).get(0);
+        return String.join("/", Arrays.asList(r).subList(0, 7)) + " " + r[7];
+    }
+
+    static int imports(int main) throws Exception {
+        return count("select count(*) from verify_main where src_tb='shell_main' and src_id=" + main);
+    }
+
+    // ------------------------------------------------------------------ the lab's counter (lab.sh): how often a case ran
+
+    static void resetCounter() throws Exception {
+        sh("bash", "-c", "exec 3<>/dev/tcp/$(ip -4 -o addr show docker0 | awk '{sub(\"/.*\", \"\", $4); print $4}')/${QDR_COUNTER_PORT:-31618}"
+            + " && printf 'GET /-reset HTTP/1.0\\r\\n\\r\\n' >&3 && cat <&3");
+    }
+
+    /** Since the last reset: how often each case asked, so how often it ran. */
+    static Map<String, Integer> asked() throws IOException {
+        Map<String, Integer> n = new TreeMap<>();
+        for (String line : read(new File(lab, "log/hub.log")).split("\n")) {
+            String[] w = line.split(" ");
+            if (w.length != 4 || !w[0].equals("count")) continue;
+            if (w[2].equals("-reset")) n.clear(); else n.put(w[2], Integer.valueOf(w[3]));
+        }
+        return n;
     }
 
     interface Condition {

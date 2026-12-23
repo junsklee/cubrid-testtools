@@ -15,6 +15,8 @@ import java.util.regex.Pattern;
 /**
  * Opens the pages a reader of QAHome goes through for the imported runs, and compares what they say with the
  * rows: Function tab, failure list with its new/old marks, case pages, crash links.
+ *
+ * <p>args: the runs' main_id, or nothing for all imported runs
  */
 public final class PageCheck {
 
@@ -28,6 +30,9 @@ public final class PageCheck {
         }
         List<Map<String, Object>> runs = Db.rows("select s.*, v.id as verify_id, v.num_new_fail"
                 + " from shell_main s, verify_main v where v.src_id=s.main_id and v.src_tb='shell_main' order by s.main_id");
+        if (args.length > 0) {
+            runs.removeIf(r -> !Arrays.asList(args).contains(r.get("main_id").toString()));
+        }
         if (runs.isEmpty()) {
             throw new IllegalStateException("no imported runs in the database");
         }

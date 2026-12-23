@@ -29,6 +29,7 @@ import com.navercorp.cubridqa.builder.git.TcPinTable;
 import com.navercorp.cubridqa.builder.git.TcSelection;
 import com.navercorp.cubridqa.builder.regression.RegressionOptions;
 import com.navercorp.cubridqa.builder.regression.RegressionRequest;
+import com.navercorp.cubridqa.builder.regression.TesterWatch;
 
 /**
  * BuilderTask - Builds CUBRID at multiple commits and runs tests
@@ -135,6 +136,8 @@ public class BuilderTask {
     private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
     private final AtomicBoolean deleteLogsOnCancel = new AtomicBoolean(false);
     private final Set<HttpURLConnection> inflightConnections = ConcurrentHashMap.newKeySet();
+    /** For a regression request while its cases are at testers. */
+    private volatile TesterWatch testerWatch;
     // What this request shares with the others the Builder runs: the tester slot ledger and its
     // fair turns, the tester directory (ClusterScheduler); compiles take turns at BuildGate.
     private volatile ClusterScheduler cluster;
@@ -164,6 +167,35 @@ public class BuilderTask {
     
     void setRegression(RegressionRequest regression) {
         this.regression = regression;
+    }
+
+    /** For {@link TesterWatch}: since when the tester's process runs; null when it does not answer. */
+    private String testerStartedAt(String node) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL("http://" + node + "/health").openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(10_000);
+            if (conn.getResponseCode() != 200) {
+                return null;
+            }
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            try (InputStream in = conn.getInputStream()) {
+                byte[] buffer = new byte[8192];
+                int n;
+                while ((n = in.read(buffer)) != -1) {
+                    body.write(buffer, 0, n);
+                }
+            }
+            JSONObject code = new JSONObject(new String(body.toByteArray(), java.nio.charset.StandardCharsets.UTF_8)).optJSONObject("code");
+            return code == null ? BuildStamp.UNKNOWN : code.optString("startedAt", BuildStamp.UNKNOWN);
+        } catch (IOException | RuntimeException noAnswer) {
+            return null;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
     }
 
     /** Why the request failed as a whole, or null. */
@@ -498,16 +530,26 @@ public class BuilderTask {
                     dispatchCounts, finalBuildType, testRequestId, testersUsed, false);
             } else if (config.isSmartSchedulingEnabled() || regression != null) {
                 taskLogger.info("Using SMART SCHEDULING for test distribution");
-                distributeTestsWithSmartScheduling(
-                    builtPackages,
-                    tests,
-                    workerIps,
-                    finalBuildType,
-                    testRequestId,
-                    workerCapacities,
-                    workerPeakCaps,
-                    testersUsed
-                );
+                if (regression != null) {
+                    testerWatch = new TesterWatch(this::testerStartedAt,
+                        TimeUnit.SECONDS.toMillis(config.getRegressionTesterLostSeconds())).start(requestKey());
+                }
+                try {
+                    distributeTestsWithSmartScheduling(
+                        builtPackages,
+                        tests,
+                        workerIps,
+                        finalBuildType,
+                        testRequestId,
+                        workerCapacities,
+                        workerPeakCaps,
+                        testersUsed
+                    );
+                } finally {
+                    if (testerWatch != null) {
+                        testerWatch.close();
+                    }
+                }
             } else {
                 taskLogger.info("Using LEGACY work-queue distribution");
                 distributeTestsLegacy(builtPackages, tests, workerCapacities, dispatchCounts, finalBuildType, testRequestId, totalTestExecutions, testersUsed);
@@ -2327,6 +2369,7 @@ public class BuilderTask {
         HttpURLConnection conn = null;
         // True once the tester answered with a status line: it releases the slot before responding.
         boolean responded = false;
+        TesterWatch.Sent watched = null;
         try {
             checkCancelled("before_run_test");
             String baselineToken = (baselineKey == null || baselineKey.trim().isEmpty()) ? "unknown" : baselineKey;
@@ -2678,6 +2721,9 @@ public class BuilderTask {
                     }
                 }
 
+                if (testerWatch != null) {
+                    watched = testerWatch.sent(host + ":" + port, conn::disconnect);
+                }
                 try (OutputStream os = conn.getOutputStream()) {
                     os.write(testRequest.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 }
@@ -3099,10 +3145,13 @@ public class BuilderTask {
                 .put("commit", commit)
                 .put("test", testPath)
                 .put("status", "error")
-                .put("message", e.getMessage())
+                .put("message", watched != null && watched.lost() != null ? watched.lost() : e.getMessage())
                 // No response: the tester may still hold the slot (read by the smart-scheduling caller)
                 .put(RESPONSE_UNCERTAIN, !responded);
         } finally {
+            if (watched != null) {
+                watched.close();
+            }
             if (conn != null) {
                 inflightConnections.remove(conn);
                 try {

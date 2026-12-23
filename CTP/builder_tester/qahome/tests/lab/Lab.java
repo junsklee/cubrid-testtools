@@ -26,7 +26,8 @@ import java.util.concurrent.Executors;
  *
  * <pre>
  * hub BROKER_URL STORE_PORT REPO_DIR COUNTER   an ActiveMQ broker in memory, REPO_DIR as http://127.0.0.1:PORT/REPO_ROOT/, and
- *                                      http://COUNTER/NAME (COUNTER: docker0's address:port; ":port" when there is none)
+ *                                      http://COUNTER/NAME (COUNTER: docker0's address:port; ":port" when there is none);
+ *                                      http://COUNTER/-reset lets all of them start at 1 again
  * tables                               what the test database lacks for messages: msg_sended.tc_pin (no DDL file has it)
  * build BUILD                          cubrid_build has a row of the build
  * send SCENARIO BUILD URL DROP_DIR     the message CTP's producer sends for a build of store_01, recorded in msg_sended
@@ -82,6 +83,7 @@ public class Lab {
                 String name = ex.getRequestURI().getPath().substring(1);
                 int n;
                 synchronized (asked) {
+                    if (name.equals("-reset")) asked.clear();
                     n = asked.merge(name, 1, Integer::sum);
                     System.out.println("count " + System.currentTimeMillis() + " " + name + " " + n);
                 }

@@ -31,8 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>args: lab.sh labDir dbUrl qahomeUrl qahomeDir build prCommit category
  */
 public class RerunE2E extends LabClient {
-    static final String DIR = "shell/_qdr/";
-    static String build, prCommit, category, developCommit;
+    static String prCommit, category, developCommit;
     static final List<FakeTester> testers = new ArrayList<>();
     /** The daily run: all but these fail there. */
     static final List<String> GOOD = Arrays.asList("ok1", "ok2");
@@ -234,81 +233,6 @@ public class RerunE2E extends LabClient {
 
     static int ran(String run) {
         return requests(run).size();
-    }
-
-    // ------------------------------------------------------------------ QAHome
-
-    /** A request of the AI fix page, as RerunBatches.createBatch writes it: the page itself needs a GitHub sign-in. */
-    static int batch(String verifyMain, String scope, String ref, String sha, String[][] cases) throws Exception {
-        try (Connection c = db()) {
-            int id;
-            try (PreparedStatement st = c.prepareStatement("insert into verify_rerun_batch(verify_main_id, build_id, sce_cat, env_os, env_bit, src_tb, src_id, scope, status,"
-                + " token, feedback_url, log_dir, requested_by, tc_ref, tc_sha, ai_pr_id, build_pick) select id, build_id, sce_cat, env_os, env_bit, src_tb, src_id, ?, 'NEW',"
-                + " '', ?, './qaresult_en/web/test_error/rerun', 'qdrlab', ?, ?, ?, 'FAILED' from verify_main where id=" + verifyMain)) {
-                st.setString(1, scope);
-                st.setString(2, qahomeUrl + "/rerun.nhn");
-                st.setString(3, ref);
-                st.setString(4, sha);
-                st.setObject(5, scope.equals("PR") ? 1 : null);
-                st.executeUpdate();
-            }
-            try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("select max(id) from verify_rerun_batch")) {
-                rs.next();
-                id = rs.getInt(1);
-            }
-            for (String[] one : cases) {
-                try (PreparedStatement st = c.prepareStatement("insert into verify_rerun(batch_id, verify_item_id, sce_id, status, ai_fix_id) values(?, ?, ?, 'REQUESTED', ?)")) {
-                    st.setInt(1, id);
-                    st.setInt(2, Integer.parseInt(one[0]));
-                    st.setString(3, DIR + one[1] + "/cases/" + one[1] + ".sh");
-                    st.setObject(4, one[2] == null ? null : Integer.valueOf(one[2]));
-                    st.executeUpdate();
-                }
-            }
-            try (Statement st = c.createStatement()) {
-                st.executeUpdate("update verify_rerun_batch set status='REQUESTED' where id=" + id);
-            }
-            return id;
-        }
-    }
-
-    static int fix(String item, String name, String path, String content) throws Exception {
-        try (Connection c = db()) {
-            try (PreparedStatement st = c.prepareStatement("insert into verify_ai_fix(analysis_id, verify_item_id, build_id, case_file, fix_kind, status, outcome, repo, base_branch,"
-                + " input_files_json, proposal_json, created_by) values(0, ?, ?, ?, 'answer', 'COMPLETED', 'changed', 'CUBRID/cubrid-testcases-private-ex', 'develop', ?, ?, 'qdrlab')")) {
-                st.setInt(1, Integer.parseInt(item));
-                st.setString(2, build);
-                st.setString(3, DIR + name + "/cases/" + name + ".sh");
-                st.setString(4, new JSONArray().put(new JSONObject().put("path", path).put("encoding", "")).toString());
-                st.setString(5, new JSONArray().put(new JSONObject().put("path", path).put("content", content)).toString());
-                st.executeUpdate();
-            }
-            try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("select max(id) from verify_ai_fix")) {
-                rs.next();
-                return rs.getInt(1);
-            }
-        }
-    }
-
-    static void batchEnded(int id, String expected, String commit) throws Exception {
-        List<String> got = new ArrayList<>();
-        for (String[] r : rows("select sce_id, status from verify_rerun where batch_id=" + id + " order by sce_id")) got.add(r[0].replaceAll(".*/|\\.sh$", "") + " " + r[1]);
-        String why = "";
-        if (!got.toString().equals(expected)) {
-            for (String[] r : rows("select sce_id, message from verify_rerun where batch_id=" + id)) why += "\n      " + r[0] + ": " + r[1];
-            why += "\n" + log(id, "runner.log") + log(id, "harness/harness.log");
-        }
-        check(got.toString().equals(expected), "request " + id + ": " + got + why);
-        String[] b = rows("select status, node, tc_commit, orig_msg_id from verify_rerun_batch where id=" + id).get(0);
-        check(b[0].equals("DONE") && b[1].contains("@") && commit.equals(b[2]), "request " + id + " is " + b[0] + " on " + b[1] + ", testcases " + b[2].substring(0, 10));
-    }
-
-    static String message(int batch, String name) throws Exception {
-        return one("select message from verify_rerun where sce_id like '%/" + name + ".sh' and batch_id=?", String.valueOf(batch));
-    }
-
-    static String log(int batch, String file) throws IOException {
-        return read(new File(qahomeDir, "webapps/qaresult/test_error/rerun/" + batch + "/" + file));
     }
 
     static String state(JSONObject cells, Map<String, String> items, String name) {
