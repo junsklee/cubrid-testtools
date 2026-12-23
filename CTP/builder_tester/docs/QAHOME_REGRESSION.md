@@ -164,7 +164,7 @@ runner applies one table.
 **Pass or fail is CTP's rule**, applied to the text of the case's `.result`: any line with `NOK` fails,
 and so does a blank result.
 
-**Host health** is measured on the tester while the case runs, every 2 s:
+**Host health** is measured on the tester while the case runs, every half second:
 
 - free space of the filesystems the case writes to fell below 1 GB;
 - the kernel killed a process for memory (`oom_kill` in `/proc/vmstat` or the container's cgroup);
@@ -504,10 +504,10 @@ The scripts are in `qahome/tests`; each says what it needs in its first lines.
 
 | Level | What | Needs |
 |---|---|---|
-| Unit tests (`*Test.java`) | Rules of sections 4, 5, 8 and 9, result text, writer against a fake connection, journal, lease, rest, submission keys, patience, the runner with a crash before every ledger event | Nothing |
+| Unit tests (`*Test.java`) | Rules of sections 4, 5, 8 and 9, result text, writer against a fake connection, journal, lease, rest, submission keys, patience, the runner with a crash before every ledger event and in random trouble (`RunnerRandomTest`) | Nothing |
 | `check_writer.sh` | Section 7: the writer against CTP's `FeedbackDB`, lost connections, finished runs replayed, their import, QAHome's pages | A local CUBRID and QAHome; for the replay real rows (not in this repository) |
-| `check_builder.sh` | Section 6 over HTTP, a real Builder and fake testers: plan, journal, keys, `maxPerTester`, `testerMaxTests`, rest, lease, restart | Nothing |
-| `check_tester.sh` | Sections 6, 8 and 11 in containers, through the tester's executor: a fatal error, a timeout, crashes and repeats, a tester killed while a case runs, a re-run's fix files and log capture, real cases | Docker, an image |
+| `check_builder.sh` | Section 6 over HTTP, a real Builder and fake testers: plan, journal, keys, `maxPerTester`, `testerMaxTests`, rest, lease, restart, a tester that stops half-way through an answer | Nothing |
+| `check_tester.sh` | Sections 6, 8 and 11 in containers, through the tester's executor: a fatal error, a timeout, crashes and repeats, a tester killed while a case runs, crash checks that are cut off, a re-run's fix files and log capture, real cases | Docker, an image |
 | `check_root_setup.sh` | Section 13: `tester_root_setup.sh` in a container of its own: check, apply, undo | Docker |
 | `check_analysis.sh` | Section 8: CTP's `analyze_failure.sh`, as QAHome calls it, on the archives of `check_tester.sh crash` | The same |
 | `check_scripts.sh` | The controller's scripts with a stand-in for the runner: when it is started again, the mails, the testcase commit in continue mode; what `apply.sh` changes in CTP | CTP `develop` |
