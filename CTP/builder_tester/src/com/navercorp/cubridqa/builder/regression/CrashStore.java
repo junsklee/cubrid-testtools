@@ -1,0 +1,620 @@
+package com.navercorp.cubridqa.builder.regression;
+
+import com.navercorp.cubridqa.builder.tester.SafeIo;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.LongSupplier;
+import java.util.logging.Logger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The crash archives of regression runs on this tester host (docs/QAHOME_REGRESSION.md, section 8): the
+ * {@code ~/ERROR_BACKUP} of the account QAHome logs in to.
+ *
+ * <p>A container in which CTP's check found a crash asks what to keep ({@link #ask}, through CaseCrashes). Per
+ * run, the first crashes with a SUMMARY are kept as CTP keeps them; repeats keep their stacks, and the link QAHome
+ * shows for them opens the first archive ({@link #finish}). Archives go after {@code keepDays}, the oldest sooner when the
+ * free disk space is below its floor, but none of a run that is still going ({@link #sweep}).
+ *
+ * <p>Only archives named in the store's own index are ever deleted: whatever else is in the directory is not
+ * the store's. Everything the store needs after a restart is in {@code .regression} in that directory. Nothing
+ * is created before the first regression case runs here.
+ */
+public final class CrashStore {
+    /** The name CTP gives the directory; analyze_failure.sh of CTP looks there. */
+    public static final String DIR_NAME = "ERROR_BACKUP";
+    /** A run is taken for finished when none of its cases ran here for this long. */
+    static final long RUN_IDLE_MS = 3 * 60 * 60_000L;
+    /** The key of a crash without a core: it has no SUMMARY, its first FATAL ERROR line stands in. */
+    private static final String FATAL = "FATAL ERROR";
+
+    private static final Pattern NAME = Pattern.compile("(AUTO_[A-Za-z0-9_.-]+_)([0-9]{8}_[0-9]{6})");
+    /** do_save_snapshot_by_type: a failed recovery or checkdb, archived without a core. */
+    private static final Pattern SNAPSHOT = Pattern.compile("AUTO_([A-Z]+(?:-[A-Z]+)*)_.*");
+    private static final Pattern LINK = Pattern.compile(
+        "reportShellCoreIssue\\('([^']*)', '([^']*)', '([^']*)', '([^']*)', '([^']*)', '([^']*)', '([^']*)'");
+
+    /** Free bytes of the filesystem of a path; -1 when unknown. */
+    public interface Space {
+        long free(Path path);
+    }
+
+    /** A core that CTP's check gave a link: its path in the container and its SUMMARY. */
+    public static final class Crash {
+        public final String core;
+        public final String summary;
+
+        Crash(String core, String summary) {
+            this.core = core;
+            this.summary = summary;
+        }
+    }
+
+    /** What a container was told, and what became of it. */
+    public static final class Claim {
+        public final String run;
+        public final String name;
+        public final boolean full;
+        /** Why only the stacks are kept; empty for a full archive. */
+        public final String reason;
+        private final String test;
+        private final List<Crash> crashes;
+        private final Set<String> keys;
+        private final long reservedBytes;
+        private boolean released;
+
+        Claim(String run, String test, String name, boolean full, String reason, List<Crash> crashes, Set<String> keys,
+              long reservedBytes) {
+            this.run = run;
+            this.test = test;
+            this.name = name;
+            this.full = full;
+            this.reason = reason;
+            this.crashes = crashes;
+            this.keys = keys;
+            this.reservedBytes = reservedBytes;
+        }
+    }
+
+    /** A kept archive (an entry of the index). */
+    private static final class Kept {
+        String name;
+        String run;
+        long at;
+        boolean full;
+        long bytes;
+        String test;
+        List<Crash> crashes = new ArrayList<>();
+        Set<String> keys = new LinkedHashSet<>();
+
+        JSONObject toJson() {
+            JSONArray c = new JSONArray();
+            for (Crash x : crashes) c.put(new JSONObject().put("core", x.core).put("summary", x.summary));
+            return new JSONObject().put("name", name).put("run", run).put("at", at).put("full", full).put("bytes", bytes)
+                .put("test", test).put("crashes", c).put("keys", new JSONArray(keys));
+        }
+
+        static Kept of(JSONObject o) {
+            Kept k = new Kept();
+            k.name = o.getString("name");
+            if (!NAME.matcher(k.name).matches()) throw new JSONException("not an archive name: " + k.name);
+            k.run = o.getString("run");
+            k.at = o.getLong("at");
+            k.full = o.getBoolean("full");
+            k.bytes = o.optLong("bytes");
+            k.test = o.optString("test");
+            JSONArray c = o.optJSONArray("crashes");
+            for (int i = 0; c != null && i < c.length(); i++) {
+                k.crashes.add(new Crash(c.getJSONObject(i).getString("core"), c.getJSONObject(i).getString("summary")));
+            }
+            JSONArray s = o.optJSONArray("keys");
+            for (int i = 0; s != null && i < s.length(); i++) k.keys.add(s.getString(i));
+            return k;
+        }
+    }
+
+    private final Path dir;
+    private final Path own;
+    private final Path index;
+    private final int keepDays;
+    private final long floorBytes;
+    private final Space space;
+    private final LongSupplier clock;
+    private final Logger log;
+
+    private final Map<String, Kept> archives = new LinkedHashMap<>();
+    /** run|key -> names of the full archives being written now */
+    private final Map<String, List<String>> writing = new HashMap<>();
+    private final Map<String, Long> lastSeen = new HashMap<>();
+    private long reservedBytes;
+    private boolean opened;
+    private boolean indexRead;
+    private String problem;
+    private int notDeleted;
+
+    /** @param instance tells the testers of one host apart (its port): each keeps an index of its own archives */
+    public CrashStore(Path errorBackup, String instance, int keepDays, long floorBytes, Logger log) {
+        this(errorBackup, instance, keepDays, floorBytes, CrashStore::usable, System::currentTimeMillis, log);
+    }
+
+    public CrashStore(Path errorBackup, String instance, int keepDays, long floorBytes, Space space, LongSupplier clock, Logger log) {
+        this.dir = errorBackup.toAbsolutePath().normalize();
+        this.own = dir.resolve(".regression");
+        this.index = own.resolve("index-" + instance.replaceAll("[^A-Za-z0-9_-]", "_") + ".jsonl");
+        this.keepDays = keepDays;
+        this.floorBytes = floorBytes;
+        this.space = space;
+        this.clock = clock;
+        this.log = log;
+        if (Files.exists(own)) {
+            open();
+        }
+    }
+
+    /** Free bytes of the nearest existing directory at or above path. */
+    static long usable(Path path) {
+        Path p = path;
+        while (p != null && !Files.exists(p)) p = p.getParent();
+        try {
+            return p == null ? -1 : Files.getFileStore(p).getUsableSpace();
+        } catch (IOException | SecurityException e) {
+            return -1;
+        }
+    }
+
+    /** The account's home directory, which is {@code ~} in CTP's text. */
+    public Path home() {
+        return dir.getParent();
+    }
+
+    public Path directory() {
+        return dir;
+    }
+
+    /** Why archives cannot be kept here, or null. Before the first case this only looks. */
+    public synchronized String problem() {
+        if (opened && problem == null) {
+            return null;
+        }
+        if (opened) {
+            open();   // it may have been repaired
+            return problem;
+        }
+        if (badName() != null) {
+            return badName();
+        }
+        Path p = dir;
+        while (p != null && !Files.exists(p)) p = p.getParent();
+        return p != null && Files.isDirectory(p) && Files.isWritable(p) ? null : "cannot write to " + dir;
+    }
+
+    private String badName() {
+        return DIR_NAME.equals(String.valueOf(dir.getFileName())) && dir.getParent() != null ? null
+            : dir + " is not named " + DIR_NAME + ": CTP's analysis looks for ~/" + DIR_NAME;
+    }
+
+    private void open() {
+        opened = true;
+        problem = badName();
+        if (problem != null) {
+            return;
+        }
+        try {
+            Files.createDirectories(own.resolve("names"));
+            Path probe = Files.createTempFile(own, "probe", null);
+            Files.delete(probe);
+        } catch (IOException | SecurityException e) {
+            problem = "cannot write to " + dir + ": " + e;
+            return;
+        }
+        if (indexRead) {
+            return;
+        }
+        indexRead = true;
+        if (!Files.exists(index)) {
+            return;
+        }
+        try {
+            String text = new String(Files.readAllBytes(index), StandardCharsets.UTF_8);
+            boolean whole = text.isEmpty() || text.endsWith("\n");
+            for (String line : text.split("\n")) {
+                if (line.trim().isEmpty()) continue;
+                try {
+                    Kept k = Kept.of(new JSONObject(line));
+                    archives.put(k.name, k);
+                } catch (JSONException e) {
+                    whole = false;
+                    log.warning("Crash archives: unreadable line in " + index + " skipped");
+                }
+            }
+            if (!whole) writeIndex();   // a cut last line would swallow the next one
+        } catch (IOException e) {
+            indexRead = false;
+            problem = "cannot read " + index + ": " + e;
+        }
+    }
+
+    // ------------------------------------------------------------------ one crash
+
+    /** The links CTP's check wrote for the archive into a result text. */
+    static List<Crash> crashes(String result, String archive) {
+        List<Crash> out = new ArrayList<>();
+        Matcher m = LINK.matcher(result == null ? "" : result);
+        while (m.find()) {
+            if (m.group(2).equals(archive)) {
+                out.add(new Crash(m.group(1), summary(m.group(7))));
+            }
+        }
+        return out;
+    }
+
+    /** The text between the outermost brackets, as QAHome takes it (ReportShellCoreIssueAction). */
+    static String summary(String title) {
+        int a = title.indexOf('[');
+        int b = title.lastIndexOf(']');
+        return (a >= 0 && b > a ? title.substring(a + 1, b) : title).trim();
+    }
+
+    /** What makes a crash a repeat of another: its SUMMARYs; a snapshot only repeats one of the same case. */
+    private static Set<String> keys(List<Crash> crashes, String result, String asked, String test) {
+        Set<String> keys = new LinkedHashSet<>();
+        for (Crash c : crashes) keys.add(c.summary.isEmpty() ? "(no summary)" : c.summary);
+        Matcher m = SNAPSHOT.matcher(asked);
+        if (m.matches()) keys.add(m.group(1) + " error in " + test);
+        if (keys.isEmpty()) {
+            int i = result == null ? -1 : result.indexOf("FATAL ERROR ");
+            String line = i < 0 ? "" : result.substring(i, endOfLine(result, i));
+            int code = line.indexOf("ERROR CODE");
+            line = (code > 0 ? line.substring(0, code) : line).trim();
+            keys.add(line.isEmpty() ? FATAL : line.length() > 300 ? line.substring(0, 300) : line);
+        }
+        return keys;
+    }
+
+    private static int endOfLine(String s, int from) {
+        int e = s.indexOf('\n', from);
+        return e < 0 ? s.length() : e;
+    }
+
+    /** A case of the run runs here: its archives are not deleted for space. */
+    public synchronized void seen(String run) {
+        if (!opened) {
+            open();
+        }
+        lastSeen.put(run, clock.getAsLong());
+    }
+
+    /**
+     * What a container may keep of its crash.
+     *
+     * @param run    the run's id
+     * @param max    full archives per SUMMARY and run
+     * @param asked  the name CTP gave the archive
+     * @param needKb the size of what CTP would copy
+     * @param result the case's result text so far, null when there is none
+     * @param work   where the container writes the archive
+     * @param test   the case
+     */
+    public synchronized Claim ask(String run, int max, String asked, long needKb, String result, Path work, String test) {
+        seen(run);
+        List<Crash> crashes = crashes(result, asked);
+        Set<String> keys = keys(crashes, result, asked, test);
+        boolean wanted = false;
+        for (String k : keys) {
+            if (complete(run, k).size() + writing(run, k).size() < max) wanted = true;
+        }
+        String no = problem();
+        if (no == null && wanted) {
+            no = noRoom(needKb * 1024, work);
+        } else if (no == null) {
+            no = "the first " + max + " crashes of this run with the same SUMMARY are kept in full";
+        }
+        String name = uniqueName(asked);
+        long reserve = no == null ? needKb * 1024 : 0;
+        if (no == null) {
+            for (String k : keys) writing.computeIfAbsent(run + "|" + k, x -> new ArrayList<>()).add(name);
+            reservedBytes += reserve;
+        }
+        return new Claim(run, test, name, no == null, no == null ? "" : no, crashes, keys, reserve);
+    }
+
+    private List<String> writing(String run, String key) {
+        return writing.getOrDefault(run + "|" + key, Collections.emptyList());
+    }
+
+    /** The claim's archive is no longer being written. */
+    public synchronized void release(Claim c) {
+        if (!c.released && c.full) {
+            for (String k : c.keys) {
+                writing.computeIfPresent(c.run + "|" + k, (x, names) -> {
+                    names.remove(c.name);
+                    return names.isEmpty() ? null : names;
+                });
+            }
+            reservedBytes -= c.reservedBytes;
+        }
+        c.released = true;
+    }
+
+    /** The answer file of a claim: the mode and the name, then the text that stands in for a core not kept. */
+    public synchronized String answer(Claim c) {
+        StringBuilder s = new StringBuilder(c.full ? "full " : "stacks ").append(c.name).append('\n');
+        if (!c.full) {
+            s.append("The core file is not kept: ").append(c.reason).append(".\n");
+            for (String k : c.keys) {
+                List<Kept> first = complete(c.run, k);
+                List<String> next = writing(c.run, k);
+                String see = !first.isEmpty() ? first.get(0).name : !next.isEmpty() ? next.get(0) : null;
+                if (see != null) s.append(k).append(": see ").append(see).append('\n');
+            }
+        }
+        return s.toString();
+    }
+
+    /** Full archives of the run with this SUMMARY, oldest first. */
+    private List<Kept> complete(String run, String key) {
+        List<Kept> out = new ArrayList<>();
+        for (Kept k : archives.values()) {
+            if (k.full && k.run.equals(run) && k.keys.contains(key)) out.add(k);
+        }
+        return out;
+    }
+
+    private String noRoom(long need, Path work) {
+        for (int round = 0; round < 2; round++) {
+            long free = Math.min(known(space.free(work)), known(space.free(dir)));
+            if (free == Long.MAX_VALUE || free - reservedBytes - need >= floorBytes) return null;
+            if (round == 0) {
+                freeSpace(floorBytes + reservedBytes + need);
+            } else {
+                return "no room on the disk (" + mb(free) + " MB free, the archive needs up to " + mb(need) + " MB, "
+                    + mb(floorBytes) + " MB must stay free)";
+            }
+        }
+        return null;
+    }
+
+    private static long known(long free) {
+        return free < 0 ? Long.MAX_VALUE : free;
+    }
+
+    private static long mb(long bytes) {
+        return bytes / (1024 * 1024);
+    }
+
+    /** CTP's name has the time to the second; containers side by side can crash in the same one. */
+    private String uniqueName(String asked) {
+        Matcher m = NAME.matcher(asked);
+        if (!m.matches() || problem != null) {
+            return asked;
+        }
+        SimpleDateFormat f = new SimpleDateFormat("yyyyMMdd_HHmmss");
+        long t;
+        try {
+            t = f.parse(m.group(2)).getTime();
+        } catch (ParseException e) {
+            return asked;
+        }
+        for (int i = 0; i < 3600; i++, t += 1000) {
+            String name = m.group(1) + f.format(new Date(t));
+            if (archives.containsKey(name) || Files.exists(dir.resolve(name)) || Files.exists(dir.resolve(name + ".tar.gz"))) {
+                continue;
+            }
+            try {
+                Files.createFile(own.resolve("names").resolve(name));   // also against another tester on this host
+                return name;
+            } catch (FileAlreadyExistsException e) {
+                // taken
+            } catch (IOException e) {
+                return name;
+            }
+        }
+        return asked;
+    }
+
+    /**
+     * The container is gone: takes its archive over. Returns what the tester's answer says of the crash:
+     * {@code archive}, {@code kept} (full, stacks or none), {@code reason}, {@code crashes} and, for a repeat,
+     * {@code links}: where the link of a core points instead of the case's own archive.
+     *
+     * @param from the directory the container wrote the archive to
+     * @param full whether it wrote a full archive, as far as it says; without its answer in time it keeps the stacks
+     */
+    public synchronized JSONObject finish(Claim c, Path from, boolean full) {
+        release(c);
+        long now = clock.getAsLong();
+        lastSeen.put(c.run, now);
+        String reason = c.reason;
+        String kept = "none";
+        Path file = from.resolve(c.name + ".tar.gz");
+        if (!Files.isRegularFile(file)) {
+            reason = "the container left no archive" + (reason.isEmpty() ? "" : "; " + reason);
+        } else if (problem() != null) {
+            reason = problem;
+        } else {
+            try {
+                Path to = dir.resolve(c.name + ".tar.gz");
+                try {
+                    Files.move(file, to, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Path part = own.resolve(c.name + ".part");
+                    Files.copy(file, part, StandardCopyOption.REPLACE_EXISTING);
+                    Files.move(part, to, StandardCopyOption.ATOMIC_MOVE);
+                    Files.delete(file);
+                }
+                Kept k = new Kept();
+                k.name = c.name;
+                k.run = c.run;
+                k.at = now;
+                k.full = c.full && full;
+                k.bytes = Files.size(to);
+                k.test = c.test;
+                k.crashes.addAll(c.crashes);
+                k.keys.addAll(c.keys);
+                archives.put(k.name, k);
+                Files.write(index, (k.toJson() + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                kept = k.full ? "full" : "stacks";
+            } catch (IOException | SecurityException e) {
+                reason = "the archive could not be moved to " + dir + ": " + e;
+                log.warning("Crash archive " + c.name + ": " + reason);
+            }
+        }
+        JSONArray list = new JSONArray();
+        for (Crash x : c.crashes) list.put(new JSONObject().put("core", x.core).put("summary", x.summary));
+        JSONObject out = new JSONObject().put("archive", c.name).put("kept", kept).put("reason", reason)
+            .put("keys", new JSONArray(c.keys)).put("crashes", list);
+        if (!"full".equals(kept)) {
+            JSONArray links = new JSONArray();
+            for (Crash x : c.crashes) {
+                String key = x.summary.isEmpty() ? "(no summary)" : x.summary;
+                for (Kept first : complete(c.run, key)) {
+                    String core = coreOf(first, x.summary);
+                    if (core == null) continue;
+                    links.put(new JSONObject().put("core", x.core).put("toArchive", first.name).put("toCore", core));
+                    break;
+                }
+            }
+            if (links.length() > 0) out.put("links", links);
+        }
+        return out;
+    }
+
+    private static String coreOf(Kept k, String summary) {
+        for (Crash c : k.crashes) {
+            if (c.summary.equals(summary)) return c.core;
+        }
+        return null;
+    }
+
+    /** The result text with the links of a repeat's cores opening the first archive ({@code links} of finish). */
+    public static String relink(String result, String archive, JSONObject crash) {
+        JSONArray links = crash.optJSONArray("links");
+        String s = result;
+        for (int i = 0; s != null && links != null && i < links.length(); i++) {
+            JSONObject l = links.getJSONObject(i);
+            s = s.replace("reportShellCoreIssue('" + l.getString("core") + "', '" + archive + "',",
+                "reportShellCoreIssue('" + l.getString("toCore") + "', '" + l.getString("toArchive") + "',");
+        }
+        return s;
+    }
+
+    // ------------------------------------------------------------------ retention
+
+    /** Deletes what is older than keepDays, and the oldest when the disk is below its floor. */
+    public synchronized void sweep() {
+        if (!opened || problem() != null) {
+            return;
+        }
+        notDeleted = 0;
+        long now = clock.getAsLong();
+        long old = now - keepDays * 24L * 60 * 60_000L;
+        boolean changed = false;
+        for (Kept k : new ArrayList<>(archives.values())) {
+            if (k.at < old && !going(k.run, k.at, now)) changed |= delete(k, "older than " + keepDays + " days");
+        }
+        try (DirectoryStream<Path> names = Files.newDirectoryStream(own.resolve("names"))) {
+            for (Path n : names) {
+                if (Files.getLastModifiedTime(n).toMillis() < old) Files.delete(n);
+            }
+        } catch (IOException e) {
+            log.fine("Crash archives: old names: " + e);
+        }
+        if (changed) writeIndex();
+        freeSpace(floorBytes);
+        lastSeen.values().removeIf(t -> now - t > 10 * RUN_IDLE_MS);
+    }
+
+    /** Deletes the oldest archives of runs that are over until the disk has this much free space. */
+    private void freeSpace(long wanted) {
+        long now = clock.getAsLong();
+        List<Kept> byAge = new ArrayList<>(archives.values());
+        byAge.sort((a, b) -> Long.compare(a.at, b.at));
+        boolean changed = false;
+        for (Kept k : byAge) {
+            long free = space.free(dir);
+            if (free < 0 || free >= wanted) break;
+            if (going(k.run, k.at, now)) continue;
+            changed |= delete(k, "free disk space is " + mb(free) + " MB");
+        }
+        if (changed) writeIndex();
+    }
+
+    /** Whether the run may still be going: a case of it ran here lately. */
+    private boolean going(String run, long at, long now) {
+        return now - Math.max(at, lastSeen.getOrDefault(run, 0L)) < RUN_IDLE_MS;
+    }
+
+    /** The archive, and the directory QAHome's analysis unpacked it to. */
+    private boolean delete(Kept k, String why) {
+        try {
+            Files.deleteIfExists(dir.resolve(k.name + ".tar.gz"));
+        } catch (IOException | SecurityException e) {
+            notDeleted++;
+            log.warning("Crash archive " + k.name + " could not be deleted: " + e);
+            return false;
+        }
+        File unpacked = dir.resolve(k.name).toFile();
+        if (unpacked.isDirectory()) {
+            SafeIo.deleteDirectory(unpacked);
+            if (unpacked.exists()) {
+                notDeleted++;   // unpacked by an account whose files are not ours to delete (runbook)
+                log.warning("The unpacked crash archive " + unpacked + " could not be deleted");
+            }
+        }
+        archives.remove(k.name);
+        log.info("Crash archive " + k.name + " deleted: " + why);
+        return true;
+    }
+
+    private void writeIndex() {
+        StringBuilder s = new StringBuilder();
+        for (Kept k : archives.values()) s.append(k.toJson()).append('\n');
+        try {
+            Path tmp = own.resolve("index.tmp");
+            Files.write(tmp, s.toString().getBytes(StandardCharsets.UTF_8));
+            Files.move(tmp, index, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            log.warning("Crash archives: the index could not be written: " + e);
+        }
+    }
+
+    /** For the tester's /health. */
+    public synchronized JSONObject health() {
+        String p = problem();
+        long bytes = 0;
+        for (Kept k : archives.values()) bytes += k.bytes;
+        long free = space.free(dir);
+        return new JSONObject().put("dir", dir.toString()).put("ok", p == null).put("problem", p == null ? "" : p)
+            .put("archives", archives.size()).put("mb", mb(bytes)).put("freeMb", free < 0 ? -1 : mb(free))
+            .put("floorMb", mb(floorBytes)).put("notDeleted", notDeleted);
+    }
+
+    /** Names of the archives in the index, oldest first (for tests and the report). */
+    public synchronized List<String> names() {
+        return Collections.unmodifiableList(new ArrayList<>(archives.keySet()));
+    }
+}

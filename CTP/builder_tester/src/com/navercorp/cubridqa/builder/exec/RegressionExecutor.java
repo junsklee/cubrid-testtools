@@ -6,11 +6,14 @@ import com.navercorp.cubridqa.builder.ctp.CtpProvisioner;
 import com.navercorp.cubridqa.builder.docker.DockerImageBuilder;
 import com.navercorp.cubridqa.builder.docker.DockerLabels;
 import com.navercorp.cubridqa.builder.git.ShellTcSync;
+import com.navercorp.cubridqa.builder.regression.CaseCrashes;
+import com.navercorp.cubridqa.builder.regression.CrashStore;
 import com.navercorp.cubridqa.builder.regression.RegressionAnswer;
 import com.navercorp.cubridqa.builder.regression.RegressionConsole;
 import com.navercorp.cubridqa.builder.regression.RegressionHealth;
 import com.navercorp.cubridqa.builder.regression.RegressionScript;
 import com.navercorp.cubridqa.builder.tester.CancelledRequests;
+import com.navercorp.cubridqa.builder.tester.SafeIo;
 import com.navercorp.cubridqa.builder.tester.TestRequest;
 import com.navercorp.cubridqa.builder.tester.TestResult;
 import com.navercorp.cubridqa.builder.tester.TestStatus;
@@ -21,7 +24,10 @@ import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.SecureRandom;
@@ -42,14 +48,20 @@ import java.util.logging.Logger;
  *
  * <p>The container runs the optimized executor's set-up and then RegressionScript. On a timeout the
  * tester ends the case's processes the way CTP does (RegressionScript.timeoutScript) and lets the
- * script go on with CTP's after-case check, so a timed-out case still reports its cores.
+ * script go on with CTP's after-case check, so a timed-out case still reports its cores. A crash, found
+ * in the case or after it, is archived on this host (CaseCrashes, CrashStore).
  */
 public final class RegressionExecutor {
     /** Label naming the tester instance that started a container; a restarted tester removes its own. */
     public static final String INSTANCE_LABEL = "builder_tester.regression_tester";
+    /** Label naming the process of that tester: the containers of a process that is gone are left behind. */
+    static final String PROCESS_LABEL = "builder_tester.regression_process";
+    /** In a case's work directory: whose it is, for a tester that starts after it was killed. */
+    static final String OWNER_FILE = ".regression_owner";
     static final int CONSOLE_MAX_BYTES = 4 * 1024 * 1024;
     private static final long HEALTH_INTERVAL_MS = 2_000L;
     private static final long SETUP_LIMIT_MS = TimeUnit.MINUTES.toMillis(20);
+    private static final long SWEEP_INTERVAL_MS = TimeUnit.MINUTES.toMillis(10);
     private static final long MB = 1024L * 1024L;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static volatile Path dockerRoot;
@@ -60,6 +72,8 @@ public final class RegressionExecutor {
     private final CtpProvisioner ctpProvisioner;
     private final Object imageBuilder;
     private final String instance;
+    private final String process = Long.toHexString(RANDOM.nextLong() | Long.MIN_VALUE);
+    private final CrashStore crashes;
 
     public RegressionExecutor(Config config, BuildCache buildCache, ShellTcSync shellTcSync, Object imageBuilder,
                               CtpProvisioner ctpProvisioner) {
@@ -69,6 +83,29 @@ public final class RegressionExecutor {
         this.imageBuilder = imageBuilder;
         this.ctpProvisioner = ctpProvisioner;
         this.instance = instanceId(config);
+        this.crashes = new CrashStore(Paths.get(config.getRegressionErrorBackupDir()), String.valueOf(config.getTesterPort()),
+            config.getRegressionCrashKeepDays(), config.getRegressionCrashDiskFreeMinGb() * 1024 * MB,
+            Logger.getLogger(CrashStore.class.getName()));
+    }
+
+    /** What the tester does beside its cases: what a killed tester left behind, once, and old crash archives. */
+    public void startHousekeeping(Logger log) {
+        Thread t = new Thread(() -> {
+            boolean clean = false;
+            while (true) {
+                try {
+                    clean = clean || removeLeftovers(log);
+                    crashes.sweep();
+                    Thread.sleep(SWEEP_INTERVAL_MS);
+                } catch (InterruptedException e) {
+                    return;
+                } catch (RuntimeException e) {
+                    log.log(Level.WARNING, "Cleaning up crash archives failed", e);
+                }
+            }
+        }, "regression-housekeeping");
+        t.setDaemon(true);
+        t.start();
     }
 
     /** host:port of this tester, as the Builder knows it. */
@@ -91,32 +128,81 @@ public final class RegressionExecutor {
     }
 
     /**
-     * Removes containers this tester instance left behind (it was killed or restarted while cases
-     * ran). Only its own: instances on one host share the Docker daemon.
+     * Removes what this tester instance left behind when it was killed while cases ran: their containers, and
+     * their work directories, which can hold many GB. Only its own: instances on one host share the Docker
+     * daemon and may share the work directory. A case this process started meanwhile is not touched.
+     *
+     * @return false when Docker did not answer, so that it is tried again
      */
-    public void removeLeftovers(Logger log) {
-        String filter = "label=" + INSTANCE_LABEL + "=" + instance;
+    public boolean removeLeftovers(Logger log) {
         try {
-            Process p = new ProcessBuilder("docker", "ps", "-aq", "--filter", filter).redirectErrorStream(true).start();
-            String ids = new String(readAll(p), StandardCharsets.UTF_8).trim();
-            p.waitFor(60, TimeUnit.SECONDS);
-            if (p.exitValue() != 0 || ids.isEmpty()) {
-                return;
+            Process p = new ProcessBuilder("docker", "ps", "-a", "--filter", "label=" + INSTANCE_LABEL + "=" + instance,
+                "--format", "{{.ID}} {{.Label \"" + PROCESS_LABEL + "\"}}").redirectErrorStream(true).start();
+            String text = new String(readAll(p), StandardCharsets.UTF_8).trim();
+            if (!p.waitFor(60, TimeUnit.SECONDS) || p.exitValue() != 0) {
+                log.warning("Could not look for regression containers left behind: " + text);
+                return false;
             }
             List<String> rm = new ArrayList<>(Arrays.asList("docker", "rm", "-f"));
-            rm.addAll(Arrays.asList(ids.split("\\s+")));
-            Process r = new ProcessBuilder(rm).redirectErrorStream(true).start();
-            readAll(r);
-            r.waitFor(120, TimeUnit.SECONDS);
-            log.warning("Removed " + (rm.size() - 3) + " regression container(s) an earlier run of this tester left behind");
-        } catch (Exception e) {
+            for (String line : text.split("\n")) {
+                String[] w = line.trim().split("\\s+");
+                if (!w[0].isEmpty() && !(w.length > 1 && process.equals(w[1]))) rm.add(w[0]);
+            }
+            if (rm.size() > 3) {
+                Process r = new ProcessBuilder(rm).redirectErrorStream(true).start();
+                readAll(r);
+                r.waitFor(120, TimeUnit.SECONDS);
+                log.warning("Removed " + (rm.size() - 3) + " regression container(s) an earlier run of this tester left behind");
+            }
+        } catch (IOException e) {
             log.warning("Could not look for regression containers left behind: " + e.getMessage());
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
+        int dirs = 0;
+        for (Path attempt : list(Paths.get(config.getWorkDir()), "test_*")) {
+            for (Path dir : list(attempt, "regression_*")) {
+                String owner = readText(dir.resolve(OWNER_FILE), 10_000);
+                JSONObject o;
+                try {
+                    o = new JSONObject(owner == null ? "{}" : owner);
+                } catch (org.json.JSONException e) {
+                    continue;   // the sweep of old attempts takes it after a day
+                }
+                if (!instance.equals(o.optString("tester")) || process.equals(o.optString("process"))) {
+                    continue;
+                }
+                String image = o.optString("image");
+                if (!o.optString("scratch").isEmpty()) ShellScratch.remove(Paths.get(o.getString("scratch")), image, log);
+                ShellScratch.remove(dir, image, log);
+                SafeIo.deleteDirectory(attempt.toFile());
+                dirs++;
+            }
+        }
+        if (dirs > 0) {
+            log.warning("Removed the work directories of " + dirs + " case(s) an earlier run of this tester left behind");
+        }
+        return true;
+    }
+
+    private static List<Path> list(Path dir, String glob) {
+        List<Path> out = new ArrayList<>();
+        try (DirectoryStream<Path> s = Files.newDirectoryStream(dir, glob)) {
+            for (Path p : s) {
+                if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) out.add(p);
+            }
+        } catch (IOException | DirectoryIteratorException e) {
+            // no such directory, or not ours to read
+        }
+        return out;
     }
 
     /**
      * What /health says of this tester for regression runs: the account QAHome's crash links name,
-     * whether a crashing case leaves a core file where CTP's check finds it, and the free disk space.
+     * whether a crashing case leaves a core file where CTP's check finds it, whether crash archives
+     * can be kept, and the free disk space.
      */
     public JSONObject health() {
         String pattern;
@@ -138,6 +224,7 @@ public final class RegressionExecutor {
                 .put("user", config.getRegressionSshUser()))
             .put("cores", new JSONObject().put("ok", coreProblem == null).put("pattern", pattern == null ? "" : pattern)
                 .put("problem", coreProblem == null ? "" : coreProblem))
+            .put("crashes", crashes.health())
             .put("workDirFreeMb", freeMb)
             .put("diskFreeMinMb", config.getRegressionDiskFreeMinMb())
             .put("diskOk", freeMb < 0 || freeMb >= config.getRegressionDiskFreeMinMb());
@@ -231,7 +318,10 @@ public final class RegressionExecutor {
             return "cancelled";
         }
         Path dockerWorkDir = Files.createTempDirectory(workDir, "regression_");
-        Files.createDirectories(dockerWorkDir.resolve("regression"));
+        Path out = dockerWorkDir.resolve("regression");
+        Files.createDirectories(out);
+        String runId = opts.optString("run", "unknown");
+        crashes.seen(runId);
 
         // The image with the build installed
         String commitShort = request.getCommitShort() != null ? request.getCommitShort() : "unknown";
@@ -247,9 +337,18 @@ public final class RegressionExecutor {
         }
         metrics.dockerImage(image);
 
-        // CTP and the case's checkout
-        Path ctpSource = EnvScriptFactory.shellCtpSource(config, ctpProvisioner, request, log);
-        EnvScriptFactory.stageCtpResources(ctpSource, dockerWorkDir.resolve("CTP"), log);
+        // CTP and the case's checkout. Another CTP than the run's could change the verdict: no fallback here
+        try {
+            Path ctp = dockerWorkDir.resolve("CTP");
+            EnvScriptFactory.stageCtpResources(ctpProvisioner != null && config.isShellCtpFromRepo()
+                ? ctpProvisioner.preparePayload(request.getCtpSqlBaseSha(), log).ctpDir
+                : EnvScriptFactory.shellCtpSource(config, null, request, log), ctp, log);
+            CaseCrashes.install(ctp.resolve("shell/init_path"), out, RegressionScript.OUT, a.sshHost, a.sshPort, a.sshUser,
+                crashes.home().toString(), opts.optString("coreExcludes", ""));
+        } catch (IOException e) {
+            a.fault = "no CTP for the case: " + (e.getMessage() != null ? e.getMessage() : e.toString());
+            return TestStatus.ENVIRONMENT_ERROR.getValue();
+        }
         boolean shared = config.isTcCheckoutShared();
         Path repo;
         String relativeDir;
@@ -275,7 +374,7 @@ public final class RegressionExecutor {
         }
         String script = EnvScriptFactory.optimizedSetup(request.getTestName(), request.getExpectedBuildVersion(), relativeDir,
                 "/workspace/CTP", EnvScriptFactory.TESTCASE_MOUNT, false, requestId, shared)
-            .append(RegressionScript.body(request.getTestScript(), token, caseEnv, a.sshHost, a.sshPort, a.sshUser))
+            .append(RegressionScript.body(request.getTestScript(), token, caseEnv))
             .toString();
         Path scriptPath = dockerWorkDir.resolve("run_test.sh");
         Files.write(scriptPath, script.getBytes(StandardCharsets.UTF_8));
@@ -291,6 +390,8 @@ public final class RegressionExecutor {
             ? ShellScratch.create(config.getShellScratchDir(), dockerWorkDir.getFileName().toString(),
                 config.getShellScratchMaxUsedPercent(), log)
             : null;
+        Files.write(dockerWorkDir.resolve(OWNER_FILE), new JSONObject().put("tester", instance).put("process", process)
+            .put("image", image).put("scratch", scratch == null ? "" : scratch.toString()).toString().getBytes(StandardCharsets.UTF_8));
         List<String> cmd = new ArrayList<>(Arrays.asList("docker", "run", "--rm"));
         OptimizedDockerExecutor.addRuntimeLimits(config, request, cmd, log, false);
         if (config.getRegressionMemoryLimitMb() > 0) {
@@ -303,7 +404,7 @@ public final class RegressionExecutor {
         cmd.addAll(Arrays.asList("--log-driver", "json-file", "--log-opt", "max-size=50m", "--log-opt", "max-file=3"));
         cmd.addAll(Arrays.asList("--name", container));
         DockerLabels.addRequestLabel(cmd, requestId);
-        cmd.addAll(Arrays.asList("--label", INSTANCE_LABEL + "=" + instance));
+        cmd.addAll(Arrays.asList("--label", INSTANCE_LABEL + "=" + instance, "--label", PROCESS_LABEL + "=" + process));
         cmd.addAll(Arrays.asList("--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined", "--init",
             "--tmpfs", "/tmp:exec,size=2G", "--shm-size=2g"));
         if (scratch != null) {
@@ -325,6 +426,8 @@ public final class RegressionExecutor {
         a.console = console;
         int timeoutMinutes = opts.optInt("caseTimeoutMinutes", 90);
         long finishMs = TimeUnit.MINUTES.toMillis(config.getRegressionFinishMinutes());
+        long crashMs = Math.max(finishMs, TimeUnit.MINUTES.toMillis(config.getRegressionCrashMinutes()));
+        CaseCrashes caseCrashes = new CaseCrashes(crashes, runId, opts.optInt("crashFullArchives", 3), request.getTestName(), out, log);
         String status = null;
         health.start();
         Process process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
@@ -365,8 +468,13 @@ public final class RegressionExecutor {
                     } else if (a.timedOut && now - endedAt > TimeUnit.MILLISECONDS.toNanos(finishMs)) {
                         break;   // the case does not end: fault
                     }
-                } else if (now - console.endedNanos() > TimeUnit.MILLISECONDS.toNanos(finishMs) && !console.done()) {
-                    break;       // the after-case check hangs: fault
+                } else if (!console.done() && now - console.endedNanos() > TimeUnit.MILLISECONDS.toNanos(
+                        caseCrashes.busy() || coresFound(out) > 0 ? crashMs : finishMs)) {
+                    break;       // the after-case check hangs: a fault, unless a crash was found
+                }
+                boolean afterCase = console.ended();
+                if (caseCrashes.poll() && afterCase) {
+                    health.stop();   // the case is over; what its archive does to the disk is not its own
                 }
                 if (console.done() && !process.isAlive()) {
                     break;
@@ -386,14 +494,16 @@ public final class RegressionExecutor {
             }
             health.stop();
             ShellScratch.remove(scratch, image, log);
+            caseCrashes.close();
+            a.crashes = caseCrashes.toJson();
         }
 
         if (console.started()) {
             long end = console.endedNanos() != 0 ? console.endedNanos() : System.nanoTime();
             a.elapseMs = TimeUnit.NANOSECONDS.toMillis(end - console.startedNanos());
         }
-        Path out = dockerWorkDir.resolve("regression");
-        a.result = readText(out.resolve(RegressionScript.RESULT_FILE), CONSOLE_MAX_BYTES);
+        a.result = caseCrashes.relink(readText(out.resolve(RegressionScript.RESULT_FILE), CONSOLE_MAX_BYTES));
+        a.coresFound = coresFound(out);
         a.finalCheck = readText(out.resolve(RegressionScript.FINAL_CHECK_FILE), 64 * 1024);
         String fcExit = readText(out.resolve(RegressionScript.FINAL_CHECK_EXIT_FILE), 100);
         if (fcExit != null && fcExit.trim().matches("[0-9]{1,3}")) {
@@ -408,7 +518,15 @@ public final class RegressionExecutor {
         if (a.result == null && console.done()) {
             a.result = "";   // the case removed its .result: blank, as CTP reads it
         }
+        if (!console.done()) {
+            ShellScratch.remove(dockerWorkDir, image, log);   // the script did not give root's files back
+        }
         return status;
+    }
+
+    private static int coresFound(Path out) {
+        String n = readText(out.resolve(RegressionScript.CORES_FILE), 100);
+        return n != null && n.trim().matches("[0-9]{1,6}") ? Integer.parseInt(n.trim()) : -1;
     }
 
     /** Ends a timed-out case inside its container, the way CTP does. */

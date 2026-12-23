@@ -1,5 +1,6 @@
 package com.navercorp.cubridqa.builder.regression;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -30,6 +31,10 @@ public final class RegressionAnswer {
     public String sshUser;
     public String tester;
     public String container;
+    /** Core files the case left; -1 when the after-case check did not start. */
+    public int coresFound = -1;
+    /** What became of each crash CTP's check found in the case or after it (CaseCrashes.toJson), or null. */
+    public JSONArray crashes;
 
     /** Why the case says nothing about the product, or null. */
     public String fault() {
@@ -47,18 +52,20 @@ public final class RegressionAnswer {
         if (!console.ended()) {
             return timedOut ? "the case could not be ended after its timeout" : "the container ended while the case ran";
         }
-        if (!console.done()) {
-            return "CTP's after-case check did not finish";
+        // The crash is in the result before its archive is written: an archive that failed takes nothing from it
+        if (!console.done() && (crashes == null || result == null)) {
+            return "CTP's after-case check did not finish"
+                + (coresFound > 0 ? "; the case had left " + coresFound + " core file(s)" : "");
         }
-        if (finalCheckExit != null && finalCheckExit == 9) {
-            return "CTP's after-case check could not run: shell_utils.sh not found";
+        if (finalCheckExit != null && finalCheckExit == RegressionScript.NO_CHECK_EXIT) {
+            return "CTP's after-case check could not run: " + (finalCheck == null ? "no output" : finalCheck.trim());
         }
         return RegressionHealth.fault(diskFreeMinMb, floorMb, oomKills, pidsLimitHits);
     }
 
-    /** Whether the case ran to its end and the after-case check after it. */
+    /** Whether the case ran to its end and the after-case check after it, as far as the result needs it. */
     public boolean caseRan() {
-        return console != null && console.done();
+        return console != null && (console.done() || console.ended() && crashes != null && result != null);
     }
 
     public JSONObject toJson() {
@@ -93,6 +100,12 @@ public final class RegressionAnswer {
         }
         if (container != null) {
             o.put("container", container);
+        }
+        if (coresFound >= 0) {
+            o.put("coresFound", coresFound);
+        }
+        if (crashes != null) {
+            o.put("crashes", crashes);
         }
         return o;
     }

@@ -38,6 +38,8 @@ public final class RegressionOptions {
     public final int crashFullArchives;
     /** What CTP's configuration sets for every case (TEST_BIG_SPACE and the like). */
     public final Map<String, String> caseEnv;
+    /** The text of CTP's CTP_CORE_EXCLUDE_FILE: crashes whose stack matches it are not reported; empty: none. */
+    public final String coreExcludes;
 
     private RegressionOptions(JSONObject o, JSONArray builds) {
         run = o.optString("run", "").trim();
@@ -55,6 +57,8 @@ public final class RegressionOptions {
         require(lease > 0 && lease <= 24 * 60, "leaseMinutes must be above 0 and at most 1440");
         leaseMs = Math.max(1_000L, (long) (lease * MINUTE));
         crashFullArchives = intIn(o, "crashFullArchives", 3, 1, 1000);
+        coreExcludes = o.optString("coreExcludes", "");
+        require(coreExcludes.length() <= 64 * 1024, "coreExcludes is longer than 64 KB");
         caseEnv = new TreeMap<>();
         JSONObject env = o.optJSONObject("caseEnv");
         if (env != null) {
@@ -77,6 +81,14 @@ public final class RegressionOptions {
         return new RegressionOptions(o, request.optJSONArray("officialBuilds"));
     }
 
+    /**
+     * How long the Builder waits for a tester's answer to one case at most: the case's own limit, and three
+     * hours for a slot, the image, the set-up and the check with a large core.
+     */
+    public long readTimeoutMs() {
+        return (caseTimeoutMinutes + 180) * MINUTE;
+    }
+
     /** What a tester needs to know, sent with every case. */
     public JSONObject forTester() {
         return new JSONObject()
@@ -85,6 +97,7 @@ public final class RegressionOptions {
             .put("caseTimeoutMinutes", caseTimeoutMinutes)
             .put("scratch", scratchOnDisk ? "disk" : "tester")
             .put("crashFullArchives", crashFullArchives)
+            .put("coreExcludes", coreExcludes)
             .put("caseEnv", new JSONObject(caseEnv));
     }
 

@@ -218,9 +218,7 @@ public class Tester {
             // Cases of a regression run (docs/QAHOME_REGRESSION.md): their own executor, no fallback
             com.navercorp.cubridqa.builder.exec.RegressionExecutor regressionExecutor =
                 new com.navercorp.cubridqa.builder.exec.RegressionExecutor(config, buildCache, shellTcSync, imageBuilder, ctpProvisioner);
-            Thread leftovers = new Thread(() -> regressionExecutor.removeLeftovers(logger), "regression-leftovers");
-            leftovers.setDaemon(true);
-            leftovers.start();
+            regressionExecutor.startHousekeeping(logger);
             testOrchestrator.setRegressionExecutor(regressionExecutor);
         }
         if (config.isVmMode()) {

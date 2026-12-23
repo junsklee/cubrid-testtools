@@ -2,39 +2,49 @@
 # Runs cases through the real RegressionExecutor (the tester side of a regression run) in real containers.
 #
 #   check_tester.sh standins IMAGE                     two stand-in cases: a fatal error, a hang past a 1-minute timeout
+#   check_tester.sh crash IMAGE                        two crashes with one SUMMARY (gcore of a server): the first is kept in
+#                                                      full, the second keeps its stacks and opens the first; then a tester
+#                                                      killed while a case runs, and what the next one cleans up
 #   check_tester.sh cases IMAGE CASES_ROOT shell/...   real cases of a checkout (CASES_ROOT holds shell/); all must run
 #
 # IMAGE: a per-commit test image with CUBRID in /opt/cubrid (docker images | grep _store_). One container at a time.
 # Containers are named ${QDR_CONTAINER_PREFIX:-qdr-regression}_*; the work directory is under ${QDR_WORK:-/tmp}.
 set -e
+[ -z "$QDR_LOCAL_ENV" ] || { set -a; . "$QDR_LOCAL_ENV"; set +a; }
 here=$(cd "$(dirname "$0")" && pwd)
 bt=$(cd "$here/../.." && pwd)
 mode=$1 image=$2; shift 2 || true
-[ -n "$image" ] || { sed -n 2,9p "$0"; exit 2; }
+[ -n "$image" ] || { sed -n 2,14p "$0"; exit 2; }
 work=$(mktemp -d "${QDR_WORK:-/tmp}/check_tester.XXXXXX")
-trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/classes" "$work/workdir/shell_tc" "$work/workdir/cubrid_src" "$work/home"
-# The CTP the cases run with: this tree's (a tester reads ~/cubrid-testtools/CTP)
-ln -s "$(cd "$bt/../.." && pwd)" "$work/home/cubrid-testtools"
+# QDR_KEEP=DIR: what the crash mode archived goes there (check_analysis.sh reads it)
+trap '[ -z "$QDR_KEEP" ] || [ ! -d "$work/home/ERROR_BACKUP" ] || { mkdir -p "$QDR_KEEP"; mv "$work/home/ERROR_BACKUP" "$work"/tester_*/*.reply.json "$QDR_KEEP/"; }; rm -rf "$work"' EXIT
+mkdir -p "$work/classes" "$work/home"
+# The CTP the cases run with (a tester without a provisioner reads ~/cubrid-testtools/CTP): QDR_CTP, or this tree's
+ln -s "$(cd "${QDR_CTP:-$bt/..}/.." && pwd)" "$work/home/cubrid-testtools"
 S=$bt/../common/sched/lib
 cp="$bt/lib/json.jar:$bt/lib/jsch-0.1.55.jar:$S/activemq-client-5.8.0.jar:$S/geronimo-jms_1.1_spec-1.1.1.jar"
 find "$bt/src" -name '*.java' ! -path '*/builder/test/*' > "$work/sources.txt"
 echo "$here/tester/TesterCheck.java" >> "$work/sources.txt"
 javac -nowarn -encoding UTF-8 -cp "$cp" -d "$work/classes" @"$work/sources.txt" 2> "$work/javac.log" || { cat "$work/javac.log"; exit 1; }
 (cd "$bt/src" && find . -type f ! -name '*.java' | cpio -pdm --quiet "$work/classes")
-cat > "$work/tester.conf" <<CONF
-work_dir=$work/workdir
-cubrid_src_dir=$work/workdir/cubrid_src
-shell_tc_dir=$work/workdir/shell_tc
-tester_port=18990
-tester_advertised_address=check-tester:18990
+# run PORT ARGS... : TesterCheck as the tester on that port, with a work directory of its own
+run() {
+    local port=$1 dir=$work/tester_$1; shift
+    mkdir -p "$dir/shell_tc" "$dir/cubrid_src"
+    cat > "$work/$port.conf" <<CONF
+work_dir=$dir
+cubrid_src_dir=$dir/cubrid_src
+shell_tc_dir=$dir/shell_tc
+tester_port=$port
+tester_advertised_address=check-tester:$port
 regression_container_prefix=${QDR_CONTAINER_PREFIX:-qdr-regression}
 regression_ssh_host=10.9.8.7
 regression_ssh_user=qa
 regression_finish_minutes=3
 tc_checkout_mode=shared
 CONF
-run() { nice java -Duser.home="$work/home" -cp "$work/classes:$cp" TesterCheck "$work/tester.conf" "$@"; }
+    nice java -Duser.home="$work/home" -cp "$work/classes:$cp" TesterCheck "$work/$port.conf" "$@"
+}
 case "$mode" in
     standins)
         tc=$work/tc/shell/_qdr; mkdir -p "$tc/qdr_fatal/cases" "$tc/qdr_sleepy/cases"
@@ -43,9 +53,39 @@ case "$mode" in
             'echo "the case passes; CTP'"'"'s check finds the fatal error"' 'write_ok' > "$tc/qdr_fatal/cases/qdr_fatal.sh"
         printf '%s\n' '. $init_path/init.sh' 'init test' 'cubrid_createdb qdrdb >/dev/null 2>&1' 'cubrid server start qdrdb' \
             'echo "server started, now hanging"' 'sleep 600' 'echo "never printed"' 'write_ok' > "$tc/qdr_sleepy/cases/qdr_sleepy.sh"
-        run "$work/tc" "$image" 1 standins shell/_qdr/qdr_fatal/cases/qdr_fatal.sh shell/_qdr/qdr_sleepy/cases/qdr_sleepy.sh;;
+        run 18990 "$work/tc" "$image" 1 standins shell/_qdr/qdr_fatal/cases/qdr_fatal.sh shell/_qdr/qdr_sleepy/cases/qdr_sleepy.sh;;
+    crash)
+        tc=$work/tc/shell/_qdr
+        for n in qdr_core1 qdr_core2; do
+            mkdir -p "$tc/$n/cases"
+            # gcore writes the core a crash would leave: of cub_master, which takes seconds, or with
+            # QDR_CORE_OF=cub_server one of 2.7 GB, which takes minutes. The first one is found inside the case, by the
+            # check of CTP's cubrid wrapper before deletedb, the second one after the case
+            printf '%s\n' '. $init_path/init.sh' 'init test' \
+                'sed -i "s/^data_buffer_size=.*/data_buffer_size=32M/" $CUBRID/conf/cubrid.conf' \
+                'cubrid createdb --db-volume-size=20M --log-volume-size=20M qdrdb en_US.utf8 >/dev/null 2>&1' \
+                'cubrid server start qdrdb' "pid=\$(pgrep -x ${QDR_CORE_OF:-cub_master} | head -n 1)" \
+                'gcore -o $CUBRID/core $pid > /dev/null 2>&1; ls -s $CUBRID/core.*' \
+                'cubrid server stop qdrdb' "$([ $n = qdr_core2 ] || echo 'cubrid deletedb qdrdb')" 'write_ok' > "$tc/$n/cases/$n.sh"
+        done
+        mkdir -p "$tc/qdr_killed/cases"
+        printf '%s\n' 'echo running; sleep 300' > "$tc/qdr_killed/cases/qdr_killed.sh"
+        run 18990 "$work/tc" "$image" 10 crash shell/_qdr/qdr_core1/cases/qdr_core1.sh shell/_qdr/qdr_core2/cases/qdr_core2.sh > "$work/crash.log" 2>&1 &
+        crash=$!
+        # A tester killed while a case runs leaves a container and a work directory; the next one removes both
+        run 18991 "$work/tc" "$image" 10 killed shell/_qdr/qdr_killed/cases/qdr_killed.sh > "$work/killed.log" 2>&1 &
+        killed=$!
+        for i in $(seq 1 120); do grep -q "case is running" "$work/killed.log" && break; sleep 0.5; done
+        grep -q "case is running" "$work/killed.log" || { cat "$work/killed.log"; kill $killed $crash; docker ps -aq --filter "name=${QDR_CONTAINER_PREFIX:-qdr-regression}_" | xargs -r docker rm -f; exit 1; }
+        pkill -9 -f "TesterCheck $work/18991.conf" || true
+        wait $killed || true
+        rc=0
+        run 18991 "$work/tc" "$image" 10 leftovers || rc=1
+        wait $crash || rc=1
+        cat "$work/crash.log"
+        [ $rc = 0 ] && echo "CRASH CHECK PASSED" || { echo "CRASH CHECK FAILED"; exit 1; };;
     cases)
         root=$1; shift
-        run "$root" "$image" 30 ran "$@";;
-    *) sed -n 2,9p "$0"; exit 2;;
+        run 18990 "$root" "$image" 30 ran "$@";;
+    *) sed -n 2,14p "$0"; exit 2;;
 esac

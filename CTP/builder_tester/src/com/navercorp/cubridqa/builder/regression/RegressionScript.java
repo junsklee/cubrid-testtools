@@ -13,6 +13,8 @@ import java.util.Map;
  * file in {@link #OUT}, which is in the tester's work directory: the case's .result after CTP's
  * after-case check, the output of that check, the container's own memory and process counters,
  * the case's pid (for a timeout) and its environment (for the commands of a timeout).
+ *
+ * <p>The after-case check is CTP's own, run by crash_check.sh, which CaseCrashes.install puts into OUT.
  */
 public final class RegressionScript {
     /** The directory of the files below, inside the container; on the host it is work dir/regression. */
@@ -23,6 +25,10 @@ public final class RegressionScript {
     public static final String COUNTERS_FILE = "counters.txt";
     public static final String CASE_PID_FILE = "case.pid";
     public static final String ENV_FILE = "env.sh";
+    /** How many core files the case left, written before the after-case check looks into them. */
+    public static final String CORES_FILE = "cores.found";
+    /** Exit code of the after-case check when it could not run at all. */
+    public static final int NO_CHECK_EXIT = 9;
 
     private RegressionScript() {}
 
@@ -32,12 +38,8 @@ public final class RegressionScript {
      * @param testScript the case's script in its directory (bug_1.sh)
      * @param token      the run's marker token (letters and digits)
      * @param caseEnv    what CTP's configuration sets for every case
-     * @param sshHost    TEST_SSH_HOST of CTP's after-case check: the tester host QAHome logs in to
-     * @param sshPort    TEST_SSH_PORT
-     * @param sshUser    the account there (USER of the check)
      */
-    public static String body(String testScript, String token, Map<String, String> caseEnv,
-                              String sshHost, int sshPort, String sshUser) {
+    public static String body(String testScript, String token, Map<String, String> caseEnv) {
         requireSafe("testScript", testScript, "[A-Za-z0-9_.+-]+");
         requireSafe("token", token, "[A-Za-z0-9]{8,64}");
         String result = (testScript.endsWith(".sh") ? testScript.substring(0, testScript.length() - 3) : testScript) + ".result";
@@ -74,27 +76,26 @@ public final class RegressionScript {
         s.append("QDR_EXIT=$?\n");
         s.append("printf '\\n@@QDR-END %s %s@@\\n' '").append(token).append("' \"$QDR_EXIT\"\n");
 
-        // CTP's doFinalCheck: do_check_more_errors in the case's environment, from the home directory.
-        // Its links name the tester host's account. cp and tar only back up $CUBRID, which goes with
-        // the container (core archives: docs/QAHOME_REGRESSION.md, section 8).
+        // The text so far, should the after-case check never end
+        String save = "if [ -f '" + result + "' ]; then cat '" + result + "' > \"$QDR_OUT/" + RESULT_FILE + "\"; else rm -f \"$QDR_OUT/"
+            + RESULT_FILE + "\"; fi\n";
+        s.append(save);
+        // CTP's doFinalCheck: do_check_more_errors in the case's environment, from the home directory of the
+        // account its text and links name (docs/QAHOME_REGRESSION.md, section 8)
         s.append("(\n");
-        s.append("  cd\n");
+        s.append("  find $init_path $CUBRID \"${TESTCASE_DIR%/cases*}\" -name 'core*' -type f 2>/dev/null | wc -l > \"$QDR_OUT/")
+            .append(CORES_FILE).append("\"\n");
+        s.append("  [ ! -d \"$QDR_OUT/crash.1\" ] || bash \"$QDR_OUT/").append(CaseCrashes.SCRIPT).append("\" qdr_tidy\n");
         s.append("  source /dev/stdin <<EOF\n");
         s.append("`grep -E \"SKIP_CHECK_FATAL_ERROR\" \"$TESTCASE_DIR/").append(testScript).append("\"`\n");
         s.append("EOF\n");
-        s.append("  export TEST_SSH_HOST=").append(quote(sshHost))
-            .append(" TEST_SSH_PORT=").append(sshPort)
-            .append(" TEST_SSH_USER=").append(quote(sshUser))
-            .append(" USER=").append(quote(sshUser)).append("\n");
-        s.append("  hostname() { if [ \"$1\" = \"-i\" ]; then echo \"$TEST_SSH_HOST\"; else command hostname \"$@\"; fi; }\n");
-        s.append("  source $init_path/shell_utils.sh || { echo 'regression: CTP shell_utils.sh not found'; exit 9; }\n");
-        s.append("  cp() { :; }\n");
-        s.append("  tar() { :; }\n");
-        s.append("  do_check_more_errors \"$TESTCASE_DIR\"\n");
+        s.append("  export SKIP_CHECK_FATAL_ERROR\n");
+        s.append("  HOME=$(. \"$QDR_OUT/crash.env\" && echo \"$HOME\")\n");
+        s.append("  mkdir -p \"$HOME\" && cd\n");
+        s.append("  bash \"$QDR_OUT/").append(CaseCrashes.SCRIPT).append("\" do_check_more_errors \"$TESTCASE_DIR\"\n");
         s.append(") > \"$QDR_OUT/").append(FINAL_CHECK_FILE).append("\" 2>&1\n");
         s.append("echo $? > \"$QDR_OUT/").append(FINAL_CHECK_EXIT_FILE).append("\"\n");
-        s.append("if [ -f '").append(result).append("' ]; then cat '").append(result)
-            .append("' > \"$QDR_OUT/").append(RESULT_FILE).append("\"; fi\n");
+        s.append(save);
         // The container's own counters: cgroup v2, then v1
         s.append("{\n");
         s.append("  for f in /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control; do\n");

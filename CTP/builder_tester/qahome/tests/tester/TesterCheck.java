@@ -18,7 +18,8 @@ import java.util.logging.Logger;
  * builder (a given image) and the checkout (a given directory) are stand-ins.
  *
  * <p>args: tester.conf casesRoot image timeoutMinutes expect testPath... ; expect is "ran" (every case ran,
- * no fault) or "standins" (the stand-in cases of check_tester.sh behave as designed).
+ * no fault), "standins" or "crash" (the stand-in cases of check_tester.sh behave as designed), "killed" (says when
+ * the case runs, for a kill), "leftovers" (nothing of a killed tester is left after removeLeftovers).
  */
 public class TesterCheck {
     public static class Images {
@@ -39,9 +40,26 @@ public class TesterCheck {
         };
         RegressionExecutor ex = new RegressionExecutor(config, new BuildCache(Paths.get(config.getWorkDir())), sync, new Images(a[2]), null);
         Logger log = Logger.getLogger("tester-check");
-        ex.removeLeftovers(log);
         int timeout = Integer.parseInt(a[3]);
         String expect = a[4];
+        if ("leftovers".equals(expect)) {
+            leftovers(config, ex, log);
+            return;
+        }
+        check(ex.removeLeftovers(log), "Docker answers");
+        if ("killed".equals(expect)) {
+            Thread t = new Thread(() -> {
+                try {
+                    while (containers(config).isEmpty()) Thread.sleep(100);
+                    System.out.println("case is running");
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+        }
+        String first = null;
         for (int i = 5; i < a.length; i++) {
             String testPath = a[i];
             String script = testPath.substring(testPath.lastIndexOf('/') + 1);
@@ -50,7 +68,7 @@ public class TesterCheck {
                 .put("requestId", "check-" + System.currentTimeMillis()).put("commit", "unknown").put("commitShort", "unknown")
                 .put("buildType", "release").put("buildPackage", "http://localhost/CUBRID-stand-in-Linux.x86_64.tar.gz")
                 .put("regression", new JSONObject().put("run", "tester-check").put("build", "stand-in")
-                    .put("caseTimeoutMinutes", timeout).put("scratch", "disk")
+                    .put("caseTimeoutMinutes", timeout).put("scratch", "disk").put("crashFullArchives", 1)
                     .put("caseEnv", new JSONObject().put("TEST_BIG_SPACE", "/workspace/runtime/big")));
             Path work = Files.createTempDirectory(Paths.get(config.getWorkDir()), "test_");
             long t0 = System.currentTimeMillis();
@@ -68,10 +86,13 @@ public class TesterCheck {
             boolean noFault = g.optString("fault").isEmpty() && g.optBoolean("caseRan");
             if ("ran".equals(expect)) {
                 check(noFault, script + " ran without a system fault");
+            } else if (script.startsWith("qdr_core")) {
+                first = crash(config, script, g, reply.getString("status"), result, first);
             } else if (script.equals("qdr_fatal.sh")) {
                 check(noFault && "fail".equals(reply.getString("status")), "the fatal error fails the case");
                 check(result.contains(": NOK found fatal error on host " + config.getRegressionSshHost() + "("),
                     "CTP's check names the tester's account");
+                check("full".equals(g.getJSONArray("crashes").getJSONObject(0).getString("kept")), "its archive is kept: " + g.opt("crashes"));
             } else if (script.equals("qdr_sleepy.sh")) {
                 check(noFault && g.optBoolean("timedOut") && "fail".equals(reply.getString("status")), "a timeout, no fault");
                 check(g.optString("console").contains("now hanging") && !g.optString("console").contains("never printed"),
@@ -80,8 +101,80 @@ public class TesterCheck {
             }
             com.navercorp.cubridqa.builder.tester.SafeIo.deleteDirectory(work.toFile());
         }
+        end();
+    }
+
+    private static void end() {
         System.out.println(failures == 0 ? "TESTER CHECK PASSED" : "TESTER CHECK FAILED: " + failures);
         System.exit(failures == 0 ? 0 : 1);
+    }
+
+    /** One of two crashes with the same SUMMARY; returns the first one's archive. */
+    private static String crash(Config config, String script, JSONObject g, String status, String result, String first) throws Exception {
+        String home = System.getProperty("user.home");
+        System.out.println("CRASH " + script + ": " + g.opt("crashes") + " coresFound=" + g.opt("coresFound"));
+        check(g.optString("fault").isEmpty() && g.optBoolean("caseRan") && "fail".equals(status), "the case ran and failed");
+        check(g.optInt("coresFound") == (first == null ? 0 : 1), first == null ? "its core was found inside the case" : "its core was found after the case");
+        if (g.optJSONArray("crashes") == null || g.getJSONArray("crashes").length() != 1) {
+            check(false, "the answer has one crash");
+            return first;
+        }
+        JSONObject crash = g.getJSONArray("crashes").getJSONObject(0);
+        String name = crash.getString("archive");
+        String core = crash.getJSONArray("crashes").getJSONObject(0).getString("core");
+        core = core.substring(core.lastIndexOf('/') + 1);
+        check(name.matches("AUTO_11\\.[0-9.]+-[0-9a-z]+_[0-9]{8}_[0-9]{6}"), "CTP's archive name: " + name);
+        check(result.contains(" : NOK found core file on host " + config.getRegressionSshHost() + "(" + home + "/ERROR_BACKUP/" + name + ")"),
+            "the text names the archive in the account's home");
+        check(result.contains("PROCESS NAME: [cub_") && result.contains("ISSUE RESULT: NEW ISSUE"), "the brief stack as CTP prints it");
+        check(!crash.getJSONArray("crashes").getJSONObject(0).getString("summary").isEmpty(), "a SUMMARY: " + crash.getJSONArray("crashes"));
+        Path archive = Paths.get(home, "ERROR_BACKUP", name + ".tar.gz");
+        String list = run("tar", "tzf", archive.toString());
+        String stack = name + "/CUBRID/" + core.replace("core", "fullstack");
+        check(list.contains(stack) && list.contains(name + "/CUBRID/" + core) && list.contains(name + "/readme.txt")
+            && list.contains(name + "/CUBRID/conf/cubrid.conf") && list.contains("/cases/" + script), "the archive has readme, stacks, core, configuration and case");
+        String frames = run("tar", "xzOf", archive.toString(), stack);
+        check(frames.startsWith("SUMMARY:") && frames.contains("#0  ") && frames.contains("#1  "), "the full stack is in it");
+        String link = "reportShellCoreIssue('";
+        String opens = result.substring(result.indexOf(link) + link.length(), result.indexOf(" ) ", result.indexOf(link)));
+        System.out.println("  size " + Files.size(archive) / 1024 + " KB, link: " + opens);
+        if (first == null) {
+            check("full".equals(crash.getString("kept")) && list.contains("/CUBRID/bin/cub_server") && list.contains("/init_path/shell_utils.sh"), "kept in full");
+            check(run("tar", "tzvf", archive.toString()).matches("(?s).* [0-9]{8,} [^\n]*/CUBRID/" + core.replace(".", "\\.") + "\n.*"), "with its core");
+            check(opens.contains("/" + core + "', '" + name + "', '" + config.getRegressionSshHost() + "', '22', '" + config.getRegressionSshUser() + "'"), "the link opens it");
+            return name;
+        }
+        check("stacks".equals(crash.getString("kept")) && !list.contains("/CUBRID/bin/cub_server") && Files.size(archive) < 1 << 20, "a repeat keeps its stacks only");
+        check(run("tar", "xzOf", archive.toString(), name + "/CUBRID/" + core).contains("see " + first), "a text in the core's place names the first archive");
+        check(opens.contains("', '" + first + "', '"), "the link opens the first archive");
+        return first;
+    }
+
+    private static String containers(Config config) throws Exception {
+        return run("docker", "ps", "-aq", "--filter", "name=" + config.getRegressionContainerPrefix() + "_.*qdr_killed").trim();
+    }
+
+    private static void leftovers(Config config, RegressionExecutor ex, Logger log) throws Exception {
+        check(!containers(config).isEmpty(), "the killed tester left its container");
+        String[] dirs = Paths.get(config.getWorkDir()).toFile().list((d, n) -> n.startsWith("test_"));
+        check(dirs.length == 1, "and a work directory");
+        check(ex.removeLeftovers(log), "the next tester looks");
+        check(containers(config).isEmpty(), "the container is gone");
+        dirs = Paths.get(config.getWorkDir()).toFile().list((d, n) -> n.startsWith("test_"));
+        check(dirs.length == 0, "the work directory too, with root's files in it");
+        end();
+    }
+
+    private static String run(String... cmd) throws Exception {
+        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] b = new byte[65536];
+        int n;
+        while ((n = p.getInputStream().read(b)) >= 0) {
+            if (out.size() < 1 << 26) out.write(b, 0, n);
+        }
+        p.waitFor();
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
 
     private static void check(boolean ok, String what) {

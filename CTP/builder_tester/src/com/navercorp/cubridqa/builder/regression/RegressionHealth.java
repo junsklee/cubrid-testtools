@@ -68,8 +68,11 @@ public final class RegressionHealth {
         thread.start();
     }
 
-    /** Ends the sampling, with one sample more. */
+    /** Ends the sampling, with one sample more. What happens after the first call no longer counts. */
     public synchronized void stop() {
+        if (stopped) {
+            return;
+        }
         stopped = true;
         if (thread != null) {
             thread.interrupt();

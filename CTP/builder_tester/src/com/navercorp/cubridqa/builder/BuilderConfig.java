@@ -1116,6 +1116,36 @@ public class BuilderConfig {
         return intProperty("regression_finish_minutes", 10, 1, 240);
     }
 
+    /**
+     * regression_error_backup_dir: where crash archives of regression cases go: ERROR_BACKUP in the home of
+     * the account QAHome logs in to (regression_ssh_user). Default: ~/ERROR_BACKUP of the tester's own user.
+     */
+    public String getRegressionErrorBackupDir() {
+        String dir = properties.getProperty("regression_error_backup_dir", "").trim();
+        return dir.isEmpty() ? System.getProperty("user.home") + "/ERROR_BACKUP" : dir;
+    }
+
+    /** regression_crash_keep_days: crash archives are deleted after this many days (15 by default, as CTP's old cleanup). */
+    public int getRegressionCrashKeepDays() {
+        return intProperty("regression_crash_keep_days", 15, 1, 3650);
+    }
+
+    /**
+     * regression_crash_disk_free_min_gb: below this free space the oldest crash archives go first, and a new
+     * crash keeps only its stacks (20 by default).
+     */
+    public int getRegressionCrashDiskFreeMinGb() {
+        return intProperty("regression_crash_disk_free_min_gb", 20, 0, 100_000);
+    }
+
+    /**
+     * regression_crash_minutes: how long the after-case check may take when the case left a core: the stacks
+     * and the archive of a large one take minutes (60 by default). Without a core regression_finish_minutes holds.
+     */
+    public int getRegressionCrashMinutes() {
+        return intProperty("regression_crash_minutes", 60, 1, 24 * 60);
+    }
+
     /** --pids-limit for each shell test container; 0 = not set (the default). */
     public int getShellContainerPidsLimit() {
         return intProperty("shell_container_pids_limit", 0, 0, 10_000_000);

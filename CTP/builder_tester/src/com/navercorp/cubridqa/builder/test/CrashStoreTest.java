@@ -1,0 +1,390 @@
+package com.navercorp.cubridqa.builder.test;
+
+import com.navercorp.cubridqa.builder.regression.CrashStore;
+import com.navercorp.cubridqa.builder.tester.SafeIo;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+/**
+ * The crash archives on a tester host (docs/QAHOME_REGRESSION.md, section 8): the first crashes of a SUMMARY
+ * are kept in full, repeats open the first one; names are unique on the host; old archives go, and sooner when
+ * the disk is short, but never a running run's and never a file the store did not make; a restart knows it all.
+ */
+public class CrashStoreTest {
+    private static final Logger LOG = Logger.getLogger("crash-store-test");
+    private static final long DAY = 24L * 3600_000;
+    private static final long HOUR = 3600_000;
+    private static final long GB = 1L << 30;
+    private static int checks;
+
+    private final Path home;
+    private final Path dir;
+    private final Path work;
+    private final AtomicLong now = new AtomicLong(1_800_000_000_000L);
+    /** Free bytes with an empty archive directory; every archive there counts as 1 GB. */
+    private final AtomicLong disk = new AtomicLong(100 * GB);
+    private int asked;
+
+    private CrashStoreTest(Path root) throws IOException {
+        home = Files.createTempDirectory(root, "home");
+        dir = home.resolve("ERROR_BACKUP");
+        work = Files.createTempDirectory(root, "work");
+    }
+
+    public static void main(String[] args) throws Exception {
+        LOG.setLevel(Level.OFF);
+        Path root = Files.createTempDirectory("crash_store_test");
+        try {
+            new CrashStoreTest(root).firstOnesAndRepeats();
+            new CrashStoreTest(root).summaries();
+            new CrashStoreTest(root).snapshots();
+            new CrashStoreTest(root).names();
+            new CrashStoreTest(root).fullDisk();
+            new CrashStoreTest(root).retention();
+            new CrashStoreTest(root).restart();
+            new CrashStoreTest(root).lostArchives();
+            new CrashStoreTest(root).unusable();
+            new CrashStoreTest(root).twoTesters();
+        } finally {
+            SafeIo.deleteDirectory(root.toFile());
+        }
+        System.out.println("CrashStoreTest: " + checks + " checks passed");
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private CrashStore store() {
+        return store("8090");
+    }
+
+    private CrashStore store(String instance) {
+        return new CrashStore(dir, instance, 15, 20 * GB, p -> disk.get() - archives().size() * GB, now::get, LOG);
+    }
+
+    private List<String> archives() {
+        List<String> out = new ArrayList<>();
+        if (Files.isDirectory(dir)) {
+            try (DirectoryStream<Path> s = Files.newDirectoryStream(dir, "*.tar.gz")) {
+                for (Path p : s) out.add(p.getFileName().toString());
+            } catch (IOException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+        java.util.Collections.sort(out);
+        return out;
+    }
+
+    private static String link(String core, String archive, String summary) {
+        return "<!--HTMLESCAPESTART--><a class=SHELLCORE href=\"javascript:reportShellCoreIssue('" + core + "', '" + archive
+            + "', '10.0.0.7', '22', 'qa', '11.5.0.2856-1b26459', 'SUMMARY: [" + summary
+            + "] ' ) \"><i><font color=red>REPORT ISSUE FOR BELOW CRASH</font></i></a><!--HTMLESCAPEEND-->\n";
+    }
+
+    private static String result(String archive, String... coreAndSummary) {
+        StringBuilder s = new StringBuilder("x-1 : OK\n : NOK found core file on host 10.0.0.7(/home/qa/ERROR_BACKUP/" + archive + ")\n");
+        for (int i = 0; i < coreAndSummary.length; i += 2) s.append(link(coreAndSummary[i], archive, coreAndSummary[i + 1]));
+        return s.toString();
+    }
+
+    private static final class Case {
+        String name;
+        String text;
+        CrashStore.Claim claim;
+        JSONObject crash;
+    }
+
+    /** A case that crashed: what its container asks. */
+    private Case crash(CrashStore store, String run, String... coreAndSummary) {
+        Case c = new Case();
+        c.name = String.format("AUTO_11.5.0.2856-1b26459_20261224_10%02d%02d", asked / 60, asked % 60);
+        asked++;
+        c.text = result(c.name, coreAndSummary);
+        ask(store, run, c);
+        return c;
+    }
+
+    private void ask(CrashStore store, String run, Case c) {
+        c.claim = store.ask(run, 3, c.name, 5 * 1024 * 1024, c.text, work, "shell/_01/x/cases/x.sh");
+        c.text = c.text.replace(c.name, c.claim.name);
+    }
+
+    /** Its container wrote the archive and is gone. */
+    private Case done(CrashStore store, Case c) throws IOException {
+        Files.write(work.resolve(c.claim.name + ".tar.gz"), "archive".getBytes(StandardCharsets.UTF_8));
+        return gone(store, c);
+    }
+
+    private Case gone(CrashStore store, Case c) {
+        c.crash = store.finish(c.claim, work, true);
+        c.text = CrashStore.relink(c.text, c.claim.name, c.crash);
+        return c;
+    }
+
+    // ------------------------------------------------------------------ checks
+
+    private void firstOnesAndRepeats() throws Exception {
+        CrashStore s = store();
+        check(!Files.exists(dir), "nothing is created before a regression case runs");
+        check(s.problem() == null && s.health().getBoolean("ok"), "but it says it can keep archives");
+        s.sweep();
+        check(!Files.exists(dir), "not by a sweep either");
+
+        Case a = crash(s, "run-1", "/opt/cubrid/core.1", "cub_server f() at a.c:1");
+        Case b = crash(s, "run-1", "/opt/cubrid/core.2", "cub_server f() at a.c:1");
+        Case c = crash(s, "run-1", "/opt/cubrid/core.3", "cub_server f() at a.c:1");
+        check(a.claim.full && b.claim.full && c.claim.full, "the first three are kept in full");
+        check(s.answer(a.claim).equals("full " + a.name + "\n"), "the answer: " + s.answer(a.claim));
+        Case early = crash(s, "run-1", "/opt/cubrid/core.4", "cub_server f() at a.c:1");
+        check(!early.claim.full && s.answer(early.claim).contains("cub_server f() at a.c:1: see " + a.name),
+            "a fourth keeps its stacks although none of them is complete: " + s.answer(early.claim));
+        done(s, early);
+        check(!early.crash.has("links") && early.text.contains("'/opt/cubrid/core.4', '" + early.name + "'"),
+            "its link opens its own stacks until there is a complete archive: " + early.crash);
+        Case other = crash(s, "run-2", "/opt/cubrid/core.9", "cub_server f() at a.c:1");
+        check(other.claim.full, "another run counts for itself");
+
+        done(s, b);
+        check(b.crash.getString("kept").equals("full") && !b.crash.has("links"), "kept in full: " + b.crash);
+        check(Files.exists(dir.resolve(b.name + ".tar.gz")) && !Files.exists(work.resolve(b.name + ".tar.gz")), "moved to ~/ERROR_BACKUP");
+        Case d = crash(s, "run-1", "/opt/cubrid/core.4", "cub_server f() at a.c:1");
+        check(!d.claim.full, "then a repeat keeps its stacks");
+        String answer = s.answer(d.claim);
+        check(answer.startsWith("stacks " + d.name + "\n") && answer.contains("The core file is not kept: the first 3 crashes")
+            && answer.contains("cub_server f() at a.c:1: see " + b.name), "its answer says where a core is: " + answer);
+        done(s, d);
+        check(d.crash.getString("kept").equals("stacks") && d.crash.getString("reason").contains("same SUMMARY"), "stacks: " + d.crash);
+        check(d.text.contains("reportShellCoreIssue('/opt/cubrid/core.2', '" + b.name + "', '10.0.0.7', '22', 'qa'"),
+            "its link opens the first complete archive, with that archive's core: " + d.text);
+        check(d.text.contains("(/home/qa/ERROR_BACKUP/" + d.name + ")"), "the text names its own archive");
+        done(s, a);
+        done(s, c);
+        Case e = done(s, crash(s, "run-1", "/opt/cubrid/core.5", "cub_server f() at a.c:1"));
+        check(e.text.contains("'/opt/cubrid/core.2', '" + b.name + "'"), "a later repeat opens the same one");
+        check(s.health().getInt("archives") == 6, "six archives: " + s.health());
+
+        // The answer came too late: the container kept its stacks
+        Case late = crash(s, "run-3", "/opt/cubrid/core.1", "g()");
+        Files.write(work.resolve(late.claim.name + ".tar.gz"), new byte[1]);
+        late.crash = s.finish(late.claim, work, false);
+        check(late.claim.full && late.crash.getString("kept").equals("stacks"), "what was archived counts, not what was allowed: " + late.crash);
+        for (int i = 0; i < 3; i++) check(crash(s, "run-3", "/opt/cubrid/core.1", "g()").claim.full, "so three more are kept in full");
+    }
+
+    /** CTP also archives a failed server start or checkdb inside a case, without a core or a link. */
+    private void snapshots() throws Exception {
+        CrashStore s = store();
+        for (int i = 0; i < 5; i++) {
+            CrashStore.Claim c = s.ask("r", 3, "AUTO_SERVER-START_11.5.0.2856-1b26459_20261224_10000" + i, 1, "x-1 : OK\n", work, "shell/a.sh");
+            check(c.full == i < 3, "a snapshot of one case, number " + i);
+            Files.write(work.resolve(c.name + ".tar.gz"), new byte[1]);
+            JSONObject o = s.finish(c, work, true);
+            check(o.getJSONArray("keys").getString(0).equals("SERVER-START error in shell/a.sh") && !o.has("links"), "its key: " + o);
+        }
+        check(s.ask("r", 3, "AUTO_SERVER-START_11.5.0.2856-1b26459_20261224_100009", 1, null, work, "shell/b.sh").full, "another case's is no repeat");
+        check(s.ask("r", 3, "AUTO_CHECKDB_11.5.0.2856-1b26459_20261224_100009", 1, null, work, "shell/a.sh").full, "nor another kind");
+    }
+
+    private void summaries() throws Exception {
+        CrashStore s = store();
+        for (int i = 0; i < 3; i++) done(s, crash(s, "r", "/opt/cubrid/core.1", "f()"));
+        Case both = crash(s, "r", "/opt/cubrid/core.7", "f()", "/opt/cubrid/core.8", "g()");
+        check(both.claim.full, "a crash with a new SUMMARY beside a known one is kept");
+        done(s, both);
+        Case g = crash(s, "r", "/tmp/x/core.8", "g()");
+        check(g.claim.full, "g() has two to go");
+        done(s, g);
+        done(s, crash(s, "r", "/tmp/x/core.8", "g()"));
+        Case repeat = done(s, crash(s, "r", "/opt/cubrid/core.1", "f()", "/opt/cubrid/core.2", "g()"));
+        check("stacks".equals(repeat.crash.getString("kept")), "both known: stacks");
+        check(repeat.text.contains("'/opt/cubrid/core.8', '" + both.name + "'"), "each link opens a crash of its own SUMMARY: " + repeat.text);
+        check(repeat.crash.getJSONArray("links").length() == 2, "two links: " + repeat.crash);
+
+        // Brackets in the SUMMARY, an empty one, and fatal errors without a core
+        Case odd = done(s, crash(s, "r", "/opt/cubrid/core.1", "a[1] at b[2].c"));
+        check(odd.crash.getJSONArray("crashes").getJSONObject(0).getString("summary").equals("a[1] at b[2].c"), "outermost brackets: " + odd.crash);
+        Case empty = done(s, crash(s, "r", "/opt/cubrid/core.1", ""));
+        check(empty.crash.getJSONArray("keys").getString(0).equals("(no summary)"), "no summary: " + empty.crash);
+        for (int i = 0; i < 4; i++) {
+            Case fatal = new Case();
+            fatal.name = "AUTO_11.5.0.2856-1b26459_20261224_11000" + i;
+            fatal.text = " : NOK found fatal error on host 10.0.0.7(/home/qa/ERROR_BACKUP/" + fatal.name + ")\n== /opt/cubrid/log/server/a_" + i
+                + ".err ==\nTime: 12/24/26 10:00:0" + i + ".123 - FATAL ERROR *** file ../../src/x.c, line 42 ERROR CODE = -90, Tran = " + i + "\n== end ==\n";
+            ask(s, "r", fatal);
+            check(fatal.claim.full == i < 3, "fatal error " + i + ": counted by its file and line");
+            done(s, fatal);
+            check(fatal.crash.getJSONArray("keys").getString(0).equals("FATAL ERROR *** file ../../src/x.c, line 42"), "key: " + fatal.crash);
+        }
+    }
+
+    private void names() throws Exception {
+        CrashStore s = store();
+        s.seen("r");
+        Files.createDirectories(dir);
+        Files.write(dir.resolve("AUTO_11.5.0.2856-1b26459_20261224_100000.tar.gz"), new byte[1]);
+        Files.createDirectories(dir.resolve("AUTO_11.5.0.2856-1b26459_20261224_100001"));
+        Case a = crash(s, "r", "/opt/cubrid/core.1", "f()");
+        check(a.claim.name.equals("AUTO_11.5.0.2856-1b26459_20261224_100002"), "taken names are passed over: " + a.claim.name);
+        asked = 0;
+        Case b = crash(s, "r", "/opt/cubrid/core.1", "f()");
+        check(b.claim.name.equals("AUTO_11.5.0.2856-1b26459_20261224_100003"), "also one still being written: " + b.claim.name);
+        asked = 59 * 60 + 59;
+        s.release(crash(s, "r", "/opt/cubrid/core.1", "g()").claim);
+        asked = 59 * 60 + 59;
+        Case c = crash(s, "r", "/opt/cubrid/core.1", "g()");
+        check(c.claim.name.equals("AUTO_11.5.0.2856-1b26459_20261224_110000"), "over the hour: " + c.claim.name);
+        CrashStore.Claim odd = s.ask("r", 3, "AUTO__x", 1, result("AUTO__x", "/a/core.1", "h()"), work, "t");
+        check(odd.name.equals("AUTO__x"), "a name without a time stays");
+        check(archives().contains("AUTO_11.5.0.2856-1b26459_20261224_100000.tar.gz"), "nothing overwritten");
+    }
+
+    private void fullDisk() throws Exception {
+        CrashStore s = store();
+        Case old1 = done(s, crash(s, "old", "/opt/cubrid/core.1", "f()"));
+        now.addAndGet(60_000);
+        Case old2 = done(s, crash(s, "old", "/opt/cubrid/core.1", "g()"));
+        now.addAndGet(4 * HOUR);
+        Case going = done(s, crash(s, "going", "/opt/cubrid/core.1", "f()"));
+        // 5 GB to archive, 20 GB to stay free: with 27 GB (24 beside three archives) one old archive has to go
+        disk.set(27 * GB);
+        Case a = crash(s, "going", "/opt/cubrid/core.1", "g()");
+        check(a.claim.full && !archives().contains(old1.name + ".tar.gz") && archives().contains(old2.name + ".tar.gz"),
+            "the oldest archive of a run that is over makes room: " + archives());
+        // what is being written counts although it is not on the disk yet
+        Case b = crash(s, "going", "/opt/cubrid/core.1", "h()");
+        check(!b.claim.full && b.claim.reason.contains("no room on the disk"), "no room for a second one: " + b.claim.reason);
+        check(!archives().contains(old2.name + ".tar.gz") && archives().contains(going.name + ".tar.gz"), "a running run's archives stay: " + archives());
+        done(s, a);
+        done(s, b);
+        check(b.crash.getString("kept").equals("stacks") && !b.crash.has("links"), "stacks, and no first archive to open: " + b.crash);
+        check(b.text.contains("'/opt/cubrid/core.1', '" + b.claim.name + "'"), "its link stays on its own archive");
+        disk.set(10 * GB);
+        s.sweep();
+        check(archives().size() == 3, "below the floor a running run keeps its archives: " + archives());
+        now.addAndGet(4 * HOUR);
+        s.sweep();
+        check(archives().isEmpty(), "a finished one does not: " + archives());
+        disk.set(500 * GB);
+        Case c = crash(s, "going", "/opt/cubrid/core.1", "f()");
+        check(c.claim.full, "nothing left of the first ones: the next is a first one");
+    }
+
+    private void retention() throws Exception {
+        CrashStore s = store();
+        Files.createDirectories(dir);
+        Path others = dir.resolve("AUTO_10.2.0.8797-77f8cd7_20250101_000000.tar.gz");
+        Files.write(others, new byte[1]);
+        Files.setLastModifiedTime(others, java.nio.file.attribute.FileTime.fromMillis(now.get() - 700 * DAY));
+        Case a = done(s, crash(s, "r1", "/opt/cubrid/core.1", "f()"));
+        Files.createDirectories(dir.resolve(a.name).resolve("CUBRID"));
+        Files.write(dir.resolve(a.name).resolve("CUBRID/core.1"), new byte[10]);
+        now.addAndGet(14 * DAY);
+        s.sweep();
+        check(s.names().equals(Arrays.asList(a.name)), "14 days: kept");
+        Case b = done(s, crash(s, "r2", "/opt/cubrid/core.1", "f()"));
+        now.addAndGet(DAY + 1);
+        s.sweep();
+        check(s.names().equals(Arrays.asList(b.name)) && !Files.exists(dir.resolve(a.name)), "after 15 days it goes, with what QAHome's analysis unpacked");
+        check(Files.exists(others), "a file the store did not make is not the store's to delete");
+        check(store().names().equals(Arrays.asList(b.name)), "the index is rewritten");
+        now.addAndGet(100 * DAY);
+        s.sweep();
+        check(s.names().isEmpty() && archives().size() == 1, "all of its own: " + archives());
+        // someone removed an archive by hand
+        Case c = done(s, crash(s, "r3", "/opt/cubrid/core.1", "f()"));
+        Files.delete(dir.resolve(c.name + ".tar.gz"));
+        now.addAndGet(16 * DAY);
+        s.sweep();
+        check(s.names().isEmpty(), "a missing archive is no error");
+    }
+
+    private void restart() throws Exception {
+        CrashStore s = store();
+        Case first = done(s, crash(s, "r", "/opt/cubrid/core.1", "f()"));
+        done(s, crash(s, "r", "/opt/cubrid/core.1", "f()"));
+        CrashStore again = store();
+        check(again.names().size() == 2, "a new tester process knows the archives: " + again.names());
+        done(again, crash(again, "r", "/opt/cubrid/core.1", "f()"));
+        Case repeat = done(again, crash(again, "r", "/opt/cubrid/core.6", "f()"));
+        check("stacks".equals(repeat.crash.getString("kept")) && repeat.text.contains("'" + first.name + "'"), "and goes on counting: " + repeat.crash);
+        // a line cut by a full disk or a crash
+        Files.write(dir.resolve(".regression/index-8090.jsonl"), "{\"name\":\"AUTO_x".getBytes(StandardCharsets.UTF_8),
+            java.nio.file.StandardOpenOption.APPEND);
+        check(store().names().size() == 4 && store().problem() == null, "a cut last line is passed over");
+        CrashStore third = store();
+        done(third, crash(third, "r", "/opt/cubrid/core.1", "k()"));
+        check(store().names().size() == 5, "and does not swallow the next one: " + store().names());
+    }
+
+    private void lostArchives() throws Exception {
+        CrashStore s = store();
+        for (int i = 0; i < 3; i++) {
+            Case dead = gone(s, crash(s, "r", "/opt/cubrid/core.1", "f()"));
+            check(dead.crash.getString("kept").equals("none") && dead.crash.getString("reason").contains("left no archive"), "none: " + dead.crash);
+        }
+        Case next = crash(s, "r", "/opt/cubrid/core.1", "f()");
+        check(next.claim.full, "containers that died do not use up the first ones");
+        s.release(next.claim);
+        s.release(next.claim);
+        for (int i = 0; i < 3; i++) check(crash(s, "r", "/opt/cubrid/core.1", "f()").claim.full, "released twice counts once");
+        check(!crash(s, "r", "/opt/cubrid/core.1", "f()").claim.full, "three are being written");
+
+        Case ok = done(s, crash(s, "r2", "/opt/cubrid/core.1", "f()"));
+        done(s, crash(s, "r2", "/opt/cubrid/core.1", "f()"));
+        done(s, crash(s, "r2", "/opt/cubrid/core.1", "f()"));
+        Case dead = gone(s, crash(s, "r2", "/opt/cubrid/core.3", "f()"));
+        check(dead.crash.getString("kept").equals("none") && dead.text.contains("'/opt/cubrid/core.1', '" + ok.name + "'"),
+            "a repeat without its archive still opens the first one: " + dead.crash);
+    }
+
+    private void unusable() throws Exception {
+        CrashStore wrong = new CrashStore(home.resolve("crashes"), "1", 15, GB, p -> 100 * GB, now::get, LOG);
+        check(wrong.problem().contains("not named ERROR_BACKUP"), "the directory's name matters to CTP: " + wrong.problem());
+        check(!wrong.health().getBoolean("ok") && wrong.health().getString("problem").contains("ERROR_BACKUP"), "and /health says so");
+        Files.write(dir, new byte[1]);   // a file in the directory's place
+        CrashStore s = store();
+        check(s.problem() != null, "a file in its place: " + s.problem());
+        Case a = crash(s, "r", "/opt/cubrid/core.1", "f()");
+        check(a.claim != null && !a.claim.full && a.claim.name.equals(a.name), "a crash there keeps CTP's name");
+        done(s, a);
+        check(a.crash.getString("kept").equals("none") && a.crash.getString("reason").contains("ERROR_BACKUP"), "and says why it is not kept: " + a.crash);
+        s.sweep();
+        Files.delete(dir);
+        check(s.problem() == null, "repaired without a restart: " + s.problem());
+        Case b = done(s, crash(s, "r", "/opt/cubrid/core.1", "f()"));
+        check(b.crash.getString("kept").equals("full"), "and used again: " + b.crash);
+    }
+
+    private void twoTesters() throws Exception {
+        CrashStore a = store("8090");
+        CrashStore b = store("8093");
+        Case x = crash(a, "r", "/opt/cubrid/core.1", "f()");
+        asked = 0;
+        Case y = crash(b, "r", "/opt/cubrid/core.1", "f()");
+        check(!x.claim.name.equals(y.claim.name), "two testers on a host never give one name twice: " + x.claim.name + " " + y.claim.name);
+        done(a, x);
+        done(b, y);
+        now.addAndGet(16 * DAY);
+        a.sweep();
+        check(archives().equals(Arrays.asList(y.claim.name + ".tar.gz")), "each cleans up its own: " + archives());
+        b.sweep();
+        check(archives().isEmpty(), "both have");
+    }
+
+    private static void check(boolean ok, String what) {
+        if (!ok) {
+            throw new AssertionError(what);
+        }
+        checks++;
+    }
+}

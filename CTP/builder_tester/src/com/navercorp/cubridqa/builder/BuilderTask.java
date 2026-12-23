@@ -2625,6 +2625,9 @@ public class BuilderTask {
                 }
                 readTimeoutMsLong = (config.getSqlBatchTimeoutMinutes() + 60L) * 60_000L;
             }
+            if (regression != null) {
+                readTimeoutMsLong = Math.max(readTimeoutMsLong, regression.options.readTimeoutMs());
+            }
             int readTimeoutMs = (int) Math.min(Integer.MAX_VALUE, Math.max(1L, readTimeoutMsLong));
 
             int httpStatus;
