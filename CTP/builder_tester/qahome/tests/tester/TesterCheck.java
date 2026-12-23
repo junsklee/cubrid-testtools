@@ -176,7 +176,7 @@ public class TesterCheck {
                     Path out = dirs[0].toPath().resolve("regression");
                     Path text = out.resolve("result");
                     if (!Files.exists(text) || !new String(Files.readAllBytes(text), StandardCharsets.UTF_8).contains("NOK found core file on host")) continue;
-                    if (script.startsWith("qdr_gone_inside") && !Files.exists(out.resolve("crash.1.archived"))) continue;
+                    if (!Files.exists(out.resolve(script.startsWith("qdr_gone_inside") ? "crash.1.archived" : "crash.1.answer"))) continue;
                     run("docker", "rm", "-f", containers(config, script.replace(".sh", "")).split("\n")[0]);
                     archived = Files.exists(out.resolve("crash.1.archived"));
                     return;
