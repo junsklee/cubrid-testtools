@@ -3,6 +3,8 @@ package com.navercorp.cubridqa.builder.regression;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.regex.Pattern;
+
 /**
  * What a tester answers for a regression case, in the "regression" field of its result: facts, not
  * judgements (docs/QAHOME_REGRESSION.md, section 4). The one judgement is {@code fault}: the tester
@@ -10,11 +12,14 @@ import org.json.JSONObject;
  * runs it again. A case that ran and failed is no fault.
  */
 public final class RegressionAnswer {
+    /** What CTP's crash functions write into a result, and crash_check.sh while they are not done. */
+    private static final Pattern CRASH = Pattern.compile(": NOK found (core file|fatal error|[A-Z-]+ error) ");
+
     /** Set by the executor when something of its own failed (image, checkout, docker run, a hang). */
     public String fault;
     /** The container's output, read by RegressionConsole; null when no container ran. */
     public RegressionConsole console;
-    /** The case's .result after CTP's after-case check; null when the script wrote none. */
+    /** The case's .result after CTP's after-case check, or as far as that came; null when the script wrote none. */
     public String result;
     /** Output of the after-case check and its exit code (9: CTP's shell_utils.sh missing). */
     public String finalCheck;
@@ -56,11 +61,11 @@ public final class RegressionAnswer {
             if (tail.length() > 1500) tail = "..." + tail.substring(tail.length() - 1500);
             return "the case did not start: " + (tail.isEmpty() ? "no output" : tail);
         }
-        if (!console.ended()) {
-            return timedOut ? "the case could not be ended after its timeout" : "the container ended while the case ran";
-        }
-        // The crash is in the result before its archive is written: an archive that failed takes nothing from it
-        if (!console.done() && (crashes == null || result == null)) {
+        // A crash in the result counts, whatever became of its archive, of the check and of the container after it
+        if (!console.done() && !crashInResult()) {
+            if (!console.ended()) {
+                return timedOut ? "the case could not be ended after its timeout" : "the container ended while the case ran";
+            }
             return "CTP's after-case check did not finish"
                 + (coresFound > 0 ? "; the case had left " + coresFound + " core file(s)" : "");
         }
@@ -69,16 +74,21 @@ public final class RegressionAnswer {
         }
         String unhealthy = RegressionHealth.fault(diskFreeMinMb, floorMb, oomKills, pidsLimitHits);
         // A pass is a pass on a slow disk too, and a crash is a crash; a failure or a timeout may come from the wait
-        if (unhealthy == null && diskStallMs > 0 && diskSyncMaxMs >= diskStallMs && !passed && crashes == null && coresFound <= 0) {
+        if (unhealthy == null && diskStallMs > 0 && diskSyncMaxMs >= diskStallMs && !passed && crashes == null && coresFound <= 0
+                && !crashInResult()) {
             unhealthy = "the disk hung while the case ran (a synced 4 KB write took " + diskSyncMaxMs / 1000 + " s)"
                 + (timedOut ? ", and it timed out" : ", and it failed");
         }
         return unhealthy;
     }
 
-    /** Whether the case ran to its end and the after-case check after it, as far as the result needs it. */
+    /** Whether the case and the after-case check ran to their end, or as far as a crash. */
     public boolean caseRan() {
-        return console != null && (console.done() || console.ended() && crashes != null && result != null);
+        return console != null && (console.done() || crashInResult());
+    }
+
+    private boolean crashInResult() {
+        return result != null && CRASH.matcher(result).find();
     }
 
     public JSONObject toJson() {

@@ -498,10 +498,10 @@ public final class RegressionExecutor {
                         endCase(container, log);
                         endedAt = now;
                     } else if (a.timedOut && now - endedAt > TimeUnit.MILLISECONDS.toNanos(finishMs)) {
-                        break;   // the case does not end: fault
+                        break;   // the case does not end: a fault, unless a crash was found
                     }
                 } else if (!console.done() && now - console.endedNanos() > TimeUnit.MILLISECONDS.toNanos(
-                        caseCrashes.busy() || coresFound(out) > 0 ? crashMs : finishMs)) {
+                        caseCrashes.any() || coresFound(out) > 0 ? crashMs : finishMs)) {
                     break;       // the after-case check hangs: a fault, unless a crash was found
                 }
                 boolean afterCase = console.ended();

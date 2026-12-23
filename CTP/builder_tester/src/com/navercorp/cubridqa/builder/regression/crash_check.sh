@@ -56,6 +56,12 @@ qdr_put() {
     command cat > "$1.tmp" && command mv -f "$1.tmp" "$1"
 }
 
+# qdr_save [LINE]: the case's result so far, and LINE, are what the tester answers when this container goes no further.
+# After the case, and again after its check, RegressionScript puts the whole result there.
+qdr_save() {
+    { [ ! -f "$QDR_RESULT" ] || command cat "$QDR_RESULT"; [ -z "$1" ] || echo "$1"; } | qdr_put "$QDR_OUT/result"
+}
+
 # qdr_rename_in OLD NEW FILE FROM: in FILE after its first FROM bytes. The names have the same length and the file
 # stays the same one: a process of the case may have it open.
 qdr_rename_in() {
@@ -64,7 +70,11 @@ qdr_rename_in() {
 }
 
 qdr_ask() {
-    local name=${backup_dir##*/} new n=1 i=0
+    local name=${backup_dir##*/} new n=1 i=0 kb
+    # the text of a crash is complete here, before anything big is written
+    qdr_save
+    kb=$(du -skc "$CUBRID" "$test_case_dir" "$init_path" 2> /dev/null | tail -n 1 | cut -f1)
+    # nothing slow between the directory and its question: the tester takes them in turn
     while ! mkdir "$QDR_OUT/crash.$n" 2> /dev/null; do
         if [ ! -d "$QDR_OUT/crash.$n" ]; then
             echo "regression: cannot write to $QDR_OUT"
@@ -74,9 +84,8 @@ qdr_ask() {
         n=$((n + 1))
     done
     QDR_ASK=$QDR_OUT/crash.$n
-    # the text of a crash is complete here, before anything big is written
     [ ! -f "$result_file_full_name" ] || qdr_put "$QDR_ASK.result" < "$result_file_full_name"
-    printf '%s %s\n' "$name" "$(du -skc "$CUBRID" "$test_case_dir" "$init_path" 2> /dev/null | tail -n 1 | cut -f1)" | qdr_put "$QDR_ASK.ask"
+    printf '%s %s\n' "$name" "$kb" | qdr_put "$QDR_ASK.ask"
     while [ ! -f "$QDR_ASK.answer" ] && [ $i -lt 1500 ]; do
         command sleep 0.2
         i=$((i + 1))
@@ -93,6 +102,7 @@ qdr_ask() {
         qdr_rename_in "$name" "$new" "$result_file_full_name" "${QDR_RESULT_SIZE:-0}"
         qdr_rename_in "$name" "$new" "$backup_dir/readme.txt" 0
         [ ! -f "$result_file_full_name" ] || qdr_put "$QDR_ASK.result" < "$result_file_full_name"
+        qdr_save
     fi
 }
 
@@ -184,7 +194,14 @@ analyzer.sh() {
     esac
 }
 
-# what the result had before this check: the names of an earlier crash there are not this one's
 QDR_CASE=${2%/cases*}
-QDR_RESULT_SIZE=$(stat -c %s "$QDR_CASE/cases/${QDR_CASE##*/}.result" 2> /dev/null)
+QDR_RESULT=$QDR_CASE/cases/${QDR_CASE##*/}.result
+# what the result had before this check: the names of an earlier crash there are not this one's
+QDR_RESULT_SIZE=$(stat -c %s "$QDR_RESULT" 2> /dev/null)
+# A crash counts also when the stacks of its cores never end: until CTP's text is complete, a line like its own stands in
+# for it. With a list of excluded cores only the check knows whether it is one.
+if [ "$1" = do_check_more_errors ] && [ ! -s "$QDR_OUT/core_excludes" ] &&
+    [ -n "$(find "$init_path" "$CUBRID" "$QDR_CASE" -name 'core*' -type f -print -quit 2> /dev/null)" ]; then
+    qdr_save ": NOK found core file (CTP's check of it did not finish)"
+fi
 "$@"

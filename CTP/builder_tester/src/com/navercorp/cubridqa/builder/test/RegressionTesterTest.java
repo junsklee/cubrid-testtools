@@ -1,5 +1,6 @@
 package com.navercorp.cubridqa.builder.test;
 
+import com.navercorp.cubridqa.builder.qahome.ResultText;
 import com.navercorp.cubridqa.builder.regression.CaseCrashes;
 import com.navercorp.cubridqa.builder.regression.CrashStore;
 import com.navercorp.cubridqa.builder.regression.DiskProbe;
@@ -46,8 +47,12 @@ public class RegressionTesterTest {
         Path root = Files.createTempDirectory("regression_tester_test");
         try {
             script(root);
-            for (String mode : new String[] {"full", "stacks", "renamed", "inside", "dies"}) crash(root.resolve(mode), mode);
+            for (String mode : new String[] {"full", "stacks", "renamed", "inside"}) crash(root.resolve(mode), mode);
+            containerGone(root.resolve("gone"));
         } finally {
+            for (Container c : started) {
+                if (c.process.isAlive()) c.gone();
+            }
             SafeIo.deleteDirectory(root.toFile());
         }
         System.out.println("RegressionTesterTest: " + checks + " checks passed");
@@ -270,6 +275,10 @@ public class RegressionTesterTest {
         check(stalled.fault().endsWith("and it timed out"), stalled.fault());
         stalled.coresFound = 1;
         check(stalled.fault() == null, "a core counts whatever the disk did");
+        stalled.coresFound = -1;
+        stalled.result = "x : OK\n: NOK found core file on host 10.0.0.7(~/ERROR_BACKUP/x)\n";
+        check(stalled.fault() == null, "and one found inside a case that did not end");
+        stalled.result = "x : NOK\n";
         stalled.coresFound = 0;
         stalled.timedOut = false;
         stalled.passed = true;
@@ -292,6 +301,23 @@ public class RegressionTesterTest {
         RegressionAnswer hung = new RegressionAnswer();
         hung.console = read(out("", "x", 0, "", false), 1 << 20);
         check(hung.fault().contains("after-case check did not finish"), hung.fault());
+
+        // A crash in the result counts, however far the container came after it; no other line does
+        for (RegressionAnswer cut : new RegressionAnswer[] {died, hung}) {
+            for (String line : new String[] {": NOK found core file on host h(~/ERROR_BACKUP/a)", ": NOK found fatal error on host h(a)",
+                    " : NOK found SERVER-START error on host h (a)", ": NOK found core file (CTP's check of it did not finish)"}) {
+                cut.result = "x-1 : OK\n" + line + "\n";
+                check(cut.fault() == null && cut.caseRan(), line + ": " + cut.fault());
+            }
+            for (String line : new String[] {"", "x-1 : NOK", "x-1 : NOK found core", "x-1 : NOK found 3 rows"}) {
+                cut.result = line;
+                check(cut.fault() != null && !cut.caseRan(), "no crash: " + line);
+            }
+            cut.result = ": NOK found core file on host h(a)";
+            cut.floorMb = 1024;
+            cut.diskFreeMinMb = 10;
+            check(cut.fault().contains("free disk space"), "but not on a full disk: " + cut.fault());
+        }
 
         RegressionAnswer noCtp = ran("x : OK\n");
         noCtp.finalCheckExit = 9;
@@ -451,66 +477,234 @@ public class RegressionTesterTest {
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 
+    /** A container's directories below root, and its script; CTP's shell_utils.sh and the case are stand-ins. */
+    static final class Container {
+        final Path root, ws, cases, initPath, cubrid, account, out;
+        Process process;
+
+        Container(Path root) throws Exception {
+            this.root = root;
+            ws = root.resolve("workspace");
+            cases = ws.resolve("testcases/shell/_01/x/cases");
+            initPath = ws.resolve("CTP/shell/init_path");
+            cubrid = root.resolve("CUBRID");
+            account = root.resolve("account");
+            out = ws.resolve("regression");
+            for (Path d : new Path[] {cases, initPath, root.resolve("bin"), cubrid.resolve("log/server"), cubrid.resolve("conf"),
+                    cubrid.resolve("databases/db")}) {
+                Files.createDirectories(d);
+            }
+            write(initPath.resolve("init.sh"), "true\n");
+            write(cubrid.resolve("log/server/db_1.err"), "server log\n");
+            write(cubrid.resolve("conf/cubrid.conf"), "[common]\n");
+            Files.write(cubrid.resolve("databases/db/volume"), new byte[1 << 20]);
+        }
+
+        /** What CTP's check does with cores and the backup; while $CUBRID/gdb_hangs is there, it does not end reading the stacks. */
+        void ctp(String coreExcludes) throws Exception {
+            write(initPath.resolve("shell_utils.sh"), "function do_check_more_errors {\n"
+                + "  test_case_dir=${1%/cases*}; case_name=${test_case_dir##*/}\n"
+                + "  result_file_full_name=${test_case_dir}/cases/${case_name}.result\n"
+                + "  [ ! -f \"$CTP_CORE_EXCLUDE_FILE\" ] || cat $CTP_CORE_EXCLUDE_FILE\n"
+                + "  find $init_path $CUBRID $test_case_dir -name \"core*\" -type f>temp_log\n"
+                + "  [ -s temp_log ] || return 0\n"
+                + "  cub_build_id=11.5.0.2856-1b26459; current_datetime=20261224_100000\n"
+                + "  backup_name=AUTO_${cub_build_id}_${current_datetime}; backup_dir=~/ERROR_BACKUP/${backup_name}\n"
+                + "  mkdir -p $backup_dir; echo \"PACKAGE $backup_name\" > $backup_dir/readme.txt; host_ip=`hostname -i`\n"
+                + "  echo \" : NOK found core file on host \"$host_ip\"(\"$backup_dir\")\" | tee -a $result_file_full_name\n"
+                + "  while [ -f $CUBRID/gdb_hangs ]; do sleep 0.1; done\n"
+                + "  while read core; do\n"
+                + "    echo \"<a class=SHELLCORE href=\\\"javascript:reportShellCoreIssue('${core}', '${backup_name}', '${host_ip}', '${TEST_SSH_PORT}', '${USER}', '${cub_build_id}', 'SUMMARY: [f() at a.c:1]' ) \\\">\" >> $result_file_full_name\n"
+                + "    echo \"all frames\" > $CUBRID/`basename $core | sed 's/core/fullstack/g'`\n"
+                + "  done < temp_log\n"
+                + "  cp -rfp $CUBRID $backup_dir/CUBRID\n"
+                + "  cp -rfp $test_case_dir $backup_dir\n"
+                + "  cp -rfp $init_path $backup_dir/init_path\n"
+                + "  cd ~/ERROR_BACKUP\n"
+                + "  tar zcvf AUTO_${cub_build_id}_${current_datetime}.tar.gz AUTO_${cub_build_id}_${current_datetime}\n"
+                + "  rm -rf AUTO_${cub_build_id}_${current_datetime}\n"
+                + "  cd -\n"
+                + "  cat temp_log | xargs -i rm -rf {}\n"
+                + "  rm temp_log -f\n"
+                + "}\n"
+                + "function do_save_snapshot_by_type { :; }\n");
+            CaseCrashes.install(initPath, out, out.toString(), "10.0.0.7", 22, "qa", account.toString(), coreExcludes);
+        }
+
+        /** The tester's side of its crashes, as in the executor. */
+        CaseCrashes crashes(int maxFull) {
+            return new CaseCrashes(new CrashStore(root.resolve("host/ERROR_BACKUP"), "8090", 15, 0, LOG), "run", maxFull,
+                "shell/_01/x/cases/x.sh", out, LOG);
+        }
+
+        /** Starts the script, in a process group of its own; commands in bin come before the system's. */
+        Process start() throws Exception {
+            write(root.resolve("run.sh"), "echo $$ > " + root.resolve("pid") + "\nexport PATH=" + root.resolve("bin") + ":$PATH TESTCASE_DIR="
+                + cases + "\nexport init_path=" + initPath + " CUBRID=" + cubrid + "\n"
+                + RegressionScript.body("x.sh", TOKEN, null).replace("/workspace", ws.toString()));
+            ProcessBuilder pb = new ProcessBuilder("setsid", "bash", root.resolve("run.sh").toString()).redirectErrorStream(true)
+                .redirectOutput(root.resolve("console").toFile());
+            pb.environment().put("HOME", root.toString());
+            pb.environment().put("OUT", "a variable of the case");
+            process = pb.start();
+            started.add(this);
+            return process;
+        }
+
+        /** The container goes, with every process in it. */
+        void gone() throws Exception {
+            new ProcessBuilder("bash", "-c", "kill -9 -- -$(cat " + root.resolve("pid") + ") 2> /dev/null").start().waitFor();
+        }
+
+        /** What the tester answers, from the files the container left. */
+        RegressionAnswer answer(CaseCrashes crashes) throws Exception {
+            RegressionAnswer a = new RegressionAnswer();
+            a.console = new RegressionConsole(TOKEN, 1 << 20);
+            try (InputStream in = Files.newInputStream(root.resolve("console"))) {
+                a.console.readAll(in);
+            }
+            a.floorMb = 1024;
+            crashes.close();
+            a.crashes = crashes.toJson();
+            Path result = out.resolve(RegressionScript.RESULT_FILE);
+            a.result = Files.exists(result) ? crashes.relink(text(result)) : null;
+            Path cores = out.resolve(RegressionScript.CORES_FILE);
+            a.coresFound = Files.exists(cores) ? Integer.parseInt(text(cores).trim()) : -1;
+            return a;
+        }
+    }
+
+    private static final java.util.List<Container> started = new java.util.ArrayList<>();
+    private static final java.util.logging.Logger LOG = java.util.logging.Logger.getLogger("regression-tester-test");
+
+    static void write(Path file, String text) throws Exception {
+        Files.write(file, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    static void script(Path file, String text) throws Exception {
+        write(file, "#!/bin/bash\n" + text);
+        file.toFile().setExecutable(true);
+    }
+
+    interface Condition {
+        boolean met() throws Exception;
+    }
+
+    static void await(String what, Condition c) throws Exception {
+        long limit = System.nanoTime() + 60_000_000_000L;
+        while (!c.met()) {
+            if (System.nanoTime() > limit) throw new AssertionError("not within a minute: " + what);
+            Thread.sleep(20);
+        }
+    }
+
+    static boolean has(Path file, String text) throws Exception {
+        return Files.exists(file) && text(file).contains(text);
+    }
+
+    /** What QAHome shows of an answer, by the runner's rules. */
+    static ResultText shown(RegressionAnswer a) {
+        return new ResultText("cubrid-testcases-private-ex/shell/_01/x/cases/x.sh", a.result, "", a.timedOut, new java.util.Date());
+    }
+
+    /** The container goes before its script ends (killed, Docker restarted, over its time): a crash found by then counts. */
+    static void containerGone(Path root) throws Exception {
+        LOG.setLevel(java.util.logging.Level.WARNING);
+        String core = "echo core-bytes > $CUBRID/core.77\n";
+        String inside = "echo 'x-1 : OK' >> x.result\n" + core + ". $init_path/shell_utils.sh\ndo_check_more_errors $(pwd) > /dev/null 2>&1\n"
+            + "echo 'x-2 : OK' >> x.result\ntouch $CUBRID/goes_on\nsleep 600\n";
+        String after = core + "echo 'x-1 : OK' >> x.result\n";
+
+        // while the archive is written
+        for (String theCase : new String[] {after, inside}) {
+            Container c = new Container(root.resolve(theCase == after ? "archive" : "archive_inside"));
+            write(c.cases.resolve("x.sh"), theCase);
+            script(c.root.resolve("bin/gzip"), "sleep 600\n");
+            c.ctp("some_function\n");
+            CaseCrashes crashes = c.crashes(3);
+            Process p = c.start();
+            await("an archive", () -> {
+                crashes.poll();
+                try (java.util.stream.Stream<Path> s = Files.list(c.out.resolve(CrashStore.DIR_NAME))) {
+                    return s.anyMatch(f -> f.toString().endsWith(".part"));
+                }
+            });
+            c.gone();
+            p.waitFor();
+            RegressionAnswer a = c.answer(crashes);
+            check(a.console.ended() == (theCase == after) && !a.console.done(), "gone in the middle");
+            check(a.fault() == null && a.caseRan() && a.result.contains("x-1 : OK")
+                && a.result.contains(": NOK found core file on host 10.0.0.7(" + c.account + "/ERROR_BACKUP/AUTO_11.5.0.2856-1b26459_20261224_100000)")
+                && a.result.contains("reportShellCoreIssue("), "CTP's text of the crash is in the answer: " + a.fault() + "\n" + a.result);
+            check(!shown(a).passed() && shown(a).hasCore(), "QAHome shows a crash: " + a.result);
+            check(a.crashes.length() == 1 && a.crashes.getJSONObject(0).getString("kept").equals("none"), "without an archive: " + a.crashes);
+        }
+
+        // after a crash inside the case, in the rest of the case
+        Container rest = new Container(root.resolve("rest"));
+        write(rest.cases.resolve("x.sh"), inside);
+        rest.ctp("");
+        CaseCrashes found = rest.crashes(3);
+        Process running = rest.start();
+        await("the case goes on", () -> {
+            found.poll();
+            return Files.exists(rest.cubrid.resolve("goes_on"));
+        });
+        rest.gone();
+        running.waitFor();
+        RegressionAnswer r = rest.answer(found);
+        check(!r.console.ended() && r.fault() == null && r.caseRan() && r.crashes.getJSONObject(0).getString("kept").equals("full")
+            && r.result.contains("reportShellCoreIssue("), "a crash inside the case: " + r.fault() + "\n" + r.result);
+        check(!shown(r).passed() && shown(r).hasCore(), "QAHome shows it: " + r.result);
+
+        // while the stacks are read: CTP has written nothing of the crash yet
+        for (String theCase : new String[] {after, inside}) {
+            for (String excludes : new String[] {"", "some_function\n"}) {
+                Container c = new Container(root.resolve("stacks" + theCase.length() + "_" + excludes.length()));
+                write(c.cases.resolve("x.sh"), theCase);
+                write(c.cubrid.resolve("gdb_hangs"), "");
+                c.ctp(excludes);
+                CaseCrashes crashes = c.crashes(3);
+                Process p = c.start();
+                await("the check", () -> Files.exists(c.account.resolve("temp_log")) || Files.exists(c.cases.resolve("temp_log")));
+                check(!crashes.poll(), "nothing asked yet");
+                c.gone();
+                p.waitFor();
+                RegressionAnswer a = c.answer(crashes);
+                if (excludes.isEmpty()) {
+                    check(a.fault() == null && a.caseRan() && a.crashes == null && a.result.contains("x-1 : OK"), "a core counts: " + a.fault());
+                    check(!shown(a).passed() && shown(a).hasCore() && shown(a).items().get(1).equals(": NOK found core file (CTP's check of it did not finish)"),
+                        "QAHome shows a crash: " + shown(a).items());
+                } else {
+                    check(!a.caseRan() && a.fault().equals(theCase == after ? "CTP's after-case check did not finish; the case had left 1 core file(s)"
+                        : "the container ended while the case ran"), "with an exclusion list nobody knows whether it is a crash: " + a.fault());
+                }
+            }
+        }
+    }
+
     /**
      * A case that leaves a core, with a stand-in for CTP's shell_utils.sh that does what CTP's does with cores and
      * the backup. The tester's side is CaseCrashes with a CrashStore, as in the executor. Modes: a "full" archive;
      * "stacks" of a repeat; "renamed", because the host has an archive of that second; "inside": found by a check in
-     * the case (CTP's cubrid wrapper, before deletedb), and a second one after the case; "dies": the container is
-     * killed before the archive is written.
+     * the case (CTP's cubrid wrapper, before deletedb), and a second one after the case.
      */
     static void crash(Path root, String mode) throws Exception {
-        Path ws = root.resolve("workspace");
-        Path cases = ws.resolve("testcases/shell/_01/x/cases");
-        Path initPath = ws.resolve("CTP/shell/init_path");
-        Path cubrid = root.resolve("CUBRID");
-        Path account = root.resolve("account");
-        Path out = ws.resolve("regression");
-        for (Path d : new Path[] {cases, initPath, cubrid.resolve("log/server"), cubrid.resolve("conf"), cubrid.resolve("databases/db")}) {
-            Files.createDirectories(d);
-        }
-        Files.write(initPath.resolve("init.sh"), "true\n".getBytes(StandardCharsets.UTF_8));
-        Files.write(cubrid.resolve("log/server/db_1.err"), "server log\n".getBytes(StandardCharsets.UTF_8));
-        Files.write(cubrid.resolve("conf/cubrid.conf"), "[common]\n".getBytes(StandardCharsets.UTF_8));
-        Files.write(cubrid.resolve("databases/db/volume"), new byte[1 << 20]);
+        Container container = new Container(root);
+        Path cubrid = container.cubrid;
+        Path account = container.account;
+        Path out = container.out;
         String core = "echo core-bytes > $CUBRID/core.77; echo core-bytes > ../core.88\n";
         boolean inside = mode.equals("inside");
-        Files.write(cases.resolve("x.sh"), ((inside ? ". $init_path/shell_utils.sh\n" + core + "echo 'x-1 : OK' >> x.result\n"
+        write(container.cases.resolve("x.sh"), inside ? ". $init_path/shell_utils.sh\n" + core + "echo 'x-1 : OK' >> x.result\n"
             + "cp() { echo the case has its own cp; }\ndo_check_more_errors $(pwd) > /dev/null 2>&1\ncp\n"
-            + "echo core-bytes > $CUBRID/core.99\necho 'x-2 : OK' >> x.result\n" : core + "echo 'x-1 : OK' >> x.result\n")).getBytes(StandardCharsets.UTF_8));
-        Files.write(initPath.resolve("shell_utils.sh"), ("function do_check_more_errors {\n"
-            + "  test_case_dir=${1%/cases*}; case_name=${test_case_dir##*/}\n"
-            + "  result_file_full_name=${test_case_dir}/cases/${case_name}.result\n"
-            + "  cat $CTP_CORE_EXCLUDE_FILE\n"
-            + "  find $init_path $CUBRID $test_case_dir -name \"core*\" -type f>temp_log\n"
-            + "  [ -s temp_log ] || return 0\n"
-            + "  cub_build_id=11.5.0.2856-1b26459; current_datetime=20261224_100000\n"
-            + "  backup_name=AUTO_${cub_build_id}_${current_datetime}; backup_dir=~/ERROR_BACKUP/${backup_name}\n"
-            + "  mkdir -p $backup_dir; echo \"PACKAGE $backup_name\" > $backup_dir/readme.txt; host_ip=`hostname -i`\n"
-            + "  echo \" : NOK found core file on host \"$host_ip\"(\"$backup_dir\")\" | tee -a $result_file_full_name\n"
-            + "  while read core; do\n"
-            + "    echo \"<a class=SHELLCORE href=\\\"javascript:reportShellCoreIssue('${core}', '${backup_name}', '${host_ip}', '${TEST_SSH_PORT}', '${USER}', '${cub_build_id}', 'SUMMARY: [f() at a.c:1]' ) \\\">\" >> $result_file_full_name\n"
-            + "    echo \"all frames\" > $CUBRID/`basename $core | sed 's/core/fullstack/g'`\n"
-            + "  done < temp_log\n"
-            + "  cp -rfp $CUBRID $backup_dir/CUBRID\n"
-            + "  cp -rfp $test_case_dir $backup_dir\n"
-            + "  cp -rfp $init_path $backup_dir/init_path\n"
-            + "  cd ~/ERROR_BACKUP\n"
-            + "  tar zcvf AUTO_${cub_build_id}_${current_datetime}.tar.gz AUTO_${cub_build_id}_${current_datetime}\n"
-            + "  rm -rf AUTO_${cub_build_id}_${current_datetime}\n"
-            + "  cd -\n"
-            + "  cat temp_log | xargs -i rm -rf {}\n"
-            + "  rm temp_log -f\n"
-            + "}\n"
-            + "function do_save_snapshot_by_type { :; }\n").getBytes(StandardCharsets.UTF_8));
-        CaseCrashes.install(initPath, out, out.toString(), "10.0.0.7", 22, "qa", account.toString(), "some_function\n");
-        Files.write(root.resolve("run.sh"), ("export TESTCASE_DIR=" + cases + "\nexport init_path=" + initPath + "\nexport CUBRID=" + cubrid
-            + "\n" + RegressionScript.body("x.sh", TOKEN, null).replace("/workspace", ws.toString())).getBytes(StandardCharsets.UTF_8));
+            + "echo core-bytes > $CUBRID/core.99\necho 'x-2 : OK' >> x.result\n" : core + "echo 'x-1 : OK' >> x.result\n");
+        container.ctp("some_function\n");
 
         // The tester's store: a first archive of the SUMMARY is there for the mode that needs a repeat
-        java.util.logging.Logger log = java.util.logging.Logger.getLogger("regression-tester-test");
-        log.setLevel(java.util.logging.Level.WARNING);
+        LOG.setLevel(java.util.logging.Level.WARNING);
         Path backup = root.resolve("host/ERROR_BACKUP");
-        CrashStore store = new CrashStore(backup, "8090", 15, 0, log);
+        CrashStore store = new CrashStore(backup, "8090", 15, 0, LOG);
         String first = "AUTO_11.5.0.2856-1b26459_20261224_090000";
         if (mode.equals("stacks")) {
             CrashStore.Claim c = store.ask("run", 1, first, 1, "reportShellCoreIssue('/opt/cubrid/core.5', '" + first
@@ -522,31 +716,10 @@ public class RegressionTesterTest {
             Files.createDirectories(backup);
             Files.write(backup.resolve("AUTO_11.5.0.2856-1b26459_20261224_100000.tar.gz"), new byte[1]);
         }
-        CaseCrashes crashes = new CaseCrashes(store, "run", mode.equals("stacks") ? 1 : 3, "shell/_01/x/cases/x.sh", out, log);
+        CaseCrashes crashes = new CaseCrashes(store, "run", mode.equals("stacks") ? 1 : 3, "shell/_01/x/cases/x.sh", out, LOG);
         check(!crashes.poll() && !crashes.any() && crashes.toJson() == null, "no crash yet");
-        ProcessBuilder pb = new ProcessBuilder("bash", root.resolve("run.sh").toString()).redirectErrorStream(true)
-            .redirectOutput(root.resolve("console").toFile());
-        pb.environment().put("HOME", root.toString());
-        Process p = pb.start();
+        Process p = container.start();
         long limit = System.nanoTime() + 60_000_000_000L;
-        if (mode.equals("dies")) {
-            while (!Files.exists(out.resolve("crash.1.ask")) && System.nanoTime() < limit) Thread.sleep(20);
-            p.destroyForcibly().waitFor();
-            RegressionAnswer a = new RegressionAnswer();
-            a.console = read(out("", "x", 0, "", false), 1 << 20);
-            a.floorMb = 1024;
-            a.coresFound = Integer.parseInt(text(out.resolve(RegressionScript.CORES_FILE)).trim());
-            check(!a.caseRan() && a.fault().endsWith("did not finish; the case had left 2 core file(s)"), "without its text: " + a.fault());
-            crashes.close();
-            a.crashes = crashes.toJson();
-            a.result = crashes.relink(text(out.resolve(RegressionScript.RESULT_FILE)));
-            check(a.crashes.length() == 1 && a.crashes.getJSONObject(0).getString("kept").equals("none"), "no archive: " + a.crashes);
-            check(a.result.contains("x-1 : OK") && a.caseRan() && a.fault() == null, "a crash counts although its archive was not finished");
-            a.diskFreeMinMb = 10;
-            check(a.fault().contains("free disk space"), "but not on a full disk");
-            check(a.toJson().getJSONArray("crashes").length() == 1 && a.toJson().getInt("coresFound") == 2, "in the answer");
-            return;
-        }
         int asks = 0;
         while (p.isAlive() && System.nanoTime() < limit) {
             if (crashes.poll()) asks++;
@@ -555,7 +728,7 @@ public class RegressionTesterTest {
         String console = text(root.resolve("console"));
         check(!p.isAlive() && p.exitValue() == 0, mode + ": the script ends well: " + console);
         crashes.close();
-        check(asks == (inside ? 2 : 1) && crashes.toJson().length() == asks && !crashes.busy(), mode + ": " + crashes.toJson());
+        check(asks == (inside ? 2 : 1) && crashes.toJson().length() == asks && crashes.any(), mode + ": " + crashes.toJson());
         check(!inside || console.contains("the case has its own cp"), "the check inside the case leaves the case's shell alone: " + console);
         check(text(out.resolve(RegressionScript.CORES_FILE)).trim().equals(inside ? "1" : "2"), mode + ": cores counted before the after-case check");
         String finalCheck = text(out.resolve(RegressionScript.FINAL_CHECK_FILE));

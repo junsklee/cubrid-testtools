@@ -129,14 +129,7 @@ public final class CaseCrashes {
         return asked;
     }
 
-    /** Whether an archive is being written. */
-    public boolean busy() {
-        for (Crash c : crashes) {
-            if (c.outcome == null) return true;
-        }
-        return false;
-    }
-
+    /** Whether CTP's check found a crash, in the case or after it. */
     public boolean any() {
         return !crashes.isEmpty();
     }
