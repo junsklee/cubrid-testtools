@@ -105,22 +105,26 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
   Until the Builder's answer is known the runner sends it again under the same key, also after a restart.
   The Builder starts a key once and answers with the first request's id.
 - **Patience** (`infra_wait_minutes`, 120). Time counts as lost while the Builder does nothing for the run.
-  The time of a running request counts (at most half the limit) once the request ends, or a case
-  comes back with a system fault, before any case got its result. A result sets the count to zero. Waiting in
-  the Builder's queue has a limit of its own, 12 times as long (24 hours): a queue that hangs must not block the
-  controller for ever. At a limit the run gives up (section 5).
+  The time of a running request counts when a case comes back with a system fault (at most a quarter of the
+  limit), or when the request ends (at most half of it), before any case got its result. The suite and the failed
+  cases have a count each: what a request loses is lost for its own phase, so the suite's last cases can fill disks
+  for hours, and the failed ones still run alone afterwards. A result sets both counts to zero. At the limit the
+  open cases of that phase are given up (section 5). Waiting in the Builder's queue has a limit of its own, 12 times
+  as long (24 hours): a queue that hangs must not block the controller for ever. Until then only the log and QAHome's
+  page show that nothing goes on.
 - **A refused submission** makes the runner look at the testers at once: the Builder refuses a request when one
   of its testers does not answer, and without that one the others can go on.
-- **The package.** The message comes after the upload, so a store that says it does not have the package (HTTP
-  4xx) is asked for 10 minutes only; one that is away, for `infra_wait_minutes`.
+- **The package.** The message comes after the upload, so a store that says for 10 minutes that it does not have the
+  package (HTTP 4xx) is believed; one that is away is asked for `infra_wait_minutes`.
 - **Code coverage.** Those messages (`BUILD_TYPE=coverage`) come through the same queue. They are refused with a
   mail: as a normal run they would hide the day's results, and coverage needs CTP's own runner on a VM.
 - **Pauses.** After a request that brought nothing the next one of that phase waits 5 s, then 10 s, and so
   on up to 5 minutes. A request that is silent for `case_timeout_minutes` + 240 minutes is cancelled.
 - **A case no request places** is given up after `3 x infra_max_tries` requests that ended `done` without
   a result for it. Requests that were cut short do not count.
-- **Budget.** `alone_budget_minutes` counts the time that alone requests run, also over restarts. When it is up,
-  the alone request is cancelled; its cases are recorded from their first run (`shell_retry_log` keeps that run
+- **Budget.** `alone_budget_minutes` counts the time that alone requests run, also over restarts, and with it the
+  time a case waits at its tester for a slow disk. When it is up,
+  the alone request is cancelled, again and again until the Builder answers; its cases are recorded from their first run (`shell_retry_log` keeps that run
   as well, D16).
 - **An answer nobody can read** is no answer: the runner asks again. An entry of the journal that makes no sense
   is a system fault of its case.
@@ -189,8 +193,8 @@ A row with an empty verdict was the alternative. QAHome would list it as `[SKIP]
 regression-window search takes every row that is not `OK` for a failure, and would then name this build
 as the first bad one.
 
-Before giving up the runner waits for testers to come back (`infra_wait_minutes`, default 120). When it
-gives up, cases that never ran on a healthy tester are "not tested". A case that already failed in the
+Before giving up the runner waits for testers to come back (`infra_wait_minutes`, default 120; section 3, Patience).
+When it gives up, cases that never ran on a healthy tester are "not tested". A case that already failed in the
 suite is never one of them: when it cannot run alone, for whatever reason, it is recorded from that first
 run, and the comment says how many there are and why. After the import a run cannot be completed any more: QAHome refuses a second import.
 
@@ -428,13 +432,13 @@ tests 3,923. Without `_25_unstable` (88 cases) the Docker run tests 3,835. Nothi
 | Controller restarts | `start_consumer.sh`: continue mode | The same |
 | QAHome's cancel | Builder: lease ends; or the next run | The request is cancelled |
 | Database down | Runner | Results wait in the ledger; the run goes on. Away at the start or at the end for `infra_wait_minutes`: the runner stops and is started again |
-| Database refuses a row (a lock) | Runner | Tried 5 times, and once more at the end; then the run stops, and its next start writes what is missing |
+| Database refuses a row (a lock) | Runner | Tried 5 times, and once more at the end; then the run stops, and its next start writes what is missing, first failures too |
 | Import without a clear answer, or QAHome is away | Runner | It looks for the run in `verify_main`, and calls again only when it is not there |
 | Import stopped half-way | Runner: `verify_main` without `num_new_fail` | Report and mail say what to delete and to call |
 | CTP updated itself and lost the edits of `apply.sh` | `run_shell_docker.sh` | The run goes on; a mail says that re-runs are not taken |
 | Disk of a tester fills up | Tester: free-disk floor (`admission_disk_free_min_gb`), health facts | No new cases there; cases hit by it are system faults |
 | Disk of a tester is full for a moment, between two looks | Tester: the error's text in the console, the result or a server's log, while less than 40 GB were free | A system fault, also when the case passed: the line with its failure may not have been written |
-| Disk of a tester gets slow | Tester: disk probe | No new case there while 4 or more run; no alone runs there |
+| Disk of a tester gets slow | Tester: disk probe | No new case there while 4 or more run; failed cases run alone elsewhere, or wait up to 30 minutes |
 | Disk of a tester hangs | Tester: disk probe | The tester is unusable until the write ends; cases that failed meanwhile are system faults |
 | Memory of a tester runs short | Tester: memory floors | First no new case starts; then one case is ended and run again later |
 | No room for a crash archive, or it fails | Tester | The crash counts; stacks only, or the report names it |

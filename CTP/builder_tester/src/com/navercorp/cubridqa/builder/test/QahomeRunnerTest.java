@@ -556,7 +556,7 @@ public class QahomeRunnerTest {
                 } catch (QahomeRunner.Crash c) {
                     died = true;
                 }
-                Thread.sleep(30);   // a write the dead runner had started ends
+                writersEnded();
                 r.timing.crashBeforeEvent = 0;
                 QahomeRunner.Outcome o = r.go();
                 String what = "crash before event " + n + (died ? "" : " (ran through)");
@@ -572,6 +572,11 @@ public class QahomeRunnerTest {
         }
         check(executionsMax == 10, "crashes: no case runs again because of a restart, wherever the runner died: max "
             + executionsMax + " executions");
+    }
+
+    /** A runner that "died" lives on in this process: a write it had begun must not end when the next one has read the rows. */
+    static void writersEnded() throws InterruptedException {
+        for (Thread t : Thread.getAllStackTraces().keySet()) if (t.getName().equals("qahome-writer")) t.join(10_000);
     }
 
     /** The Builder takes a request and its answer gets lost, twice in a row and again for the alone runs. */

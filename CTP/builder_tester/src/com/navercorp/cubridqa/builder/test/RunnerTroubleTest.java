@@ -292,6 +292,7 @@ public class RunnerTroubleTest {
             check(false, "the runner was to die before event " + event);
         } catch (QahomeRunner.Crash c) {
             r.timing.crashBeforeEvent = 0;
+            QahomeRunnerTest.writersEnded();
         }
     }
 
