@@ -83,7 +83,9 @@ public class RegressionExecutorTest {
             + "info) echo /;;\n"
             + "ps) [ ! -f ps ] || cat ps;;\n"
             + "stats) [ ! -f name ] || echo \"$(cat name)|5%|500MiB / 1GiB|0B / 0B|0B / 0B\";;\n"
-            + "rm) [ ! -f stuck ] || { echo 'Error response from daemon: could not kill container'; exit 1; };;\n"
+            + "rm) [ ! -f stuck ] || { echo 'Error response from daemon: could not kill container'; exit 1; }\n"
+            + "  [ ! -s going ] || { sed -i 1d going; echo 'Error response from daemon: removal of container cafe01 is already in progress'; exit 1; }\n"
+            + "  [ ! -f going ] || { echo 'Error response from daemon: No such container: cafe01'; exit 1; };;\n"
             + "run)\n"
             + "  S=$(printf '%s\\n' \"$@\" | sed -n 's|:/scratch$||p')\n"   // ShellScratch: root removes what the case's root left
             + "  if [ -n \"$S\" ]; then ls -A $S/.. >> beside; [ -f stuck ] || { chmod -R u+w \"$S\"; find \"$S\" -mindepth 1 -delete; }; exit; fi\n"
@@ -218,9 +220,11 @@ public class RegressionExecutorTest {
         }
         check(!text(dir.resolve("docker.log")).contains("rm -f") && Files.exists(work.resolve("roots/file")) && Files.exists(scratch), "it ends no case: "
             + text(dir.resolve("docker.log")));
+        write(dir.resolve("going"), "1\n2\n");   // the container ends by itself meanwhile, and Docker removes it
         check(run("start", dir) == 0, "the port is free");
         check(text(dir.resolve("docker.log")).contains("rm -f cafe01\n") && !Files.exists(work.getParent()) && !Files.exists(scratch),
             "now they are left behind, and go");
+        check(text(dir.resolve("going")).isEmpty(), "Docker was asked until the container was gone");
     }
 
     /** What the tester's account cannot delete. */
@@ -383,7 +387,8 @@ public class RegressionExecutorTest {
         check(run("next", dir) == 0 && caseDirectories(dir).isEmpty() && dir.resolve("work").toFile().list((d, n) -> n.startsWith("test_")).length == 0,
             "the next process removes them");
         check(text(dir.resolve("beside")).contains(".regression_owner\n"), "root's files go before the word whose they are: " + text(dir.resolve("beside")));
-        for (String[] rm : new String[][] {{"exec sleep 10", "false"}, {"echo Error: No such container: c; exit 1", "true"}, {"echo busy; exit 1", "false"}}) {
+        for (String[] rm : new String[][] {{"exec sleep 10", "false"}, {"echo Error: No such container: c; exit 1", "true"}, {"echo busy; exit 1", "false"},
+            {"echo removal of container c is already in progress; exit 1", "false"}}) {
             write(dir.resolve("bin/docker"), "#!/bin/bash\n" + rm[0] + "\n");
             check(run("remove", dir) == 0 && text(dir.resolve("remove.out")).endsWith("removed: " + rm[1] + "\n"), rm[0]);
         }

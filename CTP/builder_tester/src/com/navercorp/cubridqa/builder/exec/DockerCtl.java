@@ -34,19 +34,29 @@ public class DockerCtl {
 
     /** Removes a container that may be gone already; false when Docker did not do it in that time. */
     public static boolean remove(int seconds, String containerName, Logger log) {
+        long start = System.nanoTime();
         try {
-            output(seconds, Arrays.asList("docker", "rm", "-f", containerName));
-            log.info("Cleaned up container: " + containerName);
-            return true;
-        } catch (IOException e) {
-            if (e.getMessage().contains("No such container")) {
-                return true;
+            while (true) {
+                try {
+                    output(seconds, Arrays.asList("docker", "rm", "-f", containerName));
+                    log.info("Cleaned up container: " + containerName);
+                    return true;
+                } catch (IOException e) {
+                    if (e.getMessage().contains("No such container")) {
+                        return true;
+                    }
+                    // Its command has just ended, and Docker removes it by itself (--rm): soon it is gone
+                    if (!e.getMessage().contains("already in progress") || System.nanoTime() - start > TimeUnit.SECONDS.toNanos(seconds)) {
+                        log.warning("Could not remove container " + containerName + ": " + e.getMessage());
+                        return false;
+                    }
+                }
+                Thread.sleep(200);
             }
-            log.warning("Could not remove container " + containerName + ": " + e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return false;
         }
-        return false;
     }
 
     public static void safeKillAndRemove(String containerName, Logger log) {

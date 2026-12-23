@@ -68,6 +68,7 @@ public class FaultsE2E extends LabClient {
             } catch (Throwable t) {
                 t.printStackTrace(System.out);
                 failures++;
+                afresh();
             }
             try {
                 repair();
@@ -540,6 +541,17 @@ public class FaultsE2E extends LabClient {
         if (!up("consumer")) lab("consumer", "start");
     }
 
+    /** A scenario broke off: its run goes no further, or it would be in the way of the next one. */
+    static void afresh() {
+        try {
+            lab("cancel");
+            lab("builder", "kill");
+            removeContainers();
+        } catch (Exception e) {
+            e.printStackTrace(System.out);
+        }
+    }
+
     /** After a scenario: nothing of it is left, and testers with other settings are gone. */
     static void repair() throws Exception {
         waitFor("no container of the lab", 60, () -> containers(1).isEmpty() && containers(2).isEmpty());
@@ -552,7 +564,12 @@ public class FaultsE2E extends LabClient {
         }
         // a tester that has just come back still clears up after its old case
         for (int i = 0; i < 40 && !caseDirs().isEmpty(); i++) Thread.sleep(500);
-        check(caseDirs().isEmpty(), "no case directory is left: " + caseDirs());
+        String left = caseDirs();
+        check(left.isEmpty(), "no case directory is left: " + left);
+        if (!left.isEmpty()) {
+            System.out.println(sh("bash", "-c", "for d in " + left.replace('\n', ' ') + "; do cat $d/.regression_owner; echo; find $d -printf '%TT %u %s %P\\n' | head -n 30; done;"
+                + " grep -i 'remove\\|left behind' " + lab + "/log/tester[12].log | tail -n 20"));
+        }
     }
 
     static String caseDirs() throws Exception {

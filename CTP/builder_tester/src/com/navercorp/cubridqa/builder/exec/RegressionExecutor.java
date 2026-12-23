@@ -220,7 +220,14 @@ public final class RegressionExecutor {
                 if (!w[0].isEmpty() && !(w.length > 1 && process.equals(w[1]))) rm.add(w[0]);
             }
             if (rm.size() > 3) {
-                DockerCtl.output(120, rm);
+                try {
+                    DockerCtl.output(120, rm);
+                } catch (IOException e) {
+                    // for one of them; it may have ended by itself in this moment
+                    for (String container : rm.subList(3, rm.size())) {
+                        if (!DockerCtl.remove(60, container, log)) throw e;
+                    }
+                }
                 log.warning("Removed " + (rm.size() - 3) + " regression container(s) an earlier run of this tester left behind");
             }
         } catch (IOException e) {
