@@ -1,5 +1,6 @@
 package com.navercorp.cubridqa.builder.test;
 
+import com.navercorp.cubridqa.builder.BuilderConfig;
 import com.navercorp.cubridqa.builder.regression.RegressionOptions;
 import com.navercorp.cubridqa.builder.regression.RegressionRequest;
 import com.navercorp.cubridqa.builder.regression.RegressionRequests;
@@ -16,6 +17,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 /** A regression request in the Builder: its options, journal, lease, and which tester may take a case. */
 public class RegressionRequestTest {
@@ -174,7 +178,7 @@ public class RegressionRequestTest {
         JSONObject asked = request();
         asked.getJSONObject("regression").put("maxPerTester", 2);
         try (ResultJournal j = ResultJournal.open(dir.resolve("d.jsonl").toFile())) {
-            RegressionRequest r = new RegressionRequest("d", RegressionOptions.of(asked), j, 0);
+            RegressionRequest r = new RegressionRequest("d", RegressionOptions.of(asked), j, 5 * MIN, 0);
             check(r.admits("a", 1, 0) && !r.admits("a", 2, 0), "at most maxPerTester cases on a tester");
             r.finished("a", "1", noAnswer(), 0);
             r.finished("a", "2", unhealthy(), 0);
@@ -195,6 +199,39 @@ public class RegressionRequestTest {
             check(j.size() == 8 && j.read(7, 1).entries.getJSONObject(0).getJSONObject("result").has("regression"),
                 "and are in the journal");
         }
+
+        // the Builder's own time for it: regression_tester_rest_seconds
+        Path conf = dir.resolve("builder.conf");
+        String needed = "cubrid_src_dir=" + dir + "\nshell_tc_dir=" + dir + "\nwork_dir=" + dir + "\n";
+        Files.write(conf, needed.getBytes("UTF-8"));
+        check(new BuilderConfig(conf.toString()).getRegressionTesterRestSeconds() == 300, "five minutes by default");
+        Files.write(conf, (needed + "regression_tester_rest_seconds=10\n").getBytes("UTF-8"));
+        long restMs = new BuilderConfig(conf.toString()).getRegressionTesterRestSeconds() * 1000L;
+        List<String> logged = new CopyOnWriteArrayList<>();
+        Logger log = Logger.getLogger(RegressionRequest.class.getName());
+        Handler listener = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                logged.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        log.addHandler(listener);
+        try (ResultJournal j = ResultJournal.open(dir.resolve("e.jsonl").toFile())) {
+            RegressionRequest r = new RegressionRequest("e", RegressionOptions.of(asked), j, restMs, 0);
+            for (int i = 0; i < 3; i++) r.finished("a", "" + i, noAnswer(), 0);
+            check(!r.admits("a", 0, 9_999) && r.admits("a", 0, 10_000), "ten seconds of rest");
+            check(logged.size() == 1 && logged.get(0).equals("[e] 3 system faults in a row on a; no new case there for 10 s"), "the log says so: " + logged);
+        } finally {
+            log.removeHandler(listener);
+        }
     }
 
     private static void resultsOfEveryState(Path dir) throws Exception {
@@ -210,7 +247,7 @@ public class RegressionRequestTest {
                 return "gone".equals(requestId) ? ended : null;
             }
         };
-        RegressionRequests all = new RegressionRequests(home.toFile(), host);
+        RegressionRequests all = new RegressionRequests(home.toFile(), 5 * MIN, host);
         check(all.accept("other", new JSONObject()) == null && all.get("other") == null, "other requests are not held");
         RegressionRequest r = all.accept("r1", request());
         check(ask(all, "r1", 0).getString("state").equals("queued"), "queued");
@@ -219,7 +256,7 @@ public class RegressionRequestTest {
         JSONObject answer = ask(all, "r1", 0);
         check(answer.getString("state").equals("running") && answer.getJSONArray("entries").length() == 1
             && answer.getInt("next") == 1 && answer.getJSONArray("testers").getJSONObject(0).getInt("results") == 1, "running");
-        RegressionRequests afterRestart = new RegressionRequests(home.toFile(), host);
+        RegressionRequests afterRestart = new RegressionRequests(home.toFile(), 5 * MIN, host);
         answer = ask(afterRestart, "r1", 0);
         check(answer.getString("state").equals("interrupted") && answer.getJSONArray("entries").length() == 1,
             "a Builder that does not hold it any more: interrupted, results readable");
@@ -243,14 +280,14 @@ public class RegressionRequestTest {
     /** A request whose answer got lost comes again under its key: it is the first one, whoever asks and whenever. */
     private static void keysAreTakenOnce(Path dir) throws Exception {
         Path home = dir.resolve("keys");
-        RegressionRequests all = new RegressionRequests(home.toFile(), null);
+        RegressionRequests all = new RegressionRequests(home.toFile(), 5 * MIN, null);
         RegressionOptions first = keyed("run-1", "s1");
         check(all.known(first) == null && all.claim(first, "req_1") == null, "a new key");
         check("req_1".equals(all.known(first)) && "req_1".equals(all.claim(first, "req_2")), "the key again: the first request");
         check(all.claim(keyed("run-1", "s2"), "req_3") == null && all.claim(keyed("run-2", "s1"), "req_4") == null,
             "another key, or another run: a request of its own");
         check(all.claim(keyed("run-1", ""), "req_5") == null && all.known(keyed("run-1", "")) == null, "without a key nothing is remembered");
-        RegressionRequests afterRestart = new RegressionRequests(home.toFile(), null);
+        RegressionRequests afterRestart = new RegressionRequests(home.toFile(), 5 * MIN, null);
         check("req_1".equals(afterRestart.known(first)) && "req_4".equals(afterRestart.claim(keyed("run-2", "s1"), "req_6")), "a restarted Builder knows them");
         File key = home.resolve("keys/run-1~s1").toFile();
         check(key.isFile() && key.setLastModified(System.currentTimeMillis() - 15 * 24 * 60 * MIN), "age one");
@@ -299,7 +336,7 @@ public class RegressionRequestTest {
 
     private static void leaseCancels(Path dir) throws Exception {
         List<String> cancelled = new CopyOnWriteArrayList<>();
-        RegressionRequests all = new RegressionRequests(dir.resolve("lease").toFile(), new RegressionRequests.Host() {
+        RegressionRequests all = new RegressionRequests(dir.resolve("lease").toFile(), 5 * MIN, new RegressionRequests.Host() {
             @Override
             public void cancel(String requestId, String why) {
                 cancelled.add(requestId);
@@ -329,7 +366,7 @@ public class RegressionRequestTest {
 
     private static void oldJournalsArePacked(Path dir) throws Exception {
         Path home = dir.resolve("old");
-        RegressionRequests all = new RegressionRequests(home.toFile(), null);
+        RegressionRequests all = new RegressionRequests(home.toFile(), 5 * MIN, null);
         all.accept("four-days", request());
         all.ended("four-days", "done", null);
         all.accept("fresh", request());

@@ -21,7 +21,6 @@ public final class RegressionRequest {
     public static final String FAULT = "fault";
     /** A tester that failed this often in a row gets no case for a while: it would swallow the suite. */
     static final int FAULTS_TO_REST = 3;
-    static final long REST_MS = TimeUnit.MINUTES.toMillis(5);
     /** How long a result waits for a journal that cannot be written (disk full). */
     private static final long JOURNAL_PATIENCE_MS = TimeUnit.MINUTES.toMillis(10);
 
@@ -35,16 +34,19 @@ public final class RegressionRequest {
     public final String id;
     public final RegressionOptions options;
     private final ResultJournal journal;
+    private final long restMs;
     private final Map<String, Node> nodes = new HashMap<>();
     private volatile long lastAsked;
     private volatile boolean running;
     // set once: how a request that is being taken down will end, and why
     private volatile String[] stopping;
 
-    public RegressionRequest(String id, RegressionOptions options, ResultJournal journal, long now) {
+    /** @param restMs how long a tester rests after {@link #FAULTS_TO_REST} system faults in a row */
+    public RegressionRequest(String id, RegressionOptions options, ResultJournal journal, long restMs, long now) {
         this.id = id;
         this.options = options;
         this.journal = journal;
+        this.restMs = restMs;
         this.lastAsked = now;
     }
 
@@ -85,9 +87,9 @@ public final class RegressionRequest {
                 n.faults++;
                 n.faultsInRow++;
                 if (n.faultsInRow >= FAULTS_TO_REST) {
-                    n.restsUntil = now + REST_MS;
+                    n.restsUntil = now + restMs;
                     LOG.warning("[" + id + "] " + n.faultsInRow + " system faults in a row on " + node
-                        + "; no new case there for " + REST_MS / 60_000 + " min");
+                        + "; no new case there for " + restMs / 1000 + " s");
                 }
             } else {
                 n.faultsInRow = 0;

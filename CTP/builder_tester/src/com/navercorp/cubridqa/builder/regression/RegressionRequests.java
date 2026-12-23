@@ -47,12 +47,17 @@ public final class RegressionRequests {
     }
 
     private final Path dir;
+    private final long restMs;
     private final Host host;
     private final Map<String, RegressionRequest> held = new ConcurrentHashMap<>();
 
-    /** @param dir where the journals are; created when the first request comes */
-    public RegressionRequests(File dir, Host host) {
+    /**
+     * @param dir    where the journals are; created when the first request comes
+     * @param restMs how long a tester that fails again and again gets no case (RegressionRequest)
+     */
+    public RegressionRequests(File dir, long restMs, Host host) {
         this.dir = dir.toPath();
+        this.restMs = restMs;
         this.host = host;
         Thread leases = new Thread(this::watchLeases, "regression-leases");
         leases.setDaemon(true);
@@ -111,7 +116,7 @@ public final class RegressionRequests {
         }
         Files.createDirectories(dir);
         tidy(System.currentTimeMillis());
-        RegressionRequest r = new RegressionRequest(id, options, ResultJournal.open(journalFile(id)), System.currentTimeMillis());
+        RegressionRequest r = new RegressionRequest(id, options, ResultJournal.open(journalFile(id)), restMs, System.currentTimeMillis());
         held.put(id, r);
         return r;
     }

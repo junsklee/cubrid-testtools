@@ -1097,6 +1097,14 @@ public class BuilderConfig {
     }
 
     /**
+     * regression_tester_rest_seconds (Builder): how long a tester gets no case of a regression request after three
+     * system faults of it in a row there (300 by default). After that it gets one case to try.
+     */
+    public int getRegressionTesterRestSeconds() {
+        return intProperty("regression_tester_rest_seconds", 300, 1, 86_400);
+    }
+
+    /**
      * regression_disk_free_min_mb: a regression case whose filesystems had less free space than this
      * while it ran is a system fault, run again elsewhere (1024 by default).
      */

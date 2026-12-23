@@ -118,7 +118,8 @@ public class Builder {
         );
         RequestLogManager.initialize(logConfig);
         this.logRotationManager = new LogRotationManager(logConfig);
-        this.regressions = new RegressionRequests(new File(logConfig.getLogRootDir(), "regression"), new RegressionRequests.Host() {
+        this.regressions = new RegressionRequests(new File(logConfig.getLogRootDir(), "regression"),
+                TimeUnit.SECONDS.toMillis(config.getRegressionTesterRestSeconds()), new RegressionRequests.Host() {
             @Override
             public void cancel(String requestId, String why) {
                 cancelRegression(requestId, why);
