@@ -2114,7 +2114,7 @@ public class Builder {
             extra.add(more.getString(i));
         }
         CaseFiles files = CaseFiles.of(body.optJSONArray("files"));
-        ShellPlan.ensureCommit(repo, remotes, commit);
+        ShellPlan.ensureCommit(repo, remotes, commit, 60_000L);   // the runner waits 120 s for its answer
         JSONObject ctp = CtpProvisioner.resolveRemoteProvenance(config.getCtpSqlRepo(), config.getCtpSqlRef(), config.getCtpSqlPin(), logger);
         String ctpCommit = ctp == null ? "" : ctp.optString("baseSha");
         if (!ctpCommit.matches("[0-9a-f]{40}")) {

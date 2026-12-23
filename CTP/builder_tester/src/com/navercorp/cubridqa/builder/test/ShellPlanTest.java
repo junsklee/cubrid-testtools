@@ -1,5 +1,6 @@
 package com.navercorp.cubridqa.builder.test;
 
+import com.navercorp.cubridqa.builder.concurrency.RepoLocks;
 import com.navercorp.cubridqa.builder.regression.CaseFiles;
 import com.navercorp.cubridqa.builder.regression.ShellPlan;
 import org.json.JSONArray;
@@ -96,6 +97,17 @@ public class ShellPlanTest {
         check(ensure(clone, none) instanceof ShellPlan.Unavailable, "one remote does not have it, the other cannot be asked: " + ensure(clone, none));
         check(ensure(clone, first) == null && ShellPlan.of(clone.toFile(), first, "shell", "", "", Collections.<String>emptyList()).run.size() == 9,
             "a commit the clone lacks is fetched, from the remote that has it");
+        Exception[] busy = new Exception[2];
+        Thread asks = new Thread(() -> {
+            busy[0] = ensure(clone, first);
+            busy[1] = ensure(clone, none);
+        });
+        RepoLocks.with(clone.toFile(), () -> {
+            asks.start();
+            asks.join(20_000);
+            check(!asks.isAlive() && busy[0] == null && busy[1] instanceof ShellPlan.Unavailable, "while another fetch goes on: " + busy[1]);
+            return null;
+        });
         run(clone, "git", "remote", "remove", "origin");
         check(ensure(clone, none) instanceof ShellPlan.Unavailable && ensure(clone, first) == null, "no remote can be asked: " + ensure(clone, none));
         run(clone, "git", "remote", "remove", "upstream");
@@ -105,7 +117,7 @@ public class ShellPlanTest {
     /** What ensureCommit throws, or null. */
     private static Exception ensure(Path clone, String commit) {
         try {
-            ShellPlan.ensureCommit(clone.toFile(), Arrays.asList("upstream", "origin"), commit);
+            ShellPlan.ensureCommit(clone.toFile(), Arrays.asList("upstream", "origin"), commit, 200);
             return null;
         } catch (Exception e) {
             return e;

@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
 /**
@@ -133,13 +134,22 @@ public final class ShellPlan {
     /**
      * Fetches commit into repo when it is not there yet, from the first of the remotes that has it.
      *
+     * @param waitMs how long to wait for another fetch in repo. The runner asks again when it got no answer in time;
+     *               without a limit its calls would line up, and requests that need repo behind them
      * @throws IllegalArgumentException when the remotes say that they do not have it
-     * @throws Unavailable              when one of them could not be asked
+     * @throws Unavailable              when one of them could not be asked, or the other fetch goes on
      */
-    public static void ensureCommit(File repo, Collection<String> remotes, String commit) throws Exception {
-        RepoLocks.with(repo, () -> {
+    public static void ensureCommit(File repo, Collection<String> remotes, String commit, long waitMs) throws Exception {
+        if (has(repo, commit)) {
+            return;
+        }
+        ReentrantLock lock = RepoLocks.of(repo);
+        if (!lock.tryLock(waitMs, TimeUnit.MILLISECONDS)) {
+            throw new Unavailable("Testcase commit " + commit + " is not in " + repo.getName() + " yet, and another fetch there goes on");
+        }
+        try {
             if (has(repo, commit)) {
-                return null;
+                return;
             }
             String no = null;
             String failed = null;
@@ -151,7 +161,7 @@ public final class ShellPlan {
                 try {
                     git(repo, 0, "fetch", "--quiet", remote, commit);
                     if (has(repo, commit)) {
-                        return null;
+                        return;
                     }
                     no = "it is no commit";
                 } catch (IOException e) {
@@ -167,7 +177,9 @@ public final class ShellPlan {
                 throw new IllegalArgumentException(what + " and cannot be fetched: " + no);
             }
             throw new Unavailable(what + " and cannot be fetched now: " + (failed != null ? failed : "none of the remotes " + remotes + " is set up"));
-        });
+        } finally {
+            lock.unlock();
+        }
     }
 
     private static boolean has(File repo, String commit) throws InterruptedException {
