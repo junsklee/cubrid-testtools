@@ -29,7 +29,7 @@ public final class QahomeDatabase implements QahomeWriter.Connections, WriteQueu
             this.driver = (Driver) Class.forName("cubrid.jdbc.driver.CUBRIDDriver", true, loader)
                     .getDeclaredConstructor().newInstance();
         } catch (Exception e) {
-            throw new IllegalStateException("cannot load the JDBC driver " + driverJar, e);
+            throw new IllegalArgumentException("cannot load the JDBC driver " + driverJar + ": " + e, e);
         }
         this.url = url;
         login.put("user", user);

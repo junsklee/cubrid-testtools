@@ -285,7 +285,7 @@ public class QahomeRerunTest {
             try (java.io.OutputStream out = Files.newOutputStream(conf.toPath())) {
                 r.conf.store(out, null);
             }
-            check(command(conf, "rerun_10_cancel").contains("DONE (exit 0)") && r.builder.removed.isEmpty(), "a run that never was: nothing to do");
+            check(command(conf, "rerun_10_cancel").contains("cannot start: no run ") && r.builder.removed.isEmpty(), "a run that never was: said so");
             r.builder.hang.set(1);
             r.timing.crashBeforeEvent = 4;   // plan, submit, request
             r.timing.pollWaitMs = 50;

@@ -94,6 +94,18 @@ ok "$rc $(lines starts) $(sed 's/.*Docker //' "$ctp/mails")" "1 0 did not start"
 ctp category
 script BUILD_SCENARIOS=shell_ext
 ok "$rc $(lines starts) $(sed 's/.*Docker //' "$ctp/mails")" "1 0 did not start" "a message of another category: a mail"
+ctp coverage
+script BUILD_TYPE=coverage
+ok "$rc $(lines starts) $(sed 's/.*Docker //' "$ctp/mails")" "1 0 did not start" "a code coverage message, which comes through the same queue: a mail"
+ctp logs
+runs=$ctp/result/shell_docker
+script STUB_RC=1
+ok "$(seen "Its log: $runs/msg-1/runner.log" mail)" 1 "the mail names the run's own log"
+script MSG_ID=msg-2
+ok "$(readlink "$runs/current_runtime_logs/runtime.log") $(seen 'runner exit 1$' result/shell_docker/msg-1/runner.log) $(seen 'runner exit 0$' result/shell_docker/msg-2/runner.log)" \
+    "$runs/msg-2/runner.log 1 1" "the next message has its own, and is the newest"
+script -- --resume msg-1
+ok "$(readlink "$runs/current_runtime_logs/runtime.log") $(seen 'runner exit .$' result/shell_docker/msg-1/runner.log)" "$runs/msg-2/runner.log 2" "--resume by hand goes on in the run's log"
 ctp updated
 : > "$ctp/common/ext/run_rerun.sh"
 script

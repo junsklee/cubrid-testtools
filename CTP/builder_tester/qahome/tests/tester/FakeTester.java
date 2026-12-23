@@ -27,9 +27,11 @@ final class FakeTester {
     final HttpServer server;
     final String node;
     final long caseMs;
-    /** By "run name"; testers of one check share it. */
+    /** By "run path"; testers of one check share it. */
     final Map<String, AtomicInteger> attempts;
     final AtomicInteger cases = new AtomicInteger();
+    /** Tests at once, in its own words. */
+    volatile int slots = 4;
     /** The /test requests as they came. */
     final List<JSONObject> requests = new CopyOnWriteArrayList<>();
     final List<String> cancelled = new CopyOnWriteArrayList<>();
@@ -47,7 +49,7 @@ final class FakeTester {
         node = "127.0.0.1:" + server.getAddress().getPort();
         server.createContext("/health", ex -> send(ex, 200, new JSONObject()
             .put("nodeId", node).put("status", "healthy").put("executionMode", "docker")
-            .put("concurrency", new JSONObject().put("max", 4).put("maxWhileHeavy", 4).put("maxAfterHeavy", 4).put("activeLimit", 4)
+            .put("concurrency", new JSONObject().put("max", slots).put("maxWhileHeavy", slots).put("maxAfterHeavy", slots).put("activeLimit", slots)
                 .put("running", 0).put("queued", 0))
             .put("capacity", new JSONObject().put("cpu_millicores", 8_000L).put("mem_bytes", 16L << 30)
                 .put("io_read_bytes_per_sec", 500L << 20).put("io_write_bytes_per_sec", 500L << 20).put("iops", 20_000L).put("net_bytes_per_sec", 125L << 20))
@@ -79,7 +81,7 @@ final class FakeTester {
         String name = test.replaceAll(".*/", "").replaceAll("\\.sh$", "");
         JSONObject asked = req.optJSONObject("regression");
         String run = asked == null ? "?" : asked.optString("run");
-        int attempt = attempts.computeIfAbsent(run + " " + name, k -> new AtomicInteger()).incrementAndGet();
+        int attempt = attempts.computeIfAbsent(run + " " + test, k -> new AtomicInteger()).incrementAndGet();
         cases.incrementAndGet();
         try {
             Thread.sleep(caseMs);

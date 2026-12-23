@@ -423,14 +423,35 @@ public class RunnerTroubleTest {
         for (String[] a : all) {
             QahomeRunnerTest.Run r = run("msg-why-" + a[0]);
             try {
-                r.timing.infraWaitMs = 100;
+                boolean missing = a[0].equals("404");
+                r.timing.infraWaitMs = missing ? 20_000 : 500;
+                r.timing.packageWaitMs = 100;
                 if (a[0].equals("plan")) r.builder.planRefused = "testcase commit 0123456789 is not in the repository";
                 else r.builder.packageCode = Integer.parseInt(a[0]);
+                long t = System.currentTimeMillis();
                 QahomeRunner.Outcome o = r.go();
+                t = System.currentTimeMillis() - t;
                 check(o.name().equals(a[1]) && r.report().contains("\nOutcome: " + o + " (exit " + o.code + ")\nWhy: " + a[2]), a[0] + ": " + o + ": " + r.report());
+                check(missing ? t < 10_000 : !a[0].equals("503") || t >= 500, a[0] + ": a package that is not there is not waited for as long as a store that is away: " + t + " ms");
             } finally {
                 r.stop();
             }
+        }
+        QahomeRunnerTest.Run late = run("msg-late");
+        try {
+            late.timing.packageWaitMs = 10_000;
+            late.builder.packageCode = 404;
+            new Thread(() -> {
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                late.builder.packageCode = 200;
+            }).start();
+            whole(late, late.go(), "a package that comes a moment later");
+        } finally {
+            late.stop();
         }
         QahomeRunnerTest.Run r = run("msg-why-died");
         try {

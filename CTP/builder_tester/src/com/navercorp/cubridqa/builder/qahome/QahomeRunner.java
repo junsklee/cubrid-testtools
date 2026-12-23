@@ -87,24 +87,32 @@ public final class QahomeRunner extends BuilderRun {
         BuilderRun run = null;
         try {
             RunnerConfig cfg = null;
+            QahomeDatabase database = null;
+            File dir = null;
             String cannot = null;
             try {
-                cfg = cancel ? null : RunnerConfig.load(conf, System.getenv());
-                if (!cancel && !rerun) cfg.checkColumns();
+                if (cancel) {
+                    dir = new File(RunnerConfig.stateRoot(conf, System.getenv()), args[2]);
+                    if (!dir.isDirectory()) throw new IllegalArgumentException("no run " + dir);
+                } else {
+                    cfg = RunnerConfig.load(conf, System.getenv());
+                }
+                if (args.length == 1) {
+                    cfg.checkColumns();
+                    database = QahomeDatabase.of(new File(System.getenv().getOrDefault("CTP_HOME", ".")), cfg.ctpConf());
+                }
             } catch (IllegalArgumentException e) {
                 cannot = e.getMessage();
             }
             if (cannot != null) {
                 System.out.println("[runner] cannot start: " + cannot);
                 o = Outcome.NOT_STARTED;
-                if (!rerun) shortReport(conf, o, cannot);
+                if (args.length == 1) shortReport(conf, o, cannot);
             } else if (cancel) {
-                File dir = new File(RunnerConfig.stateRoot(conf, System.getenv()), args[2]);
                 o = cancel(new BuilderClient(RunnerConfig.builderUrl(conf)), dir, System.out) ? Outcome.DONE : Outcome.STOPPED;
             } else if (rerun) {
                 o = new QahomeRerun(cfg, new BuilderClient(cfg.builderUrl), new File(args[2]), System.getenv(), Timing.of(cfg), System.out).run();
             } else {
-                QahomeDatabase database = QahomeDatabase.of(new File(System.getenv().getOrDefault("CTP_HOME", ".")), cfg.ctpConf());
                 run = new QahomeRunner(cfg, new BuilderClient(cfg.builderUrl), database, database, QahomeRunner::httpGet, Timing.of(cfg),
                     System.out);
                 o = run.run();
@@ -154,9 +162,12 @@ public final class QahomeRunner extends BuilderRun {
             }, () -> false);
         }
         if (mainId == 0) {
-            problem = waitFor("the package", () -> builder.packageProblem(cfg.packageUrl));
+            // The message comes after the upload: a store that says there is none is not asked for hours
+            String[] store = new String[1];
+            long asked = now();
+            problem = waitFor("the package", () -> store[0] = builder.packageProblem(cfg.packageUrl),
+                () -> store[0] != null && store[0].startsWith("HTTP 4") && now() - asked >= timing.packageWaitMs);
             if (problem != null) {
-                // the store says there is none, or it does not answer
                 return end(problem.startsWith("HTTP 4") ? Outcome.NOT_STARTED : Outcome.STOPPED,
                     "the package " + cfg.packageUrl + " is not there: " + problem);
             }

@@ -910,11 +910,19 @@ public class QahomeRunnerTest {
             File journal = new File(old, "run.jsonl");
             File mine = new File(state, "not-a-run");
             mine.mkdirs();
-            check(journal.setLastModified(System.currentTimeMillis() - 15 * 86_400_000L) && mine.setLastModified(1_000_000_000_000L), "earlier runs: made old");
+            File refused = new File(state, "msg-refused");
+            refused.mkdirs();
+            boolean aged = true;
+            for (String f : new String[] {"message.env", "report.txt", "runner.log"}) {
+                Files.write(new File(refused, f).toPath(), new byte[] {'x'});
+                aged &= new File(refused, f).setLastModified(System.currentTimeMillis() - 15 * 86_400_000L);
+            }
+            check(aged && journal.setLastModified(System.currentTimeMillis() - 15 * 86_400_000L) && mine.setLastModified(1_000_000_000_000L), "earlier runs: made old");
             Run r3 = new Run("msg-new3", shared);
             try {
                 r3.go();
                 check(!old.exists() && new File(state, "msg-new2").isDirectory() && mine.isDirectory(), "earlier runs: deleted after state_keep_days, only runs");
+                check(!refused.exists(), "earlier runs: one that never started, too");
             } finally {
                 r3.stop();
             }

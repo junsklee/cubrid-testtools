@@ -20,6 +20,7 @@
 # 4 the import did not go through, 5 the runner failed).
 
 is_continue_mode=$1
+by_hand=
 CTP_HOME=${CTP_HOME:-$(cd "$(dirname "$0")/../.." && pwd)}
 conf=${SHELL_DOCKER_CONF:-$CTP_HOME/conf/shell_docker.conf}
 
@@ -124,16 +125,21 @@ function take_pins()
 function run_shell_docker()
 {
     local jar java logdir rc most pause heap wait_s
+    # the run's own log; as in CTP, the newest run's is current_runtime_logs/runtime.log
     logdir=$CTP_HOME/result/shell_docker/current_runtime_logs
-    mkdir -p "$logdir"
-    tmplog=$logdir/runtime.log
-    # a new message starts a new log; continue mode adds to it
-    [ "$is_continue_mode" == "YES" ] || : > "$tmplog"
+    mkdir -p "$logdir" "$(run_dir)"
+    tmplog=$(run_dir)/runner.log
+    [ -n "$by_hand" ] || ln -sfn "$tmplog" "$logdir/runtime.log"
     say "message ${MSG_ID} build ${BUILD_ID} ${BUILD_SCENARIOS} continue=${is_continue_mode:-NO}"
     case "$BUILD_SCENARIOS" in
         shell|shell_debug) ;;
         *) not_started "BUILD_SCENARIOS=$BUILD_SCENARIOS: only shell and shell_debug run here"; return 1 ;;
     esac
+    # Its producer sends it to the same queue. As a normal run it would hide the day's results in QAHome
+    if [ "$BUILD_TYPE" == "coverage" ]; then
+        not_started "BUILD_TYPE=coverage: a code coverage run needs CTP's run_shell.sh on a regression node. Send its message to a queue of its own."
+        return 1
+    fi
     jar=$(conf_value runner_jar)
     jar=${jar:-$CTP_HOME/common/lib/qahome_runner.jar}
     if [ ! -f "$jar" ]; then
@@ -155,11 +161,12 @@ function run_shell_docker()
     # url, MSG_ID and TC_PIN_* reach the runner through the environment
     export url MSG_ID BUILD_ID BUILD_SCENARIOS BUILD_URLS CTP_HOME ${!TC_PIN_@}
     heap=$(conf_value runner_heap)
+    [[ "$heap" =~ ^[0-9]+[mMgG]$ ]] || heap=1g
     most=$(conf_number runner_restarts 10)
     pause=$(conf_number runner_restart_pause_seconds 60)
     restarts=0
     while true; do
-        "$java" "-Xmx${heap:-1g}" '-XX:OnOutOfMemoryError=kill -9 %p' -Dfile.encoding=UTF-8 -jar "$jar" "$conf" 2>&1 | tee -a "$tmplog"
+        "$java" "-Xmx$heap" '-XX:OnOutOfMemoryError=kill -9 %p' -Dfile.encoding=UTF-8 -jar "$jar" "$conf" 2>&1 | tee -a "$tmplog"
         rc=${PIPESTATUS[0]}
         say "runner exit $rc"
         case $rc in
@@ -196,5 +203,6 @@ if [ "$1" == "--resume" ]; then
     fi
     . "$(run_dir)/message.env"
     is_continue_mode=YES
+    by_hand=YES
 fi
 run_shell_docker

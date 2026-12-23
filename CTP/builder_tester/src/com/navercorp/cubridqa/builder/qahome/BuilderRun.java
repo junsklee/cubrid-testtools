@@ -69,6 +69,8 @@ abstract class BuilderRun {
         public long maxPauseMs = 5 * 60_000L;
         /** How long the start waits for the testers that are not usable (tester_wait_minutes). */
         public long testerWaitMs;
+        /** How long a package that the store does not have (HTTP 4xx) is waited for. */
+        public long packageWaitMs = 10 * 60_000L;
         /** A request that runs without a result for this long is cancelled: the Builder waits no longer for a case. */
         public long stuckMs = Long.MAX_VALUE;
         /** How often the testers' health is asked again. */
@@ -593,9 +595,13 @@ abstract class BuilderRun {
         if (dirs == null) return;
         for (File d : dirs) {
             File journal = new File(d, "run.jsonl");
-            if (d.getName().equals(cfg.runDir().getName()) || !journal.isFile()) continue;
-            boolean old = System.currentTimeMillis() - journal.lastModified() > cfg.stateKeepDays * 24L * 3_600_000L;
-            boolean closed = new File(d, NO_OPEN_REQUESTS).exists();
+            // One that did not start has no ledger, only its log and the reason
+            boolean started = journal.isFile();
+            long last = started ? journal.lastModified()
+                : Math.max(new File(d, "runner.log").lastModified(), new File(d, "report.txt").lastModified());
+            if (d.getName().equals(cfg.runDir().getName()) || last == 0) continue;
+            boolean old = System.currentTimeMillis() - last > cfg.stateKeepDays * 24L * 3_600_000L;
+            boolean closed = !started || new File(d, NO_OPEN_REQUESTS).exists();
             if (closed && !old) continue;
             try (FileChannel ch = FileChannel.open(new File(d, "lock").toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
                 FileLock l = tryLock(ch);
@@ -606,7 +612,7 @@ abstract class BuilderRun {
                 try {
                     if (!closed) closed = cancelOpenRequests(builder, d, journal, out);
                     if (closed && old) {
-                        for (String f : new String[] {"run.jsonl", "report.txt", "message.env", NO_OPEN_REQUESTS, "lock"}) {
+                        for (String f : new String[] {"run.jsonl", "report.txt", "message.env", "runner.log", NO_OPEN_REQUESTS, "lock"}) {
                             Files.deleteIfExists(new File(d, f).toPath());
                         }
                         Files.delete(d.toPath());
@@ -641,6 +647,7 @@ abstract class BuilderRun {
     static boolean cancel(BuilderClient builder, File dir, PrintStream out) throws IOException, InterruptedException {
         File journal = new File(dir, "run.jsonl");
         if (!journal.isFile() || new File(dir, NO_OPEN_REQUESTS).exists()) {
+            log(out, "run " + dir.getName() + " has no open request");
             return true;
         }
         try (FileChannel ch = FileChannel.open(new File(dir, "lock").toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
