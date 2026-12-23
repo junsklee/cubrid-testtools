@@ -3,6 +3,7 @@ package com.navercorp.cubridqa.builder.test;
 import com.navercorp.cubridqa.builder.Tester;
 import com.navercorp.cubridqa.builder.cache.BuildCache;
 import com.navercorp.cubridqa.builder.config.Config;
+import com.navercorp.cubridqa.builder.exec.DockerCtl;
 import com.navercorp.cubridqa.builder.exec.MemoryEviction;
 import com.navercorp.cubridqa.builder.exec.RegressionExecutor;
 import com.navercorp.cubridqa.builder.git.ShellTcSync;
@@ -13,6 +14,7 @@ import com.navercorp.cubridqa.builder.tester.TestResult;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.IOException;
 import java.net.BindException;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
@@ -24,8 +26,8 @@ import java.util.logging.Logger;
 import java.util.stream.Stream;
 
 /**
- * RegressionExecutor beside its cases: what is left and removed when a tester is killed, and which runs memory eviction may
- * take. "docker" is a stand-in, first in the PATH of a Java process of its own for each step.
+ * RegressionExecutor around its cases: what is left and removed when a tester is killed or docker fails, and which runs
+ * memory eviction may take. "docker" is a stand-in, first in the PATH of a Java process of its own for each step.
  */
 public class RegressionExecutorTest {
     private static final Logger LOG = Logger.getLogger("regression-executor-test");
@@ -43,6 +45,10 @@ public class RegressionExecutorTest {
             secondTester(root.resolve("second"));
             evictedOnlyWhileItRuns(root.resolve("evicted"));
             noCheckout(root.resolve("checkout"));
+            noDocker(root.resolve("nodocker"));
+            clientGone(root.resolve("client"));
+            dockerHangs(root.resolve("hangs"));
+            housekeepingPauses(root.resolve("pauses"));
         } finally {
             SafeIo.deleteDirectory(root.toFile());
         }
@@ -84,9 +90,13 @@ public class RegressionExecutorTest {
 
     /** Runs {@link #step} in a process of its own; returns its exit code. */
     private static int run(String step, Path dir) throws Exception {
+        return run(step, dir, dir.resolve("bin") + ":" + System.getenv("PATH"));
+    }
+
+    private static int run(String step, Path dir, String path) throws Exception {
         ProcessBuilder pb = new ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-ea", "-Duser.home=" + dir.resolve("home"),
             "-cp", System.getProperty("java.class.path"), RegressionExecutorTest.class.getName(), step, dir.toString());
-        pb.environment().put("PATH", dir.resolve("bin") + ":" + System.getenv("PATH"));
+        pb.environment().put("PATH", path);
         File out = dir.resolve(step + ".out").toFile();
         int exit = pb.redirectErrorStream(true).redirectOutput(out).start().waitFor();
         System.out.print(text(out.toPath()));
@@ -243,6 +253,64 @@ public class RegressionExecutorTest {
         check(!Files.exists(dir.resolve("name")), "no container ran");
     }
 
+    // ------------------------------------------------------------------ docker fails
+
+    /** Docker cannot even be started: a system fault, and nothing goes on or stays behind. */
+    private static void noDocker(Path dir) throws Exception {
+        stage(dir, "");
+        Path scratch = Files.createDirectories(dir.resolve("scratch"));
+        write(dir.resolve("tester.conf"), text(dir.resolve("tester.conf")) + "shell_scratch_dir=" + scratch + "\n");
+        check(run("case", dir, Files.createDirectories(dir.resolve("empty")).toString()) == 0, "the answer");
+        String fault = new JSONObject(text(dir.resolve("answer"))).getJSONObject("regression").getString("fault");
+        check(fault.startsWith("the tester could not run the case: ") && fault.contains("docker"), "a system fault: " + fault);
+        check(scratch.toFile().list().length == 0, "its scratch directory is gone");
+    }
+
+    /** docker run can end without its container: then the container is ended too, for the case runs again elsewhere. */
+    private static void clientGone(Path dir) throws Exception {
+        stage(dir, "say START; kill -9 $$\n");
+        check(run("case", dir) == 0, "the answer");
+        String fault = new JSONObject(text(dir.resolve("answer"))).getJSONObject("regression").getString("fault");
+        String rm = "rm -f " + text(dir.resolve("name"));
+        check(fault.equals("the container ended while the case ran") && text(dir.resolve("docker.log")).contains(rm), "its container goes: " + fault);
+        for (int exit = 0; exit < 2; exit++) {
+            Files.delete(dir.resolve("docker.log"));
+            write(dir.resolve("container.sh"), "say START; echo 'x-1 : OK' > $W/regression/result; say END 0; say DONE; exit " + exit + "\n");
+            check(run("case", dir) == 0 && new JSONObject(text(dir.resolve("answer"))).getString("status").equals("pass"), "the case passes");
+            rm = "rm -f " + text(dir.resolve("name"));
+            check(text(dir.resolve("docker.log")).contains(rm) == (exit != 0), "docker run ended with " + exit);
+        }
+    }
+
+    private static void dockerHangs(Path dir) throws Exception {
+        stage(dir, "");
+        List<String> docker = new ArrayList<>(java.util.Arrays.asList(dir.resolve("bin/docker").toString(), "info"));
+        check(DockerCtl.output(60, docker).equals("/"), "what it says");
+        write(dir.resolve("bin/docker"), "#!/bin/bash\necho no such container; exit 1\n");
+        check(outputFails(60, docker).equals("docker ended with 1: no such container"), "its error");
+        write(dir.resolve("bin/docker"), "#!/bin/bash\necho a word; exec sleep 100\n");
+        long start = System.nanoTime();
+        check(outputFails(1, docker).equals("docker did not answer in 1 s") && System.nanoTime() - start < 20_000_000_000L, "no answer in time");
+    }
+
+    private static String outputFails(int seconds, List<String> command) throws Exception {
+        try {
+            return "worked: " + DockerCtl.output(seconds, command);
+        } catch (IOException e) {
+            return e.getMessage();
+        }
+    }
+
+    /** What fails at every try is tried every ten minutes, not all the time. */
+    private static void housekeepingPauses(Path dir) throws Exception {
+        stage(dir, "");
+        Path work = Files.createDirectories(dir.resolve("work/test_1/regression_1"));
+        write(work.resolve(".regression_owner"), "{\"tester\":\"executor-test:18990\",\"process\":\"another\",\"scratch\":5}");
+        check(run("housekeeping", dir) == 0, "it runs");
+        int failed = text(dir.resolve("housekeeping.out")).split("Cleaning up crash archives failed", -1).length - 1;
+        check(failed == 1, "failed once: " + failed);
+    }
+
     // ------------------------------------------------------------------ in the process of a step
 
     private static void step(String step, Path dir) throws Exception {
@@ -279,6 +347,21 @@ public class RegressionExecutorTest {
                 write(dir.resolve("answer"), TestOrchestrator.convertToJSONObject(answer).toString());
                 break;
             }
+            case "case": {
+                JSONObject r = request();
+                r.getJSONObject("regression").put("scratch", "tester");
+                TestResult answer = executor(dir, () -> { }).execute(new TestRequest(r), Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
+                write(dir.resolve("answer"), TestOrchestrator.convertToJSONObject(answer).toString());
+                for (Thread t : Thread.getAllStackTraces().keySet()) {
+                    if (t.getName().equals("regression-health") && t.isAlive()) t.join(1000);
+                    if (t.getName().equals("regression-health") && t.isAlive()) throw new AssertionError("its health thread goes on");
+                }
+                break;
+            }
+            case "housekeeping":
+                executor(dir, () -> { }).startHousekeeping(LOG);
+                Thread.sleep(2000);
+                break;
             default:
                 throw new IllegalArgumentException(step);
         }

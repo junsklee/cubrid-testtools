@@ -111,11 +111,13 @@ public final class RegressionExecutor {
                 try {
                     clean = clean || removeLeftovers(log);
                     crashes.sweep();
+                } catch (RuntimeException e) {
+                    log.log(Level.WARNING, "Cleaning up crash archives failed", e);
+                }
+                try {
                     Thread.sleep(SWEEP_INTERVAL_MS);
                 } catch (InterruptedException e) {
                     return;
-                } catch (RuntimeException e) {
-                    log.log(Level.WARNING, "Cleaning up crash archives failed", e);
                 }
             }
         }, "regression-housekeeping");
@@ -151,26 +153,19 @@ public final class RegressionExecutor {
      */
     public boolean removeLeftovers(Logger log) {
         try {
-            Process p = new ProcessBuilder("docker", "ps", "-a", "--filter", "label=" + INSTANCE_LABEL + "=" + instance,
-                "--format", "{{.ID}} {{.Label \"" + PROCESS_LABEL + "\"}}").redirectErrorStream(true).start();
-            String text = new String(readAll(p), StandardCharsets.UTF_8).trim();
-            if (!p.waitFor(60, TimeUnit.SECONDS) || p.exitValue() != 0) {
-                log.warning("Could not look for regression containers left behind: " + text);
-                return false;
-            }
+            String text = DockerCtl.output(60, Arrays.asList("docker", "ps", "-a", "--filter", "label=" + INSTANCE_LABEL + "=" + instance,
+                "--format", "{{.ID}} {{.Label \"" + PROCESS_LABEL + "\"}}"));
             List<String> rm = new ArrayList<>(Arrays.asList("docker", "rm", "-f"));
             for (String line : text.split("\n")) {
                 String[] w = line.trim().split("\\s+");
                 if (!w[0].isEmpty() && !(w.length > 1 && process.equals(w[1]))) rm.add(w[0]);
             }
             if (rm.size() > 3) {
-                Process r = new ProcessBuilder(rm).redirectErrorStream(true).start();
-                readAll(r);
-                r.waitFor(120, TimeUnit.SECONDS);
+                DockerCtl.output(120, rm);
                 log.warning("Removed " + (rm.size() - 3) + " regression container(s) an earlier run of this tester left behind");
             }
         } catch (IOException e) {
-            log.warning("Could not look for regression containers left behind: " + e.getMessage());
+            log.warning("Could not remove the regression containers left behind: " + e.getMessage());
             return false;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -454,37 +449,36 @@ public final class RegressionExecutor {
         long finishMs = TimeUnit.MINUTES.toMillis(config.getRegressionFinishMinutes());
         long crashMs = Math.max(finishMs, TimeUnit.MINUTES.toMillis(config.getRegressionCrashMinutes()));
         CaseCrashes caseCrashes = new CaseCrashes(crashes, runId, opts.optInt("crashFullArchives", 3), request.getTestName(), out, log);
-        String status = null;
-        health.start();
-        Process process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-        Thread reader = new Thread(() -> {
-            try {
-                console.readAll(process.getInputStream());
-            } catch (IOException e) {
-                log.fine("Regression console ended: " + e.getMessage());
-            }
-        }, "regression-console");
-        reader.setDaemon(true);
-        reader.start();
         DockerStatsCollector stats = config.isStatsEnabled() ? new DockerStatsCollector(container, log, config.getDockerStatsIntervalMs()) : null;
-        if (stats != null) {
-            stats.start();
-            // shell_evict_mem_avail_floor_mb: short of memory, the tester ends this run and starts the case again later;
-            // not once the case is over, or its check found a crash and saved it (crash_check.sh)
-            MemoryEviction.attach(container, () -> a.timedOut || console.ended() || Files.exists(out.resolve(RegressionScript.RESULT_FILE))
-                ? -1 : stats.currentMemMb());
-        }
+        String status = null;
+        Process client = null;   // docker run, while there may be a container
         try {
+            health.start();
+            Process process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            client = process;
+            Thread reader = new Thread(() -> {
+                try {
+                    console.readAll(process.getInputStream());
+                } catch (IOException e) {
+                    log.fine("Regression console ended: " + e.getMessage());
+                }
+            }, "regression-console");
+            reader.setDaemon(true);
+            reader.start();
+            if (stats != null) {
+                stats.start();
+                // shell_evict_mem_avail_floor_mb: short of memory, the tester ends this run and starts the case again later;
+                // not once the case is over, or its check found a crash and saved it (crash_check.sh)
+                MemoryEviction.attach(container, () -> a.timedOut || console.ended() || Files.exists(out.resolve(RegressionScript.RESULT_FILE))
+                    ? -1 : stats.currentMemMb());
+            }
             long launched = System.nanoTime();
             long endedAt = 0;
-            boolean removed = false;
             while (!console.closed()) {
                 long now = System.nanoTime();
                 if (CancelledRequests.isCancelled(requestId)) {
-                    DockerCtl.safeKillAndRemove(container, log);
                     a.fault = "request cancelled";
                     status = "cancelled";
-                    removed = true;
                     break;
                 }
                 if (!console.started()) {
@@ -515,16 +509,17 @@ public final class RegressionExecutor {
                 }
                 Thread.sleep(200);
             }
-            // After the done marker the container only unmounts and exits; otherwise it hangs or was cancelled
-            if (!removed && process.isAlive() && !(console.done() && process.waitFor(60, TimeUnit.SECONDS))) {
+            // After the done marker the container only unmounts and exits. Otherwise it hangs, was cancelled, or goes on without its client
+            if (status != null || !console.done() || !process.waitFor(60, TimeUnit.SECONDS) || process.exitValue() != 0) {
                 DockerCtl.safeKillAndRemove(container, log);
                 process.destroyForcibly();
             }
+            client = null;
             reader.join(10_000);
         } finally {
-            if (process.isAlive()) {
+            if (client != null) {
                 DockerCtl.safeKillAndRemove(container, log);
-                process.destroyForcibly();
+                client.destroyForcibly();
             }
             health.stop();
             if (stats != null) {
@@ -580,24 +575,10 @@ public final class RegressionExecutor {
     }
 
     /** Ends a timed-out case inside its container, the way CTP does. */
-    private static void endCase(String container, Logger log) {
+    private static void endCase(String container, Logger log) throws InterruptedException {
         try {
-            Process p = new ProcessBuilder("docker", "exec", container, "bash", "-c", RegressionScript.timeoutScript())
-                .redirectErrorStream(true).start();
-            Thread drain = new Thread(() -> {
-                try {
-                    readAll(p);
-                } catch (IOException ignore) {
-                    // gone
-                }
-            });
-            drain.setDaemon(true);
-            drain.start();
-            if (!p.waitFor(150, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                log.warning("Ending the timed-out case in " + container + " took over 150 s");
-            }
-        } catch (Exception e) {
+            DockerCtl.output(150, Arrays.asList("docker", "exec", container, "bash", "-c", RegressionScript.timeoutScript()));
+        } catch (IOException e) {
             log.warning("Could not end the timed-out case in " + container + ": " + e.getMessage());
         }
     }
@@ -650,9 +631,8 @@ public final class RegressionExecutor {
             return root;
         }
         try {
-            Process p = new ProcessBuilder("docker", "info", "--format", "{{.DockerRootDir}}").redirectErrorStream(true).start();
-            String text = new String(readAll(p), StandardCharsets.UTF_8).trim();
-            if (p.waitFor(30, TimeUnit.SECONDS) && p.exitValue() == 0 && text.startsWith("/")) {
+            String text = DockerCtl.output(30, Arrays.asList("docker", "info", "--format", "{{.DockerRootDir}}"));
+            if (text.startsWith("/")) {
                 dockerRoot = root = Paths.get(text);
             }
         } catch (Exception ignore) {
@@ -674,16 +654,5 @@ public final class RegressionExecutor {
         } catch (IOException e) {
             return null;
         }
-    }
-
-    private static byte[] readAll(Process p) throws IOException {
-        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int n;
-        java.io.InputStream in = p.getInputStream();
-        while ((n = in.read(buf)) >= 0) {
-            if (out.size() < 1 << 20) out.write(buf, 0, n);
-        }
-        return out.toByteArray();
     }
 }
