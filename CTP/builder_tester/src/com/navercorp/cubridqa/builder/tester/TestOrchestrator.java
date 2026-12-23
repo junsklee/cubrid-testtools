@@ -3,10 +3,12 @@ package com.navercorp.cubridqa.builder.tester;
 import com.navercorp.cubridqa.builder.exec.DirectExecutor;
 import com.navercorp.cubridqa.builder.exec.StandardDockerExecutor;
 import com.navercorp.cubridqa.builder.exec.OptimizedDockerExecutor;
+import com.navercorp.cubridqa.builder.exec.RegressionExecutor;
 import com.navercorp.cubridqa.builder.exec.SqlDockerExecutor;
 import com.navercorp.cubridqa.builder.exec.VmShellExecutor;
 import com.navercorp.cubridqa.builder.exec.VmSqlExecutor;
 import com.navercorp.cubridqa.builder.config.Config;
+import com.navercorp.cubridqa.builder.regression.RegressionOptions;
 import com.navercorp.cubridqa.builder.tester.stats.TestExecutionMetrics;
 import com.navercorp.cubridqa.builder.tester.stats.TestObservation;
 import com.navercorp.cubridqa.builder.tester.stats.TestObservationWriter;
@@ -191,14 +193,14 @@ public class TestOrchestrator {
         this.vmSqlExecutor = vmSqlExecutor;
     }
 
-    private volatile com.navercorp.cubridqa.builder.exec.RegressionExecutor regressionExecutor;
+    private volatile RegressionExecutor regressionExecutor;
 
-    public com.navercorp.cubridqa.builder.exec.RegressionExecutor getRegressionExecutor() {
+    public RegressionExecutor getRegressionExecutor() {
         return regressionExecutor;
     }
 
     /** Executor for the cases of a regression run (docs/QAHOME_REGRESSION.md). */
-    public void setRegressionExecutor(com.navercorp.cubridqa.builder.exec.RegressionExecutor executor) {
+    public void setRegressionExecutor(RegressionExecutor executor) {
         this.regressionExecutor = executor;
     }
 
@@ -241,13 +243,14 @@ public class TestOrchestrator {
 
         // Wait for resources and admit to tracker (prevents TOCTOU overload)
         boolean heavyTest = isHeavyTest(predictedDemand);   // classified on the prediction, as before
-        final PredictedDemand demand = admissionDemand(testKey, predictedDemand, testLogger);
+        final PredictedDemand demand = admissionDemand(statsKey(request, testKey), predictedDemand, testLogger);
+        final boolean regressionCase = request.has(RegressionOptions.FIELD);
         
         // Use timeout from request if available, otherwise default to 24 hours
         long reqTimeoutSec = request.optLong("timeout", 0);
         long waitTimeoutMs = reqTimeoutSec > 0 ? reqTimeoutSec * 1000L : 24 * 60 * 60 * 1000L;
         
-        boolean reserved = waitForReservation(testId, testKey, demand, heavyTest, testLogger, waitTimeoutMs, requestId);
+        boolean reserved = waitForReservation(testId, testKey, regressionCase, demand, heavyTest, testLogger, waitTimeoutMs, requestId);
         
         if (!reserved) {
             if (CancelledRequests.isCancelled(requestId)) {
@@ -311,7 +314,7 @@ public class TestOrchestrator {
                     boolean ownReservation = false;
                     try {
                         if (run > 1) {
-                            ownReservation = waitForReservation(runId, testKey, demand, heavyTest, testLogger, waitTimeoutMs, requestId);
+                            ownReservation = waitForReservation(runId, testKey, regressionCase, demand, heavyTest, testLogger, waitTimeoutMs, requestId);
                             if (!ownReservation) {
                                 throw new IllegalStateException(CancelledRequests.isCancelled(requestId)
                                     ? "Request cancelled" : "No capacity for run " + run);
@@ -709,6 +712,12 @@ public class TestOrchestrator {
         runs.put(row);
     }
 
+    /** Where the statistics of this request's test are: a regression run's have a series of their own. */
+    private String statsKey(JSONObject request, String testKey) {
+        return testStatsStore == null || !request.has(RegressionOptions.FIELD) ? testKey
+            : testStatsStore.keyIn(RegressionOptions.statsSeries(request.optString("buildType")), testKey);
+    }
+
     /**
      * The demand the tester reserves for a test. With admission_memory_source=peak the memory is
      * raised to the tester's observed peak for the test (x admission_memory_peak_factor): the
@@ -793,7 +802,7 @@ public class TestOrchestrator {
                 }
                 return outcome;
             }
-            double needMb = Math.max(run.memAtEvictMb(), observedPeakMb(testKey));
+            double needMb = Math.max(run.memAtEvictMb(), observedPeakMb(statsKey(requestJson, testKey)));
             JSONObject stop = new JSONObject()
                 .put("at", Instant.ofEpochMilli(run.evictedAtMs()).toString())
                 .put("container", run.container())
@@ -932,7 +941,7 @@ public class TestOrchestrator {
 
     /** A case of a regression run: its own executor, or a system fault when this tester has none. */
     private TestResult runRegression(TestRequest request, Path workDir, Logger testLogger) {
-        com.navercorp.cubridqa.builder.exec.RegressionExecutor executor = regressionExecutor;
+        RegressionExecutor executor = regressionExecutor;
         if (executor != null && useDocker && !config.isVmMode() && isDockerAvailable()) {
             return executor.execute(request, workDir, testLogger);
         }
@@ -1099,8 +1108,9 @@ public class TestOrchestrator {
         try {
             TestExecutionMetrics metrics = measured;
             String testKey = firstNonEmpty(request.getTestPath(), request.getTestName());
+            String series = request.getRegression() == null ? "" : RegressionOptions.statsSeries(request.getBuildType());
             TestObservation.Builder builder = TestObservation.builder()
-                .testKey(testKey != null ? testKey : request.getTestName())
+                .testKey(series + (testKey != null ? testKey : request.getTestName()))
                 .commit(firstNonEmpty(result.getCommit(), request.getCommit()))
                 .baseline(firstNonEmpty(request.getBaselineShort(), request.getBaseline()))
                 .executor(firstNonEmpty(result.getExecutionMode(), useDocker ? "docker" : "direct"))
@@ -1146,13 +1156,17 @@ public class TestOrchestrator {
         }
     }
 
-    private static class QueueToken implements Comparable<QueueToken> {
+    public static class QueueToken implements Comparable<QueueToken> {
         final String testId;
+        final String testKey;
+        final boolean regression;
         final long durationMs;
         final long timestamp;
 
-        QueueToken(String testId, long durationMs) {
+        public QueueToken(String testId, String testKey, boolean regression, long durationMs) {
             this.testId = testId;
+            this.testKey = testKey;
+            this.regression = regression;
             this.durationMs = durationMs;
             this.timestamp = System.nanoTime();
         }
@@ -1169,16 +1183,30 @@ public class TestOrchestrator {
     }
 
     /**
+     * The waiting test whose turn it is. While a slow disk holds the regression cases back, the others do not wait
+     * behind them; null when only regression cases wait then.
+     */
+    public static QueueToken head(java.util.Collection<QueueToken> waiting, java.util.function.Predicate<String> diskHolds) {
+        QueueToken head = null;
+        QueueToken other = null;
+        for (QueueToken t : waiting) {
+            if (head == null || t.compareTo(head) < 0) head = t;
+            if (!t.regression && (other == null || t.compareTo(other) < 0)) other = t;
+        }
+        return head != null && head.regression && diskHolds.test(head.testKey) ? other : head;
+    }
+
+    /**
      * Blocks until resources and concurrency slots are available, then admits the test.
      * Uses a priority queue to ensure long tests (elephants) are prioritized over
      * short tests (mice) to reduce overall makespan and prevent starvation.
      * 
      * Returns false if timeout reached.
      */
-    private boolean waitForReservation(String testId, String testKey, PredictedDemand pd, boolean heavyTest, Logger logger, long timeoutMs, String requestId) {
+    private boolean waitForReservation(String testId, String testKey, boolean regressionCase, PredictedDemand pd, boolean heavyTest, Logger logger, long timeoutMs, String requestId) {
         long start = System.currentTimeMillis();
 
-        QueueToken token = new QueueToken(testId, pd.getDurationMs());
+        QueueToken token = new QueueToken(testId, testKey, regressionCase, pd.getDurationMs());
         waitQueue.add(token);
         queuedTestCount.incrementAndGet();
         
@@ -1190,8 +1218,10 @@ public class TestOrchestrator {
                         return false;
                     }
                     // Priority check: Am I the highest priority waiter?
-                    // We peek at the head of the queue.
-                    QueueToken head = waitQueue.peek();
+                    // We look at the head of the queue.
+                    RegressionExecutor diskWatch = regressionExecutor;
+                    QueueToken head = diskWatch == null ? waitQueue.peek()
+                        : head(waitQueue, key -> diskWatch.holds(runningTestCount.get(), key));
                     
                     // If I am the head (highest priority), I get exclusive right to try acquiring resources.
                     // This prevents small tests from jumping ahead of a large waiting test.

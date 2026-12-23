@@ -83,6 +83,16 @@ public class TestStatsStoreTest {
                 assert Math.abs(stats.getMaxIops() - 220.0) < 0.001 : "Max IOPS peak not tracked";
                 assert Math.abs(stats.getMaxNetMbPerSec() - 5.0) < 0.001 : "Max net peak not tracked";
 
+                // a regression run has a series of its own; until it has one, the common one answers
+                String series = com.navercorp.cubridqa.builder.regression.RegressionOptions.statsSeries("debug");
+                assert "regression-debug:".equals(series) : series;
+                assert "regression-release:".equals(com.navercorp.cubridqa.builder.regression.RegressionOptions.statsSeries("")) : "release";
+                assert testKey.equals(store.keyIn(series, testKey)) && testKey.equals(store.keyIn("", testKey)) : "no series yet";
+                store.recordObservation(createObservation(series + testKey, 90_000, Instant.now(), 50.0, 3_000.0, 1.0, 1.0, 1.0), null);
+                assert (series + testKey).equals(store.keyIn(series, testKey)) : "its own series";
+                assert store.getStats(testKey).getMaxMemMbPeak() == 750.0 && store.getStats(testKey).getObservationCount() == 3 : "the common one stays";
+                assert store.getStats(store.keyIn(series, testKey)).getMaxMemMbPeak() == 3_000.0 : "the series' own memory";
+
                 System.out.println("  ✓ Aggregated 3 observations (EWMA=" + stats.getDurationEwmaMs() + " ms)");
             } finally {
                 store.stop();

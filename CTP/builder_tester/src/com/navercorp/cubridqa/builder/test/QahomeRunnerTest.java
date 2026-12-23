@@ -51,6 +51,7 @@ public class QahomeRunnerTest {
             budget();
             onlyFaults();
             noTester();
+            slowDisks();
             neverPlaced();
             lostAnswers();
             requestsFail();
@@ -82,6 +83,9 @@ public class QahomeRunnerTest {
         final String url;
         final List<String> plan = new ArrayList<>(CASES);
         volatile String testers = "ok";      // ok | error
+        /** What the n-th look at the testers (from 1) says about the disk of each; null: nothing. */
+        volatile java.util.function.IntFunction<JSONObject[]> disks;
+        final AtomicInteger looks = new AtomicInteger();
         volatile boolean onlyFaults;
         /** The next n requests are taken, but their answer gets lost. */
         final AtomicInteger loseAnswers = new AtomicInteger();
@@ -223,11 +227,16 @@ public class QahomeRunnerTest {
                     .put("skippedByMacro", new JSONArray().put(path("m1"))).put("skippedByList", new JSONArray().put(path("l1"))));
             });
             server.createContext("/testers", ex -> {
-                JSONObject h = "ok".equals(testers)
-                    ? new JSONObject().put("status", "healthy").put("regression", new JSONObject().put("diskOk", true)
-                        .put("cores", new JSONObject().put("ok", true)))
-                    : new JSONObject().put("error", "java.net.ConnectException");
-                send(ex, 200, new JSONObject().put("testers", new JSONObject().put("10.0.0.1:8090", h).put("10.0.0.2:8090", h)));
+                JSONObject[] disk = disks == null ? null : disks.apply(looks.incrementAndGet());
+                JSONObject both = new JSONObject();
+                for (int i = 0; i < 2; i++) {
+                    JSONObject h = "ok".equals(testers)
+                        ? new JSONObject().put("status", "healthy").put("regression", new JSONObject().put("cores", new JSONObject().put("ok", true))
+                            .put("diskOk", disk == null || disk[i].getBoolean("ok")).put("disk", disk == null ? null : disk[i]))
+                        : new JSONObject().put("error", "java.net.ConnectException");
+                    both.put("10.0.0." + (i + 1) + ":8090", h);
+                }
+                send(ex, 200, new JSONObject().put("testers", both));
             });
             server.createContext("/build", ex -> {
                 JSONObject b = new JSONObject(body(ex));
@@ -363,6 +372,10 @@ public class QahomeRunnerTest {
 
         String log() {
             return new String(log.toByteArray(), StandardCharsets.UTF_8);
+        }
+
+        String report() throws IOException {
+            return new String(Files.readAllBytes(new File(cfg.runDir(), "report.txt").toPath()), StandardCharsets.UTF_8);
         }
 
         /** name -> test_result/retry_count/is_timeout/has_core of shell_items (skipped rows: SKIP<n>). */
@@ -692,6 +705,65 @@ public class QahomeRunnerTest {
             check(o == QahomeRunner.Outcome.NOT_STARTED, "no tester: not started: " + o);
             check(r.main() == null && r.db.table("shell_items").isEmpty(), "no tester: nothing in QAHome");
             check(r.log().contains("no usable tester"), "no tester: the log says why");
+        } finally {
+            r.stop();
+        }
+    }
+
+    static JSONObject disk(boolean slow, long ms, String problem) {
+        return new JSONObject().put("ok", problem.isEmpty()).put("problem", problem).put("slow", slow).put("syncMs", ms).put("pausedMs", slow ? 60_000 : 0);
+    }
+
+    /** A slow disk is a warning, and failed cases run alone elsewhere, or later; a disk that hangs leaves the tester out. */
+    static void slowDisks() throws Exception {
+        Run r = new Run("msg-slowdisk-one", new Properties());
+        try {
+            r.builder.disks = n -> new JSONObject[] {disk(true, 900, ""), disk(false, 9, "")};
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "one slow disk: the same rows: " + r.items());
+            check(r.builder.bodies.get(0).getJSONArray("workerIps").length() == 2, "one slow disk: the suite uses both testers");
+            for (JSONObject b : r.builder.bodies) {
+                if (!b.getJSONArray("tests").toString().contains("flaky") || b == r.builder.bodies.get(0)) continue;
+                check("[\"10.0.0.2:8090\"]".equals(b.getJSONArray("workerIps").toString()), "one slow disk: alone runs on the other tester: " + b.getJSONArray("workerIps"));
+            }
+            check(r.report().contains("Disk of 10.0.0.1:8090: slow at 1 of 1 looks; a synced 4 KB write took at most 900 ms")
+                && r.report().contains("Disk of 10.0.0.2:8090: slow at 0 of 1 looks; a synced 4 KB write took at most 9 ms (median of 2 min)\n"),
+                "one slow disk: the report: " + r.report());
+        } finally {
+            r.stop();
+        }
+
+        r = new Run("msg-slowdisk-both", new Properties());
+        try {
+            r.timing.testerCheckMs = 100;
+            r.builder.disks = n -> new JSONObject[] {disk(true, 900, ""), disk(n < 20, n < 20 ? 700 : 12, "")};
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "both slow: the same rows: " + r.items());
+            check(r.builder.looks.get() >= 20 && r.log().contains("the disk of every tester is slow: the failed cases wait, at most 30 min")
+                && r.log().contains("fast enough again: [10.0.0.2:8090]"), "both slow: the alone runs waited for one: " + r.log());
+            check(r.report().contains("Failed cases waited "), "both slow: the report: " + r.report());
+        } finally {
+            r.stop();
+        }
+
+        r = new Run("msg-slowdisk-stays", new Properties());
+        try {
+            r.timing.testerCheckMs = 100;
+            r.timing.slowDiskWaitMs = 300;
+            r.builder.disks = n -> new JSONObject[] {disk(true, 900, ""), disk(true, 700, "")};
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "slow all night: the same rows: " + r.items());
+            check(r.log().contains("the disks are slow still: the failed cases run alone all the same"), "slow all night: they run in the end: " + r.log());
+        } finally {
+            r.stop();
+        }
+
+        r = new Run("msg-disk-hangs", new Properties());
+        try {
+            r.builder.disks = n -> new JSONObject[] {disk(true, 20_000, "a synced 4 KB write to /work has been waiting for 20 s"), disk(false, 9, "")};
+            check(r.go() == QahomeRunner.Outcome.IMPORTED, "a disk hangs: imported");
+            for (JSONObject b : r.builder.bodies) {
+                check("[\"10.0.0.2:8090\"]".equals(b.getJSONArray("workerIps").toString()), "a disk hangs: that tester gets nothing: " + b.getJSONArray("workerIps"));
+            }
+            check(r.report().contains("Left out 10.0.0.1:8090: its disk hangs: a synced 4 KB write to /work has been waiting for 20 s"),
+                "a disk hangs: the report: " + r.report());
         } finally {
             r.stop();
         }

@@ -36,6 +36,7 @@ public class ActualSampler {
     private final BuilderConfig config;
     private final boolean enabled;
     private final String containerPattern;
+    private final String regressionPrefix;
     private volatile boolean dockerAvailable = true;
     private long lastWarningTime = 0;
     private static final long WARNING_THROTTLE_MS = 60000; // Warn once per minute
@@ -60,6 +61,7 @@ public class ActualSampler {
         // Use reflection to access config properties since BuilderConfig doesn't expose them
         this.enabled = Boolean.parseBoolean(getConfigProperty(config, "actual_sampling_enabled", "true"));
         this.containerPattern = getConfigProperty(config, "test_container_pattern", "cubrid-test-");
+        this.regressionPrefix = config.getRegressionContainerPrefix();
 
         // Delta tracking configuration
         this.minIntervalMs = Long.parseLong(getConfigProperty(config, "actual_sampling_min_interval_ms", "500"));
@@ -215,13 +217,15 @@ public class ActualSampler {
     }
 
     /**
-     * Lists all running test containers matching the configured pattern.
+     * Lists all running test containers: those matching the configured pattern, and the regression containers, whose
+     * names start differently (docker joins several name filters with "or").
      */
     private List<String> listRunningTestContainers() throws IOException, InterruptedException {
         List<String> containers = new ArrayList<>();
 
         for (String line : runDocker(java.util.Arrays.asList(
-                "docker", "ps", "--filter", "name=" + containerPattern, "--format", "{{.Names}}"), "docker ps")) {
+                "docker", "ps", "--filter", "name=" + containerPattern, "--filter", "name=^" + regressionPrefix + "_",
+                "--format", "{{.Names}}"), "docker ps")) {
             line = line.trim();
             if (!line.isEmpty()) {
                 containers.add(line);

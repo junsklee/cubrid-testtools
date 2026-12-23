@@ -11,8 +11,8 @@ import java.util.function.LongSupplier;
 
 /**
  * What a tester saw of its own health while a regression case ran (docs/QAHOME_REGRESSION.md,
- * section 4): the least free space of the filesystems the case writes to, and processes the
- * kernel killed for memory on the host. Sampled every {@code intervalMs} by a daemon thread from
+ * section 4): the least free space of the filesystems the case writes to, processes the kernel
+ * killed for memory on the host, and the longest wait for a small synced write (DiskProbe). Sampled every {@code intervalMs} by a daemon thread from
  * {@link #start()} to {@link #stop()}. The container's own counters come from the script.
  */
 public final class RegressionHealth {
@@ -22,6 +22,9 @@ public final class RegressionHealth {
     private final long intervalMs;
     private final LongSupplier hostOomKills;
     private final long oomAtStart;
+    private final DiskProbe disk;
+    private final long startNanos = System.nanoTime();
+    private volatile long diskSyncMaxMs;
     private volatile long minFreeMb = Long.MAX_VALUE;
     private volatile long oomAtEnd = -1;
     private volatile String minFreePath;
@@ -29,6 +32,11 @@ public final class RegressionHealth {
     private volatile boolean stopped;
 
     public RegressionHealth(List<Path> paths, long intervalMs, LongSupplier hostOomKills) {
+        this(paths, intervalMs, hostOomKills, null);
+    }
+
+    public RegressionHealth(List<Path> paths, long intervalMs, LongSupplier hostOomKills, DiskProbe disk) {
+        this.disk = disk;
         this.paths = new ArrayList<>();
         for (Path p : paths) {
             if (p != null) this.paths.add(p);
@@ -82,6 +90,9 @@ public final class RegressionHealth {
     }
 
     void sample() {
+        if (disk != null) {
+            diskSyncMaxMs = Math.max(diskSyncMaxMs, disk.maxMsSince(startNanos));
+        }
         for (Path p : paths) {
             try {
                 long free = Files.getFileStore(p).getUsableSpace() / MB;
@@ -103,6 +114,11 @@ public final class RegressionHealth {
     /** The filesystem of that sample. */
     public String diskFreeMinPath() {
         return minFreePath;
+    }
+
+    /** The longest wait for a synced 4 KB write while the case ran, in ms. */
+    public long diskSyncMaxMs() {
+        return diskSyncMaxMs;
     }
 
     /** Processes the host's kernel killed for memory while the case ran; 0 when unknown. */

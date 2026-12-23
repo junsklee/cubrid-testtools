@@ -312,6 +312,11 @@ public class TestStatsStore {
         return predictor.predict(testKey, stats, context, hw);
     }
 
+    /** The key of a test's statistics in a series, or its common key when the series has none of it yet. */
+    public String keyIn(String series, String testKey) {
+        return series.isEmpty() || !statsMap.containsKey(series + testKey) ? testKey : series + testKey;
+    }
+
     /**
      * Returns the current statistics for a test, or null if not present.
      */

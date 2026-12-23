@@ -2,6 +2,7 @@ package com.navercorp.cubridqa.builder.test;
 
 import com.navercorp.cubridqa.builder.regression.CaseCrashes;
 import com.navercorp.cubridqa.builder.regression.CrashStore;
+import com.navercorp.cubridqa.builder.regression.DiskProbe;
 import com.navercorp.cubridqa.builder.regression.RegressionAnswer;
 import com.navercorp.cubridqa.builder.regression.RegressionConsole;
 import com.navercorp.cubridqa.builder.regression.RegressionHealth;
@@ -41,6 +42,7 @@ public class RegressionTesterTest {
         consoleBroken();
         health();
         answer();
+        queue();
         Path root = Files.createTempDirectory("regression_tester_test");
         try {
             script(root);
@@ -191,6 +193,20 @@ public class RegressionTesterTest {
         }
         check(RegressionHealth.vmstatOomKills() >= -1, "vmstat read");
 
+        // The longest wait for the disk while the case ran, from the tester's probe
+        DiskProbe probe = new DiskProbe(n -> sleep(n == 1 ? 300 : 1), "/work", 1, 200, 10_000, 4, System::nanoTime);
+        probe.probe();
+        RegressionHealth waits = new RegressionHealth(Collections.emptyList(), 20, () -> -1, probe);
+        waits.start();
+        probe.probe();
+        waits.stop();
+        check(waits.diskSyncMaxMs() >= 300 && waits.diskSyncMaxMs() < 5_000, "the longest wait while the case ran: " + waits.diskSyncMaxMs());
+        RegressionHealth later = new RegressionHealth(Collections.emptyList(), 20, () -> -1, probe);
+        later.start();
+        probe.probe();
+        later.stop();
+        check(later.diskSyncMaxMs() < 200, "the next case did not see it: " + later.diskSyncMaxMs());
+
         // The host setting that decides whether a crash leaves a core file CTP's check finds
         check(com.navercorp.cubridqa.builder.exec.RegressionExecutor.coreSettingProblem("core") == null, "core");
         check(com.navercorp.cubridqa.builder.exec.RegressionExecutor.coreSettingProblem("core.%e.%p") == null, "core.%e.%p");
@@ -242,6 +258,26 @@ public class RegressionTesterTest {
         oom.oomKills = 1;
         check(oom.fault().contains("memory"), "even a pass while the kernel killed for memory");
 
+        // a disk that hung: no judgement of the product, unless the case passed or left a crash
+        RegressionAnswer stalled = ran("x : NOK\n");
+        stalled.diskStallMs = 10_000;
+        stalled.diskSyncMaxMs = 9_999;
+        check(stalled.fault() == null, "a slow disk is no fault");
+        stalled.diskSyncMaxMs = 42_000;
+        check(stalled.fault().equals("the disk hung while the case ran (a synced 4 KB write took 42 s), and it failed"), stalled.fault());
+        check(stalled.toJson().getJSONObject("health").getLong("diskSyncMaxMs") == 42_000, "the answer has the time");
+        stalled.timedOut = true;
+        check(stalled.fault().endsWith("and it timed out"), stalled.fault());
+        stalled.coresFound = 1;
+        check(stalled.fault() == null, "a core counts whatever the disk did");
+        stalled.coresFound = 0;
+        stalled.timedOut = false;
+        stalled.passed = true;
+        check(stalled.fault() == null, "a pass counts");
+        stalled.passed = false;
+        stalled.diskStallMs = 0;
+        check(stalled.fault() == null, "no probe, no such fault");
+
         RegressionAnswer noStart = new RegressionAnswer();
         noStart.console = read("ERROR: CUBRID verification failed\n", 1 << 20);
         check(noStart.fault().startsWith("the case did not start: ERROR: CUBRID verification failed"), noStart.fault());
@@ -273,6 +309,31 @@ public class RegressionTesterTest {
         check(reply.getJSONObject("regression").getString("result").equals("x : NOK\n"), "the reply has the answer");
         check(!TestOrchestrator.convertToJSONObject(TestResult.builder().testName("t").status("pass").build()).has("regression"),
             "other replies are as before");
+    }
+
+    // ------------------------------------------------------------------ the tester's queue
+
+    /** Whose turn it is, and what a slow disk changes. */
+    static void queue() {
+        TestOrchestrator.QueueToken longCase = new TestOrchestrator.QueueToken("1", "long", true, 900_000);
+        TestOrchestrator.QueueToken shortCase = new TestOrchestrator.QueueToken("2", "short", true, 1_000);
+        TestOrchestrator.QueueToken devLong = new TestOrchestrator.QueueToken("3", "dev", false, 60_000);
+        TestOrchestrator.QueueToken devShort = new TestOrchestrator.QueueToken("4", "dev2", false, 500);
+        check(TestOrchestrator.head(Arrays.asList(shortCase, devLong, longCase, devShort), t -> false) == longCase, "the longest first");
+        check(TestOrchestrator.head(Arrays.asList(shortCase, devShort, longCase, devLong), t -> true) == devLong,
+            "a slow disk: the longest of the others does not wait behind regression cases");
+        check(TestOrchestrator.head(Arrays.asList(shortCase, longCase), t -> true) == null, "only regression cases: they wait");
+        check(TestOrchestrator.head(Arrays.asList(shortCase, devLong), t -> { throw new IllegalStateException(); }) == devLong,
+            "the disk is asked only when it is a regression case's turn");
+        check(TestOrchestrator.head(Collections.<TestOrchestrator.QueueToken>emptyList(), t -> true) == null, "nothing waits");
+    }
+
+    static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     // ------------------------------------------------------------------ script

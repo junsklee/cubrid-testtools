@@ -5414,6 +5414,9 @@ public class BuilderTask {
                 arr.put(t);
             }
             req.put("tests", arr);
+            if (regression != null) {
+                req.put("series", RegressionOptions.statsSeries(request.optString("buildType", "release")));
+            }
 
             byte[] payload = req.toString().getBytes("UTF-8");
             conn.getOutputStream().write(payload);

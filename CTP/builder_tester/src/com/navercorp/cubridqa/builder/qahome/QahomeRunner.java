@@ -459,6 +459,7 @@ public final class QahomeRunner extends BuilderRun {
         for (String note : cfg.notes) b.append("Configuration: ").append(note).append('\n');
         for (Map.Entry<String, String> w : warnings.entrySet()) b.append("Tester ").append(w.getKey()).append(": ").append(w.getValue()).append('\n');
         for (Map.Entry<String, String> w : excluded.entrySet()) b.append("Left out ").append(w.getKey()).append(": ").append(w.getValue()).append('\n');
+        b.append(disks());
         if (queue != null) for (String f : queue.failed()) b.append("Write given up: ").append(f).append('\n');
         for (String p : accountingProblems) b.append("Accounting problem: ").append(p).append('\n');
         try {

@@ -109,9 +109,11 @@ public class ScoreHandler implements HttpHandler {
 
             // Generate predictions
             JSONObject predictions = new JSONObject();
+            // "series": statistics of their own (RegressionOptions.statsSeries); a test without them has the common ones
+            String series = request.optString("series", "");
             for (int i = 0; i < tests.length(); i++) {
                 String testKey = tests.getString(i);
-                PredictedDemand demand = testStatsStore.predict(testKey, context, hardware);
+                PredictedDemand demand = testStatsStore.predict(testStatsStore.keyIn(series, testKey), context, hardware);
                 predictions.put(testKey, demand.toJSON());
             }
 

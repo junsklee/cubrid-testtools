@@ -1,0 +1,74 @@
+#!/bin/bash
+# check_root_setup.sh [IMAGE] : qahome/bin/tester_root_setup.sh as root in a container of its own (no network, no privileges:
+# the host's settings cannot be reached): check, apply, apply again, check, undo, for a shared and for a new tester.
+# sysctl, systemctl, firewall-cmd, docker, git and dnf are stand-ins there.
+here=$(cd "$(dirname "$0")" && pwd)
+image=${1:-cubridci/cubridci:test_rl8.10}
+if [ "$1" != inside ]; then
+    docker image inspect "$image" > /dev/null || exit 2
+    exec timeout 300 docker run --rm --network none -v "$here/..:/q:ro" --entrypoint bash "$image" /q/tests/check_root_setup.sh inside
+fi
+
+# ---------------------------------------------------------------- inside the container
+bad=0
+want() { if grep -qE -- "$2" <<< "$out"; then echo "ok: $1"; else echo "WRONG: $1: no '$2' in:"; sed 's/^/    /' <<< "$out"; bad=1; fi; }
+is() { if [ "$2" = "$3" ]; then echo "ok: $1"; else echo "WRONG: $1: '$2', not '$3'"; bad=1; fi; }
+stub() { printf '#!/bin/bash\n%s\n' "$2" > "/usr/local/bin/$1"; chmod 755 "/usr/local/bin/$1"; }
+export PATH=/usr/local/bin:$PATH
+mkdir -p /etc/cron.d /s; printf '%s\n' '|/usr/lib/systemd/systemd-coredump %P %u' > /s/kernel.core_pattern; echo 1 > /s/kernel.core_uses_pid
+echo 'always [always] madvise never' | sed 's/^always //' > /s/thp; export QDR_THP=/s/thp
+stub sysctl 'case "$1" in -n) cat "/s/$2" ;; -q) echo "${3#*=}" > "/s/${3%%=*}"; echo "$3" >> /s/sysctl.log ;; esac'
+stub systemctl 'case "$*" in "is-active -q firewalld") [ -e /s/firewalld ] ;; *" -q abrt-ccpp") [ -e /s/abrt ] ;; "disable --now abrt-ccpp") rm -f /s/abrt ;; "enable --now abrt-ccpp") : > /s/abrt ;; *) exit 1 ;; esac'
+stub firewall-cmd 'case "$*" in *--query-rich-rule=*) [ -e /s/rule ] ;; *--query-port=*) exit 1 ;; *--add-rich-rule=*) echo "$*" > /s/rule ;; *--remove-rich-rule=*) rm /s/rule ;; esac'
+stub timedatectl 'echo NTPSynchronized=yes'
+stub docker 'case "$1" in --version) echo "Docker version 26" ;; info) echo / ;; esac'
+stub git 'mkdir -p ~/cubrid-testtools/CTP/common/script && : > ~/cubrid-testtools/CTP/common/script/analyzer.sh'
+stub dnf 'printf "#!/bin/bash\n" > /usr/local/bin/dos2unix; chmod 755 /usr/local/bin/dos2unix'
+command -v java > /dev/null || { mkdir -p /opt/jdk/bin; printf '#!/bin/bash\n' > /opt/jdk/bin/java; chmod 755 /opt/jdk/bin/java; ln -s /opt/jdk/bin/java /usr/local/bin/java; }
+getent group docker > /dev/null || groupadd docker
+useradd -m jun2 2>/dev/null; : > /s/abrt; : > /s/firewalld
+s=/q/bin/tester_root_setup.sh
+
+out=$($s check --tester-user jun2 2>&1); rc=$?
+is "check: something is missing" $rc 1
+want "check: the core setting" "MISSING  kernel.core_pattern=core .*systemd-coredump"
+want "check: abrt-ccpp" "MISSING  abrt-ccpp off"
+want "check: the account" "MISSING  user shell"
+want "check: the command to run" "As root: .* apply --account shell --tester-user jun2 --port 8090"
+is "check changes nothing" "$(cat /s/sysctl.log 2>/dev/null; ls -d /etc/sysctl.d/99-zz* /etc/cron.d/qahome* /home/shell 2>/dev/null)" ""
+
+out=$($s apply --tester-user jun2 < /dev/null 2>&1); rc=$?
+want "apply: the core setting" "done     kernel.core_pattern=core \(was '\|/usr/lib"
+is "the core setting" "$(cat /s/kernel.core_pattern)" core
+want "apply: abrt-ccpp" "done     abrt-ccpp stopped"
+is "ERROR_BACKUP" "$(stat -c '%U %G %a' /home/shell/ERROR_BACKUP)" "shell jun2 2775"
+su - jun2 -c 'touch /home/shell/ERROR_BACKUP/AUTO_x.tar.gz && rm /home/shell/ERROR_BACKUP/AUTO_x.tar.gz && echo written' > /s/w 2>&1; is "the tester's user can write archives there" "$(cat /s/w)" written
+is "the account's login has CTP and java" "$(su - shell -c '[ -f "$CTP_HOME/common/script/analyzer.sh" ] && [ -x "$JAVA_HOME/bin/java" ] && command -v dos2unix > /dev/null && echo yes')" yes
+want "apply: the password is for a person" "MISSING  a password for shell: run 'passwd shell'"
+is "nothing for a new tester" "$(cat /s/thp; ls /s/rule 2>/dev/null)" "[always] madvise never"
+echo shell:secret | chpasswd
+usermod -aG docker jun2
+out=$($s apply --tester-user jun2 < /dev/null 2>&1); rc=$?
+is "applied twice: nothing more to do" "$(grep -c 'done ' <<< "$out")" 0
+out=$($s check --tester-user jun2 2>&1)
+is "check: only what this container cannot have" "$(grep MISSING <<< "$out" | grep -v 'GB free\|of swap')" ""
+
+mkdir -p /home/shell/ERROR_BACKUP/AUTO_old; chown shell /home/shell/ERROR_BACKUP/AUTO_old; touch -d '20 days ago' /home/shell/ERROR_BACKUP/AUTO_old; su shell -c 'mkdir /home/shell/ERROR_BACKUP/AUTO_new'
+su shell -c "$(sed -n 's/^15 5 \* \* \* shell //p' /etc/cron.d/qahome-regression)"
+is "the nightly clean-up takes old directories only" "$(ls /home/shell/ERROR_BACKUP)" AUTO_new
+
+out=$($s apply --new-tester --builder 10.1.2.3 --port 8091 < /dev/null 2>&1)
+want "a new tester: huge pages" "done     huge pages: madvise \(was always\)"
+want "a new tester: the firewall" "done     10.1.2.3 may use port 8091"
+is "the rule" "$(grep -o 'address="10.1.2.3" port port="8091" protocol="tcp" accept' /s/rule)" 'address="10.1.2.3" port port="8091" protocol="tcp" accept'
+want "a new tester: the account runs the tester" "done     shell is in the group docker"
+
+out=$($s undo 2>&1); rc=$?
+is "undo" $rc 0
+is "the core setting as before" "$(cat /s/kernel.core_pattern)" '|/usr/lib/systemd/systemd-coredump %P %u'
+is "huge pages as before" "$(cat /s/thp)" always
+is "abrt-ccpp again, no rule, no files" "$(ls /s/abrt /s/rule /etc/sysctl.d/99-zz* /etc/tmpfiles.d/qahome* /etc/cron.d/qahome* 2>/dev/null)" /s/abrt
+is "the account stays" "$(id -un shell)" shell
+out=$($s undo 2>&1); want "undo twice" "nothing to undo"
+[ $bad = 0 ] && echo "ROOT SETUP PASSED"
+exit $bad

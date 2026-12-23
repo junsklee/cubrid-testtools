@@ -76,6 +76,8 @@ abstract class BuilderRun {
         public long infraWaitMs;
         /** The time for alone runs (alone_budget_minutes). */
         public long aloneBudgetMs;
+        /** How long, in all, failed cases wait for a tester whose disk is not slow; then they run alone anyway. */
+        public long slowDiskWaitMs = 30 * 60_000L;
         /** A progress line at most this often. */
         public long progressMs = 5 * 60_000L;
         /** Tests only: the runner dies (an Error) before it appends its n-th event; 0: never. */
@@ -105,6 +107,11 @@ abstract class BuilderRun {
     List<String> usable = new ArrayList<>();
     final Map<String, String> excluded = new LinkedHashMap<>();
     final Map<String, String> warnings = new LinkedHashMap<>();
+    /** What each tester said about its disk: {looks, slow ones, the worst median in ms, its pause at the first look, and now}. */
+    private final Map<String, long[]> disks = new LinkedHashMap<>();
+    private final Set<String> slowDisks = new HashSet<>();
+    private long waitingForDisk;
+    private long waitedForDisk;
     private String trouble;
     private Patience patience;
     /** Requests that gave a case its result, and those cancelled because they gave none for too long. */
@@ -216,7 +223,7 @@ abstract class BuilderRun {
         long lastTesters = now();
         patience = new Patience(now(), timing.infraWaitMs, timing.pauseMs, timing.maxPauseMs);
         while (!state.finished()) {
-            if (usable.isEmpty() || now() - lastTesters >= timing.testerCheckMs) {
+            if (usable.isEmpty() || now() - lastTesters >= (waitingForDisk != 0 ? timing.testerCheckMs / 5 : timing.testerCheckMs)) {
                 lastTesters = now();
                 try {
                     refreshTesters();
@@ -341,15 +348,20 @@ abstract class BuilderRun {
      */
     private void submit() throws IOException {
         if (usable.isEmpty()) return;
+        List<String> testers = usable;
         if (state.pending() == null) {
             Judge.Phase phase = next();
             if (phase == null) return;
+            if (phase == Judge.Phase.ALONE) {
+                testers = quietTesters();
+                if (testers.isEmpty()) return;
+            }
             apply(new JSONObject().put("e", "submit").put("key", state.nextKey()).put("phase", phase.name())
-                .put("cases", new JSONArray(state.nextBatch(phase, usable))));
+                .put("cases", new JSONArray(state.nextBatch(phase, testers))));
         }
         RunState.Submission s = state.pending();
         boolean alone = s.phase == Judge.Phase.ALONE;
-        List<String> on = state.testersFor(s.cases, usable);
+        List<String> on = state.testersFor(s.cases, testers);
         String id;
         try {
             id = builder.submit(request(s.key, s.cases, on, alone));
@@ -368,6 +380,60 @@ abstract class BuilderRun {
             aloneStart = System.currentTimeMillis();
             append(new JSONObject().put("e", "aloneStart").put("at", aloneStart));
         }
+    }
+
+    /**
+     * The testers for alone runs: those whose disk is not slow, because a failure there would be recorded. Empty while
+     * it is worth waiting for one.
+     */
+    private List<String> quietTesters() {
+        List<String> quiet = new ArrayList<>(usable);
+        quiet.removeAll(slowDisks);
+        if (quiet.isEmpty() && waitedForDisk + (waitingForDisk == 0 ? 0 : now() - waitingForDisk) < timing.slowDiskWaitMs) {
+            if (waitingForDisk == 0) {
+                waitingForDisk = now();
+                log("the disk of every tester is slow: the failed cases wait, at most " + minutes(timing.slowDiskWaitMs - waitedForDisk));
+            }
+            return quiet;
+        }
+        if (waitingForDisk != 0) {
+            waitedForDisk += now() - waitingForDisk;
+            waitingForDisk = 0;
+            log(quiet.isEmpty() ? "the disks are slow still: the failed cases run alone all the same" : "fast enough again: " + quiet);
+        }
+        return quiet.isEmpty() ? usable : quiet;
+    }
+
+    /** One look at the speed of a tester's disk. */
+    private void lookAtDisk(String tester, JSONObject disk) {
+        if (disk == null) return;
+        boolean slow = disk.optBoolean("slow");
+        long median = disk.optLong("syncMs", -1);
+        long paused = disk.optLong("pausedMs");
+        long[] d = disks.computeIfAbsent(tester, t -> new long[] {0, 0, -1, paused, paused});
+        d[0]++;
+        if (slow) d[1]++;
+        d[2] = Math.max(d[2], median);
+        if (paused < d[4]) d[3] = 0;   // the tester started anew
+        d[4] = paused;
+        if (slow ? slowDisks.add(tester) : slowDisks.remove(tester)) {
+            log("tester " + tester + ": its disk is " + (slow ? "slow" : "fast enough again") + " (a synced 4 KB write takes " + median + " ms)");
+        }
+    }
+
+    /** For the report: how the testers' disks did. */
+    String disks() {
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String, long[]> e : disks.entrySet()) {
+            long[] d = e.getValue();
+            b.append("Disk of ").append(e.getKey()).append(": slow at ").append(d[1]).append(" of ").append(d[0])
+                .append(" looks; a synced 4 KB write took at most ").append(d[2]).append(" ms (median of 2 min)");
+            if (d[4] > d[3]) b.append("; cases waited there for ").append(minutes(d[4] - d[3])).append(" because of it");
+            b.append('\n');
+        }
+        long waited = waitedForDisk + (waitingForDisk == 0 ? 0 : now() - waitingForDisk);
+        if (waited > 0) b.append("Failed cases waited ").append(minutes(waited)).append(" for a tester whose disk is not slow\n");
+        return b.toString();
     }
 
     /**
@@ -539,6 +605,7 @@ abstract class BuilderRun {
         List<String> ok = new ArrayList<>();
         Map<String, String> bad = new LinkedHashMap<>();
         for (Map.Entry<String, JSONObject> h : health.entrySet()) {
+            lookAtDisk(h.getKey(), BuilderClient.diskSpeed(h.getValue()));
             String p = BuilderClient.testerProblem(h.getValue());
             if (p != null) {
                 bad.put(h.getKey(), p);

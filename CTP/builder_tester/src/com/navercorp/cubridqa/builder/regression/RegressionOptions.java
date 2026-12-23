@@ -132,6 +132,14 @@ public final class RegressionOptions {
         return (caseTimeoutMinutes + 180) * MINUTE;
     }
 
+    /**
+     * The testers keep the times and the memory of regression runs apart from those of other requests, per build
+     * type: a debug build on disk says little about a release build in RAM. This goes in front of the test's key.
+     */
+    public static String statsSeries(String buildType) {
+        return "regression-" + ("debug".equalsIgnoreCase(buildType) ? "debug" : "release") + ":";
+    }
+
     /** What a tester needs to know, sent with every case. */
     public JSONObject forTester() {
         JSONObject o = new JSONObject()

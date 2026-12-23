@@ -1,0 +1,196 @@
+package com.navercorp.cubridqa.builder.regression;
+
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.function.LongSupplier;
+import java.util.logging.Logger;
+
+/**
+ * How fast the disk under the cases answers (docs/QAHOME_REGRESSION.md, section 6). Every few seconds a thread writes
+ * 4 KB to a file in the tester's work directory and waits until the disk has it. The times are used in three ways:
+ *
+ * <ul>
+ * <li>{@link #problem}: a write that fails, or waits for {@code stallMs} or longer. The tester is not usable then.
+ * <li>{@link #holds}: the median of the last {@link #KEPT} times is {@code slowMs} or more. The tester then starts no
+ *     new regression case while {@code floor} tests run: fewer cases at once each get more of a slow disk.
+ * <li>{@link #maxMsSince}: the longest wait while a case ran. A failure during a stall says nothing about the product.
+ * </ul>
+ */
+public final class DiskProbe {
+    static final int KEPT = 12;
+    private static final int BLOCK = 4096;
+    private static final int BLOCKS = 16;
+    private static final Logger LOG = Logger.getLogger(DiskProbe.class.getName());
+
+    /** One synced write; the tests give their own. */
+    public interface Write {
+        void run(int n) throws IOException;
+    }
+
+    private final Write write;
+    private final String where;
+    private final long intervalMs;
+    private final long slowMs;
+    private final long stallMs;
+    private final int floor;
+    private final LongSupplier nanos;
+
+    /** {end, ms} of the last writes, oldest first. */
+    private final Deque<long[]> times = new ArrayDeque<>();
+    private boolean writing;
+    private long writingSince;
+    private String failure;
+    private int count;
+    /** A period in which cases had to wait: from the first that did until the disk is fast again. */
+    private boolean paused;
+    private long pausedSince;
+    private long pauses;
+    private long pausedMs;
+
+    public DiskProbe(Path file, long intervalMs, long slowMs, long stallMs, int floor) {
+        this(n -> writeSynced(file, n), String.valueOf(file.getParent()), intervalMs, slowMs, stallMs, floor, System::nanoTime);
+    }
+
+    public DiskProbe(Write write, String where, long intervalMs, long slowMs, long stallMs, int floor, LongSupplier nanos) {
+        this.write = write;
+        this.where = where;
+        this.intervalMs = intervalMs;
+        this.slowMs = slowMs;
+        this.stallMs = stallMs;
+        this.floor = Math.max(1, floor);
+        this.nanos = nanos;
+    }
+
+    private static void writeSynced(Path file, int n) throws IOException {
+        byte[] block = new byte[BLOCK];
+        Arrays.fill(block, (byte) n);
+        try (RandomAccessFile f = new RandomAccessFile(file.toFile(), "rw")) {
+            f.seek((long) (n % BLOCKS) * BLOCK);
+            f.write(block);
+            f.getFD().sync();
+        }
+    }
+
+    public void start() {
+        Thread t = new Thread(() -> {
+            while (true) {
+                probe();
+                try {
+                    Thread.sleep(intervalMs);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "disk-probe");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** One write. It can take as long as the disk wants; the others see how long it has been waiting. */
+    public void probe() {
+        long began;
+        int n;
+        synchronized (this) {
+            began = writingSince = nanos.getAsLong();
+            writing = true;
+            n = count++;
+        }
+        String wrong = null;
+        try {
+            write.run(n);
+        } catch (IOException | RuntimeException e) {
+            wrong = "a 4 KB write to " + where + " failed: " + e.getMessage();
+        }
+        synchronized (this) {
+            long end = nanos.getAsLong();
+            writing = false;
+            failure = wrong;
+            if (wrong == null) {
+                times.addLast(new long[] {end, (end - began) / 1_000_000L});
+                while (times.size() > KEPT) times.removeFirst();
+            }
+            if (paused && !slow()) {
+                paused = false;
+                pausedMs += (end - pausedSince) / 1_000_000L;
+                LOG.warning("[DiskProbe] the disk is fast again after " + (end - pausedSince) / 1_000_000_000L + " s: a synced 4 KB write takes "
+                    + medianMs() + " ms");
+            }
+        }
+    }
+
+    private long waitingMs() {
+        return writing ? (nanos.getAsLong() - writingSince) / 1_000_000L : 0;
+    }
+
+    /** The median of the last times in ms; -1 before the third. A write that waits longer than it counts as one of them. */
+    public synchronized long medianMs() {
+        long[] ms = new long[times.size()];
+        int i = 0;
+        for (long[] t : times) ms[i++] = t[1];
+        if (ms.length < 3) return -1;
+        Arrays.sort(ms);
+        long median = ms[ms.length / 2];
+        return waitingMs() > stallMs ? Math.max(median, waitingMs()) : median;
+    }
+
+    /** The longest write since then (System.nanoTime), one that waits now included; 0 when none ended or waits. */
+    public synchronized long maxMsSince(long since) {
+        long max = 0;
+        for (long[] t : times) {
+            if (t[0] - since > 0) max = Math.max(max, Math.min(t[1], (t[0] - since) / 1_000_000L));
+        }
+        if (writing) {
+            long from = writingSince - since > 0 ? writingSince : since;
+            max = Math.max(max, (nanos.getAsLong() - from) / 1_000_000L);
+        }
+        return max;
+    }
+
+    /** Why the disk cannot be used now, or null. */
+    public synchronized String problem() {
+        long waiting = waitingMs();
+        if (waiting >= stallMs) {
+            return "a synced 4 KB write to " + where + " has been waiting for " + waiting / 1000 + " s";
+        }
+        return failure;
+    }
+
+    public synchronized boolean slow() {
+        return medianMs() >= slowMs;
+    }
+
+    /** Whether the tester waits with its next regression case, while this many tests run. */
+    public synchronized boolean holds(int running, String testKey) {
+        boolean hold = running >= floor && slow();
+        if (hold && !paused) {
+            paused = true;
+            pausedSince = nanos.getAsLong();
+            pauses++;
+            LOG.warning("[DiskProbe] the disk is slow: a synced 4 KB write to " + where + " takes " + medianMs() + " ms (limit " + slowMs + "). "
+                + running + " tests run; " + testKey + " and the regression cases after it wait until fewer than " + floor + " do");
+        }
+        return hold;
+    }
+
+    /** For /health. */
+    public synchronized JSONObject health() {
+        String p = problem();
+        long max = 0;
+        for (long[] t : times) max = Math.max(max, t[1]);
+        return new JSONObject()
+            .put("ok", p == null)
+            .put("problem", p == null ? "" : p)
+            .put("slow", slow())
+            .put("syncMs", medianMs())
+            .put("syncMaxMs", Math.max(max, waitingMs()))
+            .put("slowMs", slowMs)
+            .put("pauses", pauses)
+            .put("pausedMs", pausedMs + (paused ? (nanos.getAsLong() - pausedSince) / 1_000_000L : 0));
+    }
+}

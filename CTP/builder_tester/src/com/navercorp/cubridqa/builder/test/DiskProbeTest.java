@@ -1,0 +1,96 @@
+package com.navercorp.cubridqa.builder.test;
+
+import com.navercorp.cubridqa.builder.regression.DiskProbe;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/** The disk probe with a clock of its own, then on a real directory. */
+public class DiskProbeTest {
+    private static int checks;
+    private static long now = 5_000_000_000L;
+    private static long takes;
+    private static String fails;
+    private static Runnable during;
+
+    public static void main(String[] args) throws Exception {
+        DiskProbe p = new DiskProbe(n -> {
+            now += takes * 1_000_000L;
+            if (during != null) during.run();
+            if (fails != null) throw new IOException(fails);
+        }, "/work", 10_000, 200, 10_000, 4, () -> now);
+
+        check(p.problem() == null && !p.slow() && p.medianMs() == -1 && !p.holds(99, "t"), "before the first writes: nothing is known, nothing waits");
+        probes(p, 5, 12, 7);
+        check(p.medianMs() == 7 && !p.slow() && p.maxMsSince(0) == 12, "median 7 ms, longest 12 ms: " + p.health());
+        long caseStart = now;
+        probes(p, 9, 8);
+        check(p.maxMsSince(caseStart) == 9, "a case sees the writes since its start");
+        check(p.maxMsSince(now) == 0, "one that starts now has seen none");
+
+        // a slow disk: the median decides, not one long write
+        probes(p, 900);
+        check(!p.slow(), "one write of 900 ms is no slow disk");
+        probes(p, 300, 250, 310, 400, 220, 260, 350);
+        check(p.slow() && !p.holds(3, "t") && p.holds(4, "t") && p.holds(28, "t"), "slow: no new case from the fourth on: " + p.health());
+        now += 60_000_000_000L;
+        check(p.holds(4, "t") && p.health().getLong("pauses") == 1 && p.health().getLong("pausedMs") == 60_000, "one pause, a minute so far: " + p.health());
+        check(!p.holds(3, "t") && p.holds(4, "t") && p.health().getLong("pauses") == 1, "three run: the next one starts, still the same pause");
+        probes(p, 10, 10, 10, 10, 10, 10, 10, 10);
+        long paused = p.health().getLong("pausedMs");
+        now += 60_000_000_000L;
+        check(!p.slow() && !p.holds(28, "t") && paused >= 60_000 && p.health().getLong("pausedMs") == paused, "fast again, the pause is over: " + p.health());
+
+        // a stall: seen while the write waits, also by a case that started during it
+        takes = 15_000;
+        during = () -> {
+            check(p.problem() != null && p.problem().contains("/work has been waiting for 15 s"), "a stall is a problem at once: " + p.problem());
+            check(p.slow() && !p.health().getBoolean("ok") && p.health().getLong("syncMaxMs") == 15_000, "and slow: " + p.health());
+            check(p.maxMsSince(now - 4_000_000_000L) == 4_000, "a case that started 4 s ago has waited 4 s of it");
+        };
+        long before = now;
+        p.probe();
+        during = null;
+        check(p.problem() == null && p.maxMsSince(before) == 15_000 && !p.slow(), "over: usable again, the case that ran meanwhile knows it");
+        check(p.maxMsSince(now - 2_000_000_000L) == 2_000, "a case that started 2 s before its end has 2 s of it");
+
+        fails = "Input/output error";
+        probes(p, 1);
+        check("a 4 KB write to /work failed: Input/output error".equals(p.problem()), "a failed write is a problem: " + p.problem());
+        fails = null;
+        probes(p, 1);
+        check(p.problem() == null, "until one goes through");
+
+        Path dir = Files.createTempDirectory("disk_probe_test");
+        try {
+            Path file = dir.resolve(".disk_probe_1");
+            DiskProbe real = new DiskProbe(file, 1, 200, 10_000, 4);
+            real.start();
+            for (int i = 0; i < 1000 && real.medianMs() < 0; i++) Thread.sleep(10);
+            JSONObject h = real.health();
+            check(h.getBoolean("ok") && h.getLong("syncMs") >= 0 && Files.size(file) <= 16 * 4096, "on this disk: " + h + ", " + Files.size(file) + " bytes");
+            DiskProbe gone = new DiskProbe(dir.resolve("not/there"), 1, 200, 10_000, 4);
+            gone.probe();
+            check(gone.problem() != null && !gone.health().getBoolean("ok"), "no such directory: " + gone.problem());
+        } finally {
+            com.navercorp.cubridqa.builder.tester.SafeIo.deleteDirectory(dir.toFile());
+        }
+        System.out.println("DiskProbeTest: " + checks + " checks passed");
+        System.exit(0);
+    }
+
+    private static void probes(DiskProbe p, long... ms) {
+        for (long m : ms) {
+            takes = m;
+            p.probe();
+            now += 10_000_000_000L;
+        }
+    }
+
+    private static void check(boolean ok, String what) {
+        if (!ok) throw new AssertionError("FAILED: " + what);
+        checks++;
+    }
+}

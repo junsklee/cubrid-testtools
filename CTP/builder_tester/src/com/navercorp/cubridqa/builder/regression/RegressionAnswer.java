@@ -24,6 +24,11 @@ public final class RegressionAnswer {
     public long diskFreeMinMb = -1;
     public String diskFreeMinPath;
     public long floorMb;
+    /** The longest wait for a small synced write while the case ran, and from when on such a wait is a stall (0: never). */
+    public long diskSyncMaxMs;
+    public long diskStallMs;
+    /** The case passed. */
+    public boolean passed;
     public long oomKills;
     public long pidsLimitHits;
     public String sshHost;
@@ -62,7 +67,13 @@ public final class RegressionAnswer {
         if (finalCheckExit != null && finalCheckExit == RegressionScript.NO_CHECK_EXIT) {
             return "CTP's after-case check could not run: " + (finalCheck == null ? "no output" : finalCheck.trim());
         }
-        return RegressionHealth.fault(diskFreeMinMb, floorMb, oomKills, pidsLimitHits);
+        String unhealthy = RegressionHealth.fault(diskFreeMinMb, floorMb, oomKills, pidsLimitHits);
+        // A pass is a pass on a slow disk too, and a crash is a crash; a failure or a timeout may come from the wait
+        if (unhealthy == null && diskStallMs > 0 && diskSyncMaxMs >= diskStallMs && !passed && crashes == null && coresFound <= 0) {
+            unhealthy = "the disk hung while the case ran (a synced 4 KB write took " + diskSyncMaxMs / 1000 + " s)"
+                + (timedOut ? ", and it timed out" : ", and it failed");
+        }
+        return unhealthy;
     }
 
     /** Whether the case ran to its end and the after-case check after it, as far as the result needs it. */
@@ -83,6 +94,7 @@ public final class RegressionAnswer {
             .put("health", new JSONObject()
                 .put("diskFreeMinMb", diskFreeMinMb)
                 .put("diskFreeMinPath", diskFreeMinPath == null ? "" : diskFreeMinPath)
+                .put("diskSyncMaxMs", diskSyncMaxMs)
                 .put("oomKills", oomKills)
                 .put("pidsLimitHits", pidsLimitHits))
             .put("address", new JSONObject()

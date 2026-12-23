@@ -1096,6 +1096,34 @@ public class BuilderConfig {
     }
 
     /**
+     * regression_disk_probe_seconds: how often the tester times a synced 4 KB write to its work directory
+     * (regression.DiskProbe; 10 by default, 0: never). The next three settings use the times.
+     */
+    public int getRegressionDiskProbeSeconds() {
+        return intProperty("regression_disk_probe_seconds", 10, 0, 3600);
+    }
+
+    /**
+     * regression_disk_slow_ms: while the median of the last 12 times is this or more, the tester starts no new
+     * regression case as long as regression_disk_slow_min_cases tests run (200 ms and 4 by default).
+     */
+    public int getRegressionDiskSlowMs() {
+        return intProperty("regression_disk_slow_ms", 200, 1, 3_600_000);
+    }
+
+    public int getRegressionDiskSlowMinCases() {
+        return intProperty("regression_disk_slow_min_cases", 4, 1, 10_000);
+    }
+
+    /**
+     * regression_disk_stall_ms: a write that waits this long means that the disk hangs: the tester is not usable
+     * meanwhile, and a case that failed without a crash while it hung is a system fault (10 s by default).
+     */
+    public int getRegressionDiskStallMs() {
+        return intProperty("regression_disk_stall_ms", 10_000, 100, 3_600_000);
+    }
+
+    /**
      * regression_memory_limit_mb: a memory limit for each regression container; 0 (default): none, as
      * CTP runs a case. The CPU and memory limits of docker_enforce_* never apply to regression cases.
      */

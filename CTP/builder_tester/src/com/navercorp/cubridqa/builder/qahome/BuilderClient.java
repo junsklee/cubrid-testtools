@@ -204,10 +204,20 @@ public final class BuilderClient {
         if (r == null) {
             return "runs a tester without regression support";
         }
+        JSONObject disk = diskSpeed(health);
+        if (disk != null && !disk.optString("problem").isEmpty()) {
+            return "its disk hangs: " + disk.getString("problem");
+        }
         if (!r.optBoolean("diskOk", true)) {
             return "free disk " + r.optLong("workDirFreeMb") + " MB, below " + r.optLong("diskFreeMinMb") + " MB";
         }
         return null;
+    }
+
+    /** What the tester says about the speed of its disk (regression.DiskProbe.health), or null. */
+    public static JSONObject diskSpeed(JSONObject health) {
+        JSONObject r = health == null ? null : health.optJSONObject("regression");
+        return r == null ? null : r.optJSONObject("disk");
     }
 
     /** What the report must say about a usable tester, or null: cores are not found there, or not kept. */

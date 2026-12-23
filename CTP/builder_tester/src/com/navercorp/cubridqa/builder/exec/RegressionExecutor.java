@@ -8,6 +8,7 @@ import com.navercorp.cubridqa.builder.docker.DockerLabels;
 import com.navercorp.cubridqa.builder.git.ShellTcSync;
 import com.navercorp.cubridqa.builder.regression.CaseCrashes;
 import com.navercorp.cubridqa.builder.regression.CrashStore;
+import com.navercorp.cubridqa.builder.regression.DiskProbe;
 import com.navercorp.cubridqa.builder.regression.RegressionAnswer;
 import com.navercorp.cubridqa.builder.regression.RegressionConsole;
 import com.navercorp.cubridqa.builder.regression.RegressionHealth;
@@ -75,6 +76,8 @@ public final class RegressionExecutor {
     private final String instance;
     private final String process = Long.toHexString(RANDOM.nextLong() | Long.MIN_VALUE);
     private final CrashStore crashes;
+    /** null with regression_disk_probe_seconds=0. */
+    private final DiskProbe disk;
 
     public RegressionExecutor(Config config, BuildCache buildCache, ShellTcSync shellTcSync, Object imageBuilder,
                               CtpProvisioner ctpProvisioner) {
@@ -87,10 +90,19 @@ public final class RegressionExecutor {
         this.crashes = new CrashStore(Paths.get(config.getRegressionErrorBackupDir()), String.valueOf(config.getTesterPort()),
             config.getRegressionCrashKeepDays(), config.getRegressionCrashDiskFreeMinGb() * 1024 * MB,
             Logger.getLogger(CrashStore.class.getName()));
+        this.disk = config.getRegressionDiskProbeSeconds() == 0 ? null
+            : new DiskProbe(Paths.get(config.getWorkDir(), ".disk_probe_" + config.getTesterPort()), config.getRegressionDiskProbeSeconds() * 1000L,
+                config.getRegressionDiskSlowMs(), config.getRegressionDiskStallMs(), config.getRegressionDiskSlowMinCases());
     }
 
-    /** What the tester does beside its cases: what a killed tester left behind, once, and old crash archives. */
+    /** Whether the tester waits with its next regression case because its disk is slow. */
+    public boolean holds(int running, String testKey) {
+        return disk != null && disk.holds(running, testKey);
+    }
+
+    /** What the tester does beside its cases: what a killed tester left behind, once, old crash archives, the disk's speed. */
     public void startHousekeeping(Logger log) {
+        if (disk != null) disk.start();
         Thread t = new Thread(() -> {
             boolean clean = false;
             while (true) {
@@ -219,7 +231,8 @@ public final class RegressionExecutor {
         } catch (IOException | SecurityException ignore) {
             // unknown
         }
-        return new JSONObject()
+        JSONObject speed = disk == null ? null : disk.health();
+        JSONObject health = new JSONObject()
             .put("tester", instance)
             .put("address", new JSONObject().put("host", sshHost(config)).put("port", config.getRegressionSshPort())
                 .put("user", config.getRegressionSshUser()))
@@ -228,7 +241,9 @@ public final class RegressionExecutor {
             .put("crashes", crashes.health())
             .put("workDirFreeMb", freeMb)
             .put("diskFreeMinMb", config.getRegressionDiskFreeMinMb())
-            .put("diskOk", freeMb < 0 || freeMb >= config.getRegressionDiskFreeMinMb());
+            .put("diskOk", (freeMb < 0 || freeMb >= config.getRegressionDiskFreeMinMb()) && (speed == null || speed.getBoolean("ok")));
+        if (speed != null) health.put("disk", speed);
+        return health;
     }
 
     /**
@@ -257,6 +272,7 @@ public final class RegressionExecutor {
         RegressionAnswer a = new RegressionAnswer();
         a.tester = instance;
         a.floorMb = config.getRegressionDiskFreeMinMb();
+        a.diskStallMs = disk == null ? 0 : config.getRegressionDiskStallMs();
         a.sshPort = config.getRegressionSshPort();
         a.sshUser = config.getRegressionSshUser();
         a.sshHost = sshHost(config);
@@ -275,6 +291,8 @@ public final class RegressionExecutor {
             a.fault = "the tester could not run the case: " + (e.getMessage() != null ? e.getMessage() : e.toString());
             status = TestStatus.EXECUTION_ERROR.getValue();
         }
+        ShellVerdict verdict = ShellVerdict.of(a.result);
+        a.passed = !a.timedOut && (verdict == ShellVerdict.PASS || verdict == ShellVerdict.PASS_WITHOUT_OK);
         String fault = a.fault();
         TestResult.Builder b = TestResult.builder()
             .testName(request.getTestName())
@@ -288,7 +306,6 @@ public final class RegressionExecutor {
             if (fault != null) {
                 b.status(TestStatus.EXECUTION_ERROR).message("System fault: " + fault);
             } else {
-                ShellVerdict verdict = ShellVerdict.of(a.result);
                 if (a.timedOut) {
                     b.status(TestStatus.FAIL).message("Case timed out");
                 } else if (verdict == ShellVerdict.FAIL) {
@@ -412,8 +429,8 @@ public final class RegressionExecutor {
         cmd.addAll(Arrays.asList("--name", container));
         DockerLabels.addRequestLabel(cmd, requestId);
         cmd.addAll(Arrays.asList("--label", INSTANCE_LABEL + "=" + instance, "--label", PROCESS_LABEL + "=" + process));
-        cmd.addAll(Arrays.asList("--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined", "--init",
-            "--tmpfs", "/tmp:exec,size=2G", "--shm-size=2g"));
+        // /tmp stays on the disk, as on the CTP nodes: a RAM disk would be full at some size and take the testers' memory
+        cmd.addAll(Arrays.asList("--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined", "--init", "--shm-size=2g"));
         if (scratch != null) {
             cmd.addAll(Arrays.asList("-v", scratch + ":/workspace/runtime"));
         }
@@ -428,7 +445,7 @@ public final class RegressionExecutor {
         log.info("Regression container: " + String.join(" ", cmd));
 
         List<Path> watched = new ArrayList<>(Arrays.asList(dockerWorkDir, scratch, dockerRoot()));
-        RegressionHealth health = new RegressionHealth(watched, HEALTH_INTERVAL_MS, RegressionHealth::vmstatOomKills);
+        RegressionHealth health = new RegressionHealth(watched, HEALTH_INTERVAL_MS, RegressionHealth::vmstatOomKills, disk);
         RegressionConsole console = new RegressionConsole(token, CONSOLE_MAX_BYTES);
         a.console = console;
         int timeoutMinutes = opts.optInt("caseTimeoutMinutes", 90);
@@ -447,6 +464,12 @@ public final class RegressionExecutor {
         }, "regression-console");
         reader.setDaemon(true);
         reader.start();
+        DockerStatsCollector stats = config.isStatsEnabled() ? new DockerStatsCollector(container, log, config.getDockerStatsIntervalMs()) : null;
+        if (stats != null) {
+            stats.start();
+            // shell_evict_mem_avail_floor_mb: short of memory, the tester ends this run and starts the case again later
+            MemoryEviction.attach(container, stats::currentMemMb);
+        }
         try {
             long launched = System.nanoTime();
             long endedAt = 0;
@@ -500,6 +523,12 @@ public final class RegressionExecutor {
                 process.destroyForcibly();
             }
             health.stop();
+            if (stats != null) {
+                DockerStatsCollector.StatsSummary used = stats.stopAndSummarize();
+                used.applyTo(metrics, console.started() ? TimeUnit.NANOSECONDS.toMillis(
+                    (console.endedNanos() != 0 ? console.endedNanos() : System.nanoTime()) - console.startedNanos()) : 0);
+                metrics.metricsComplete(used.hasSamples());
+            }
             ShellScratch.remove(scratch, image, log);
             caseCrashes.close();
             a.crashes = caseCrashes.toJson();
@@ -520,6 +549,7 @@ public final class RegressionExecutor {
         long[] counters = RegressionHealth.containerCounters(readText(out.resolve(RegressionScript.COUNTERS_FILE), 4096));
         a.diskFreeMinMb = health.diskFreeMinMb();
         a.diskFreeMinPath = health.diskFreeMinPath();
+        a.diskSyncMaxMs = health.diskSyncMaxMs();
         // The host's count includes kills in the container's memory cgroup
         a.oomKills = Math.max(health.hostOomKills(), counters[0]);
         a.pidsLimitHits = counters[1];
