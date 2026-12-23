@@ -9,7 +9,8 @@ import java.util.Map;
  *
  * <p>A request at the Builder may be silent for a good reason: it waits in the Builder's queue, or a case takes
  * an hour. So its time counts only once it turns out to be lost: the request ends, or a case comes back with
- * a system fault, before any result. The caller gives the time, in ms of a clock that only goes forward.
+ * a system fault, before any result. Waiting in the queue has a limit of its own, {@link #QUEUE_LIMITS} times as long.
+ * The caller gives the time, in ms of a clock that only goes forward.
  */
 public final class Patience {
     /** What the Builder is doing for the run. */
@@ -21,12 +22,18 @@ public final class Patience {
         RUNNING
     }
 
+    /** A queue at the Builder that lets nothing in for this many times the limit (a day for two hours) is broken. */
+    static final int QUEUE_LIMITS = 12;
+    /** A fault takes at most this part of the limit, however long the case had run: so a long case gets its tries too. */
+    static final int FAULT_PART = 4;
+
     private final long limitMs;
     private final long firstPauseMs;
     private final long maxPauseMs;
     private long last;
     private long lost;
     private long running;
+    private long queued;
     private final Map<Judge.Phase, Integer> inVain = new EnumMap<>(Judge.Phase.class);
     private final Map<Judge.Phase, Long> pauseUntil = new EnumMap<>(Judge.Phase.class);
 
@@ -37,48 +44,61 @@ public final class Patience {
         this.maxPauseMs = maxPauseMs;
     }
 
-    /** Time went by since the last call. */
-    public void passed(long now, Builder doing) {
+    /** Time went by since the last call: how much. */
+    public long passed(long now, Builder doing) {
         long ms = Math.max(0, now - last);
         last = now;
         if (doing == Builder.IDLE) {
             lost += ms;
         } else if (doing == Builder.RUNNING) {
             running += ms;
+        } else {
+            queued += ms;
         }
+        return ms;
     }
 
     /** A case of this phase got its result. */
     public void result(Judge.Phase phase) {
         lost = 0;
         running = 0;
+        queued = 0;
         inVain.remove(phase);
         pauseUntil.remove(phase);
     }
 
     /** A case came back with a system fault. */
     public void fault() {
-        lose();
+        lose(FAULT_PART);
     }
 
     /** A request ended, or was refused; gave: whether a case got its result from it. */
     public void ended(long now, Judge.Phase phase, boolean gave) {
-        lose();
+        lose(2);   // so a second request gets its try
         if (!gave) {
-            int n = inVain.merge(phase, 1, Integer::sum);
-            pauseUntil.put(phase, now + Math.min(maxPauseMs, firstPauseMs << Math.min(n - 1, 20)));
+            inVain.merge(phase, 1, Integer::sum);
+            pauseUntil.put(phase, now + pauseMs(phase));
         }
     }
 
-    /** One request takes at most half of the patience, so a second one gets its try. */
-    private void lose() {
-        lost += Math.min(running, limitMs / 2);
+    private void lose(int part) {
+        lost += Math.min(running, limitMs / part);
         running = 0;
+    }
+
+    private long pauseMs(Judge.Phase phase) {
+        int n = inVain.getOrDefault(phase, 0);
+        return n == 0 ? 0 : Math.min(maxPauseMs, firstPauseMs << Math.min(n - 1, 20));
     }
 
     /** Whether to wait before the next request of this phase. */
     public boolean pausing(long now, Judge.Phase phase) {
         return now < pauseUntil.getOrDefault(phase, 0L);
+    }
+
+    /** Whether requests of this phase brought nothing so often that the pause between them is the longest. */
+    public boolean stuck(Judge.Phase phase) {
+        return pauseMs(phase) >= maxPauseMs;
     }
 
     /** How long the request at the Builder has been running without any result. */
@@ -88,10 +108,10 @@ public final class Patience {
 
     /** The time without a result, as far as it counts. */
     public long lostMs() {
-        return lost;
+        return lost >= limitMs ? lost : Math.max(lost, queued);
     }
 
     public boolean over() {
-        return lost >= limitMs;
+        return lost >= limitMs || queued >= QUEUE_LIMITS * limitMs;
     }
 }

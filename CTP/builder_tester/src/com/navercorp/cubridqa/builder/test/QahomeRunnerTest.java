@@ -94,6 +94,20 @@ public class QahomeRunnerTest {
         final AtomicInteger failSuite = new AtomicInteger();
         final AtomicInteger failAlone = new AtomicInteger();
         final AtomicInteger hang = new AtomicInteger();
+        /** The next n requests get no answer, and the Builder does not have them. */
+        final AtomicInteger drop = new AtomicInteger();
+        /** After this many more results the request at work ends "interrupted", as when the Builder restarts; 0: never. */
+        final AtomicInteger interruptAfter = new AtomicInteger();
+        /** A request with a case that is never placed ends "error" with the Builder's words, not "done". */
+        volatile boolean unplacedIsError;
+        /** Called when a request was accepted. */
+        volatile Runnable onAccept;
+        /** Instead of a page of results; null: the page. */
+        volatile String resultsBody;
+        /** /queue/remove gives no answer. */
+        volatile boolean removeAway;
+        /** This tester does not answer: a request that names it is refused. */
+        volatile String deadTester;
         volatile boolean away;
         final AtomicInteger calls = new AtomicInteger();
         final Map<String, String> keys = new ConcurrentHashMap<>();
@@ -123,6 +137,8 @@ public class QahomeRunnerTest {
             String fails;
             boolean hangs;
             boolean capture;
+            private boolean interrupted;
+            private boolean left;
 
             Req(String id, List<String> tests, boolean alone, String node) {
                 this.id = id;
@@ -136,7 +152,10 @@ public class QahomeRunnerTest {
                     while (hangs && !cancel) Thread.sleep(5);
                     for (String t : tests) {
                         if (cancel || fails != null) break;
-                        if (neverPlaced.contains(name(t))) continue;
+                        if (neverPlaced.contains(name(t))) {
+                            left |= unplacedIsError;
+                            continue;
+                        }
                         Thread.sleep(caseMs);
                         if (cancel) break;
                         executions.incrementAndGet();
@@ -151,13 +170,18 @@ public class QahomeRunnerTest {
                             journal.add(e);
                             notifyAll();
                         }
+                        if (interruptAfter.get() > 0 && interruptAfter.decrementAndGet() == 0) {
+                            interrupted = true;
+                            break;
+                        }
                     }
                 } catch (InterruptedException ignore) {
                     // ends
                 }
                 synchronized (this) {
-                    state = cancel ? "cancelled" : fails != null ? "error" : "done";
-                    journal.add(new JSONObject().put("end", state).put("message", fails == null ? "" : fails));
+                    state = cancel ? "cancelled" : interrupted ? "interrupted" : fails != null || left ? "error" : "done";
+                    journal.add(new JSONObject().put("end", state).put("message", fails != null ? fails
+                        : left ? "Not run: no tester could take this test for 10 minutes" : ""));
                     notifyAll();
                 }
             }
@@ -230,7 +254,7 @@ public class QahomeRunnerTest {
                 JSONObject[] disk = disks == null ? null : disks.apply(looks.incrementAndGet());
                 JSONObject both = new JSONObject();
                 for (int i = 0; i < 2; i++) {
-                    JSONObject h = "ok".equals(testers)
+                    JSONObject h = "ok".equals(testers) && !("10.0.0." + (i + 1) + ":8090").equals(deadTester)
                         ? new JSONObject().put("status", "healthy").put("regression", new JSONObject().put("cores", new JSONObject().put("ok", true))
                             .put("diskOk", disk == null || disk[i].getBoolean("ok")).put("disk", disk == null ? null : disk[i]))
                         : new JSONObject().put("error", "java.net.ConnectException");
@@ -241,7 +265,12 @@ public class QahomeRunnerTest {
             server.createContext("/build", ex -> {
                 JSONObject b = new JSONObject(body(ex));
                 bodies.add(b);
-                if (refuse.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                if (drop.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                    ex.close();
+                    return;
+                }
+                if (deadTester != null && b.getJSONArray("workerIps").toString().contains(deadTester)
+                        || refuse.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
                     send(ex, 400, new JSONObject().put("status", "error").put("message", "tester not reachable"));
                     return;
                 }
@@ -265,6 +294,7 @@ public class QahomeRunnerTest {
                         t.start();
                     }
                 }
+                if (onAccept != null) onAccept.run();
                 if (loseAnswers.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
                     ex.close();
                     return;
@@ -275,6 +305,10 @@ public class QahomeRunnerTest {
                 calls.incrementAndGet();
                 if (away) {
                     ex.close();
+                    return;
+                }
+                if (resultsBody != null) {
+                    send(ex, 200, resultsBody);
                     return;
                 }
                 Map<String, String> q = new HashMap<>();
@@ -292,11 +326,17 @@ public class QahomeRunnerTest {
                 }
             });
             server.createContext("/queue/remove", ex -> {
-                String id = new JSONObject(body(ex)).getString("taskId");
-                removed.add(id);
-                Req r = requests.get(id);
+                JSONObject what = new JSONObject(body(ex));
+                if (removeAway) {
+                    ex.close();
+                    return;
+                }
+                String id = what.has("key") ? keys.get(what.getString("run") + "~" + what.getString("key")) : what.getString("taskId");
+                Req r = id == null ? null : requests.get(id);
+                if (id != null) removed.add(id);
+                boolean going = r != null && "running".equals(r.state);
                 if (r != null) r.cancel = true;
-                send(ex, r != null ? 200 : 404, new JSONObject().put("status", r != null ? "cancelled" : "not_found"));
+                send(ex, going ? 200 : 404, new JSONObject().put("status", going ? "cancel_requested" : "not_found"));
             });
             server.createContext("/pkg/", ex -> {
                 ex.sendResponseHeaders(packageCode, -1);
@@ -324,6 +364,8 @@ public class QahomeRunnerTest {
         final RunnerConfig cfg;
         final AtomicInteger imports = new AtomicInteger();
         volatile boolean importWorks = true;
+        /** What QAHome does instead of a sound import, or null. */
+        volatile QahomeRunner.Importer import_;
         final ByteArrayOutputStream log = new ByteArrayOutputStream();
         final QahomeRunner.Timing timing = new QahomeRunner.Timing();
 
@@ -357,14 +399,22 @@ public class QahomeRunnerTest {
             timing.infraWaitMs = 3_000;
             timing.aloneBudgetMs = cfg.aloneBudgetMinutes == 0 ? 0 : 60_000;
             timing.progressMs = 60_000;
+            timing.importPauseMs = 50;
+            timing.importMs = 600;
+        }
+
+        /** QAHome's import: its row of verify_main first, num_new_fail there when it is through. */
+        void imported(int mainId, Integer numNewFail) {
+            db.insert("verify_main", "id", 900 + mainId, "src_id", mainId, "src_tb", "shell_main", "num_new_fail", numNewFail);
         }
 
         QahomeRunner.Outcome go() throws Exception {
             QahomeRunner r = new QahomeRunner(cfg, new BuilderClient(builder.url, 2_000, 10_000), db, db, url -> {
                 imports.incrementAndGet();
-                if (!importWorks) throw new IOException("connection reset");
+                if (!importWorks) throw new IOException("Connection refused");
+                if (import_ != null) return import_.get(url);
                 int id = Integer.parseInt(url.replaceAll(".*main_id=", ""));
-                db.insert("verify_main", "id", 900 + id, "src_id", id, "src_tb", "shell_main");
+                imported(id, 1);
                 return "HTTP 200 [Success] Data Import Complete! srcId=" + id;
             }, timing, new PrintStream(log, true, "UTF-8"));
             return r.run();
@@ -546,7 +596,7 @@ public class QahomeRunnerTest {
             int sent = r.builder.requests.size();
             check(sent >= 5 && sent <= 25, "nothing runs: the requests come with pauses: " + sent);
             String comment = String.valueOf(r.main().get("comment"));
-            check(comment.startsWith("6 case(s) could not be tested") && comment.contains("package download failed: HTTP 503"),
+            check(comment.startsWith("NOT IMPORTED: no case could be tested\n6 case(s) could not be tested") && comment.contains("package download failed: HTTP 503"),
                 "nothing runs: the comment has the reason: " + comment);
         } finally {
             r.stop();
@@ -586,7 +636,7 @@ public class QahomeRunnerTest {
                     alone.add(b.getJSONObject("regression").optInt("testerMaxTests") + "/" + b.getJSONArray("tests").length());
                 }
             }
-            check(o == QahomeRunner.Outcome.IMPORTED && alone.equals(Arrays.asList("4/3")) && first <= 4,
+            check(o == QahomeRunner.Outcome.IMPORTED && alone.equals(Arrays.asList("4/3")) && first > 4 && first < n - 3,
                 "a leftover of the suite: the failed cases run meanwhile, at low load: " + alone + " request " + first + " of " + n);
         } finally {
             r.stop();
@@ -693,7 +743,7 @@ public class QahomeRunnerTest {
             Map<String, String> items = r.items();
             check(items.equals(skippedRows), "only faults: no row of a case that ran: " + items);
             String comment = String.valueOf(r.main().get("comment"));
-            check(comment.startsWith("6 case(s) could not be tested") && comment.contains("4 system faults, last: free disk space"),
+            check(comment.startsWith("NOT IMPORTED: no case could be tested\n6 case(s) could not be tested") && comment.contains("4 system fault(s) on 2 tester(s), last: free disk space"),
                 "only faults: the comment names the cases and why: " + comment);
             check(r.builder.executions.get() == 6 * 4, "only faults: each case 4 times (infra_max_tries): " + r.builder.executions.get());
         } finally {
@@ -707,9 +757,11 @@ public class QahomeRunnerTest {
             r.builder.testers = "error";
             r.timing.infraWaitMs = 300;
             QahomeRunner.Outcome o = r.go();
-            check(o == QahomeRunner.Outcome.NOT_STARTED, "no tester: not started: " + o);
+            check(o == QahomeRunner.Outcome.STOPPED, "no tester: stopped, so that the script starts it again: " + o);
             check(r.main() == null && r.db.table("shell_items").isEmpty(), "no tester: nothing in QAHome");
-            check(r.log().contains("no usable tester"), "no tester: the log says why");
+            check(r.log().contains("no usable tester") && r.report().contains("\nWhy: no usable tester for "), "no tester: log and report say why: " + r.report());
+            r.builder.testers = "ok";
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "no tester: the next start does the whole run: " + r.items());
         } finally {
             r.stop();
         }
@@ -796,8 +848,11 @@ public class QahomeRunnerTest {
         try {
             r.importWorks = false;
             QahomeRunner.Outcome o = r.go();
-            check(o == QahomeRunner.Outcome.IMPORT_FAILED && r.imports.get() == 1, "import fails: said so: " + o);
+            check(o == QahomeRunner.Outcome.IMPORT_FAILED && r.imports.get() > 3, "import fails: tried again and again, then said so: " + o + " " + r.imports.get());
+            check(r.report().contains("\nWhy: the import did not go through for ") && r.report().contains("(no answer: Connection refused); call it by hand once: http://qahome/"),
+                "import fails: the report says how to go on: " + r.report());
             r.importWorks = true;
+            r.imports.set(1);
             o = r.go();
             check(o == QahomeRunner.Outcome.IMPORTED && r.imports.get() == 2 && r.db.table("verify_main").size() == 1,
                 "import fails: the next start imports once: " + o + " " + r.imports.get());
@@ -868,7 +923,7 @@ public class QahomeRunnerTest {
         return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
 
-    static void send(HttpExchange ex, int code, JSONObject o) throws IOException {
+    static void send(HttpExchange ex, int code, Object o) throws IOException {
         byte[] b = o.toString().getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().add("Content-Type", "application/json");
         ex.sendResponseHeaders(code, b.length);

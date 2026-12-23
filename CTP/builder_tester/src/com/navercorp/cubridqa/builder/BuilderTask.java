@@ -5247,7 +5247,9 @@ public class BuilderTask {
                         .testKey(testPath)
                         .commit(commit)
                         .baseline(this.baselineKey != null && !this.baselineKey.trim().isEmpty() ? this.baselineKey : "unknown")
-                        .buildPackage(buildPackage);
+                        .buildPackage(buildPackage)
+                        // a case of a regression run must get its result, however big it looks
+                        .takesIdleNode(regression != null);
 
                     if (pred != null) {
                         if (pred.tpredMs > 0) {

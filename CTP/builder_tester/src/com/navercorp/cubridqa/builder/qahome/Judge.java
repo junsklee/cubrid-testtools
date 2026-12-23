@@ -68,8 +68,10 @@ public final class Judge {
         public final String test;
         Phase phase = Phase.SUITE;
         int faults;
-        /** Requests that ended without a result of the case (not placed, refused, cut short). */
+        /** Requests that ended done, without a result of the case (not placed, or refused by a tester). */
         int unplaced;
+        /** Requests that ended without a result of the case, for whatever reason. */
+        int inVain;
         final Set<String> faultNodes = new LinkedHashSet<>();
         String lastFault;
         /** Where the ledger has the failed first run, until the run alone has its result; -1: no such run. */
@@ -145,7 +147,7 @@ public final class Judge {
             boolean enough = s.faults >= rules.infraMaxTries
                 && (s.faultNodes.size() >= Math.min(2, Math.max(1, testers)) || s.faults >= 2 * rules.infraMaxTries);
             if (enough) {
-                return givenUp(s, s.faults + " system faults, last: " + s.lastFault);
+                return givenUp(s, faults(s) + ", last: " + s.lastFault);
             }
             return new Decision(Action.AGAIN, s.test, s.lastFault);
         }
@@ -171,7 +173,13 @@ public final class Judge {
         s.faults = 0;   // the run alone gets the same number of tries
         s.faultNodes.clear();
         s.unplaced = 0;
+        s.inVain = 0;
         return new Decision(Action.FIRST_FAILURE, s.test, at, retry, timedOut ? "timed out in the suite" : "failed in the suite");
+    }
+
+    /** "4 system faults on 2 testers": the same reason everywhere may well be the product (it takes all memory, say). */
+    static String faults(CaseState s) {
+        return s.faults + " system fault(s) on " + s.faultNodes.size() + " tester(s)";
     }
 
     /** The row of a journal entry that {@link #apply} did not take for a fault. */

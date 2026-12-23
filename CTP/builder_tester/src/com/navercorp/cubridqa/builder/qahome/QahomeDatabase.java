@@ -41,7 +41,7 @@ public final class QahomeDatabase implements QahomeWriter.Connections, WriteQueu
         String url = "jdbc:cubrid:" + ctp.getProperty("feedback_db_host", "").trim() + ":"
                 + ctp.getProperty("feedback_db_port", "").trim() + ":"
                 + ctp.getProperty("feedback_db_name", "").trim()
-                + ":::?charset=utf-8&connectTimeout=15&queryTimeout=120000";
+                + ":::?charset=utf-8&connectTimeout=15&queryTimeout=120";   // both in seconds
         return new QahomeDatabase(new File(ctpHome, "common/lib/cubrid_jdbc.jar"), url,
                 ctp.getProperty("feedback_db_user", "").trim(), ctp.getProperty("feedback_db_pwd", "").trim());
     }

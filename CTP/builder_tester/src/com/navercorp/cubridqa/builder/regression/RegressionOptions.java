@@ -79,6 +79,11 @@ public final class RegressionOptions {
         }
     }
 
+    /** Whether a text can be a run or a key. */
+    static boolean isId(String s) {
+        return s != null && RUN.matcher(s).matches();
+    }
+
     private RegressionOptions(JSONObject o, JSONArray builds) {
         run = o.optString("run", "").trim();
         require(RUN.matcher(run).matches(), "run must be an id of letters, digits, '_', '.', '-'");
@@ -124,6 +129,11 @@ public final class RegressionOptions {
         return new RegressionOptions(o, request.optJSONArray("officialBuilds"));
     }
 
+    /** Whether the cases are failed ones that run once more on testers kept quiet for them. */
+    public boolean alone() {
+        return testerMaxTests > 0;
+    }
+
     /**
      * How long the Builder waits for a tester's answer to one case at most: the case's own limit, and three
      * hours for a slot, the image, the set-up and the check with a large core.
@@ -147,6 +157,7 @@ public final class RegressionOptions {
             .put("build", build)
             .put("caseTimeoutMinutes", caseTimeoutMinutes)
             .put("scratch", scratchOnDisk ? "disk" : "tester")
+            .put("alone", alone())
             .put("crashFullArchives", crashFullArchives)
             .put("coreExcludes", coreExcludes)
             .put("caseEnv", new JSONObject(caseEnv));

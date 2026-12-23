@@ -92,12 +92,13 @@ public final class RegressionExecutor {
             Logger.getLogger(CrashStore.class.getName()));
         this.disk = config.getRegressionDiskProbeSeconds() == 0 ? null
             : new DiskProbe(Paths.get(config.getWorkDir(), ".disk_probe_" + config.getTesterPort()), config.getRegressionDiskProbeSeconds() * 1000L,
-                config.getRegressionDiskSlowMs(), config.getRegressionDiskStallMs(), config.getRegressionDiskSlowMinCases());
+                config.getRegressionDiskSlowMs(), config.getRegressionDiskStallMs(), config.getRegressionDiskSlowMinCases(),
+                config.getRegressionDiskAloneWaitMinutes() * 60_000L);
     }
 
-    /** Whether the tester waits with its next regression case because its disk is slow. */
-    public boolean holds(int running, String testKey) {
-        return disk != null && disk.holds(running, testKey);
+    /** Whether the tester waits with its next regression case because its disk is slow; alone: DiskProbe.holds. */
+    public boolean holds(int running, String testKey, boolean alone) {
+        return disk != null && disk.holds(running, testKey, alone);
     }
 
     /** What the tester does beside its cases: what a killed tester left behind, once, old crash archives, the disk's speed. */

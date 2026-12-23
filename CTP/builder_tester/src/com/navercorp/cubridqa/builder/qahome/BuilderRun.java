@@ -7,6 +7,7 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
@@ -38,9 +39,9 @@ abstract class BuilderRun {
     public enum Outcome {
         /** The import was called (the report says whether cases were not tested). */
         IMPORTED(0),
-        /** Nothing was written to QAHome: the checks or the plan failed. QAHome shows START FAILED. */
+        /** Nothing was written to QAHome: the message, the package or the plan is wrong. QAHome shows START FAILED. */
         NOT_STARTED(1),
-        /** QAHome has the run, but no case could be tested: no import (NO RESULT). */
+        /** QAHome has the run, but no case could be tested, or too few (import_min_percent): no import (NO RESULT). */
         NOTHING_TESTED(2),
         /** Stopped with work left (database away, ledger not writable, another runner): run again to go on. */
         STOPPED(3),
@@ -74,10 +75,14 @@ abstract class BuilderRun {
         public long testerCheckMs = 5 * 60_000L;
         /** Without progress for this long the open cases are given up (infra_wait_minutes). */
         public long infraWaitMs;
-        /** The time for alone runs (alone_budget_minutes). */
+        /** The time for alone runs (alone_budget_minutes), while they run at the Builder. */
         public long aloneBudgetMs;
         /** How long, in all, failed cases wait for a tester whose disk is not slow; then they run alone anyway. */
         public long slowDiskWaitMs = 30 * 60_000L;
+        /** Between two calls of QAHome's import, while it does not go through. */
+        public long importPauseMs = 5 * 60_000L;
+        /** An import that is not through after this long stopped half-way. */
+        public long importMs = 30 * 60_000L;
         /** A progress line at most this often. */
         public long progressMs = 5 * 60_000L;
         /** Tests only: the runner dies (an Error) before it appends its n-th event; 0: never. */
@@ -100,7 +105,10 @@ abstract class BuilderRun {
 
     RunLedger ledger;
     RunState state;
-    private long aloneStart;
+    /** How long requests of failed cases have been running. The ledger has it with every result of theirs. */
+    private long aloneUsedMs;
+    /** Why the run ended as it did, for the report; null when there is nothing to say. */
+    String why;
     final CrashReport crashes = new CrashReport();
     final RunNumbers numbers = new RunNumbers();
 
@@ -110,6 +118,9 @@ abstract class BuilderRun {
     final Map<String, String> warnings = new LinkedHashMap<>();
     /** What each tester said about its disk: {looks, slow ones, the worst median in ms, its pause at the first look, and now}. */
     private final Map<String, long[]> disks = new LinkedHashMap<>();
+    /** Testers that were usable at some time since this start. */
+    private final Set<String> seenUsable = new HashSet<>();
+    private long lastTesters;
     private final Set<String> slowDisks = new HashSet<>();
     private long waitingForDisk;
     private long waitedForDisk;
@@ -173,18 +184,31 @@ abstract class BuilderRun {
                 Outcome o = work();
                 report(o);
                 if (state.following().isEmpty() && state.pending() == null) {
-                    noOpenRequests(dir, out);
+                    // left may be one that a give-up could not cancel, or whose answer never came
+                    cancelOpenRequests(builder, dir, new File(dir, "run.jsonl"), out);
                 }
                 return o;
             } catch (LedgerBroken e) {
-                log("the ledger cannot be written (" + e.getMessage() + "): stopping; run again to go on");
-                return Outcome.STOPPED;
+                Outcome o = end(Outcome.STOPPED, "the ledger cannot be written (" + e.getMessage() + ")");
+                report(o);
+                return o;
+            } catch (IOException | RuntimeException e) {
+                why = String.valueOf(e);
+                report(Outcome.FAILED);
+                throw e;
             } finally {
                 close();
                 ledger.close();
                 lock.release();
             }
         }
+    }
+
+    /** Notes and logs why the run ends like this. */
+    Outcome end(Outcome o, String reason) {
+        why = reason;
+        log(o + ": " + reason + (o == Outcome.STOPPED ? ": stopping; run again to go on" : ""));
+        return o;
     }
 
     /** The first lines of the log, and the requests of earlier runs. */
@@ -201,6 +225,9 @@ abstract class BuilderRun {
         earlierRuns();
     }
 
+    /** Whether the Builder refused the case plan: it will not give one later either. */
+    boolean planRefused;
+
     /** The Builder's case plan of the run's testcase commit; null when it gives none, with the reason in problem[0]. */
     JSONObject casePlan(String excludeFile, List<String> extraExcludes, JSONArray files, String[] problem)
             throws IOException, InterruptedException {
@@ -216,21 +243,17 @@ abstract class BuilderRun {
             }
         }, () -> refused[0] != null);
         if (refused[0] != null) problem[0] = refused[0];
+        planRefused = refused[0] != null;
         return plan[0];
     }
 
     /** Submits, follows and decides until every case has its end. One request at a time. */
     void follow() throws IOException, InterruptedException {
-        long lastTesters = now();
+        lastTesters = now();
         patience = new Patience(now(), timing.infraWaitMs, timing.pauseMs, timing.maxPauseMs);
         while (!state.finished()) {
             if (usable.isEmpty() || now() - lastTesters >= (waitingForDisk != 0 ? timing.testerCheckMs / 5 : timing.testerCheckMs)) {
-                lastTesters = now();
-                try {
-                    refreshTesters();
-                } catch (IOException e) {
-                    trouble = "the Builder does not answer: " + e.getMessage();
-                }
+                lookAtTesters();
             }
             boolean answered = false;
             for (Map.Entry<String, Integer> r : state.following().entrySet()) {
@@ -251,6 +274,21 @@ abstract class BuilderRun {
         }
     }
 
+    /** Asks the testers' health again; whether others are usable now than before. */
+    private boolean lookAtTesters() {
+        lastTesters = now();
+        List<String> before = usable;
+        try {
+            refreshTesters();
+        } catch (IOException e) {
+            trouble = "the Builder does not answer: " + e.getMessage();
+            return false;
+        }
+        return !usable.isEmpty() && !usable.equals(before);
+    }
+
+    private static final String IN_QUEUE = "the request waits for others in the Builder's queue";
+
     /** Reads a page of a request's journal; false when the Builder did not give it. */
     private boolean read(String task, int after) throws IOException {
         BuilderClient.Page p;
@@ -261,13 +299,15 @@ abstract class BuilderRun {
             return false;
         }
         Judge.Phase phase = state.phaseOfRequest(task);
-        patience.passed(now(), "queued".equals(p.state) ? Patience.Builder.QUEUED
-            : stuck.contains(task) ? Patience.Builder.IDLE : Patience.Builder.RUNNING);
+        Patience.Builder doing = "queued".equals(p.state) ? Patience.Builder.QUEUED
+            : stuck.contains(task) ? Patience.Builder.IDLE : Patience.Builder.RUNNING;
+        long ms = patience.passed(now(), doing);
+        if (phase == Judge.Phase.ALONE && doing == Patience.Builder.RUNNING) aloneUsedMs += ms;
+        if (doing == Patience.Builder.QUEUED) trouble = IN_QUEUE;
+        else if (IN_QUEUE.equals(trouble)) trouble = null;
         for (int i = 0; i < p.entries.size(); i++) {
-            JSONObject entry = p.entries.get(i);
-            if (!entry.has("at")) entry.put("at", System.currentTimeMillis());
-            for (Judge.Decision d : apply(new JSONObject().put("e", "entry").put("taskId", task).put("n", p.numbers.get(i))
-                    .put("testers", Math.max(1, usable.size())).put("entry", entry))) {
+            for (Judge.Decision d : apply(used(phase, new JSONObject().put("e", "entry").put("taskId", task).put("n", p.numbers.get(i))
+                    .put("testers", Math.max(1, seenUsable.size())).put("entry", readable(p.entries.get(i)))))) {
                 if (d.action == Judge.Action.RECORD || d.action == Judge.Action.FIRST_FAILURE) {
                     patience.result(phase);
                     gave.add(task);
@@ -281,7 +321,7 @@ abstract class BuilderRun {
         if (p.over()) {
             String how = p.end != null ? p.end.optString("end", p.state) : p.state;
             String message = p.end != null ? p.end.optString("message", p.message) : p.message;
-            apply(new JSONObject().put("e", "ended").put("taskId", task).put("state", how).put("message", message));
+            apply(used(phase, new JSONObject().put("e", "ended").put("taskId", task).put("state", how).put("message", message)));
             log("request " + task + " (" + phase + ") ended " + how + (message.isEmpty() ? "" : ": " + message)
                 + "; " + state.phases());
             boolean useful = gave.remove(task);
@@ -294,6 +334,30 @@ abstract class BuilderRun {
             if (cancel(task)) stuck.add(task);
         }
         return true;
+    }
+
+    /** The time that failed cases have used so far goes with the events of their requests, for a restart. */
+    private JSONObject used(Judge.Phase phase, JSONObject event) {
+        return phase == Judge.Phase.ALONE ? event.put("aloneMs", aloneUsedMs) : event;
+    }
+
+    /**
+     * An entry of a journal as the ledger may have it. The ledger is read again at every start, so an entry that
+     * nothing can be made of would end them all: it is a system fault of its case instead.
+     */
+    private static JSONObject readable(JSONObject entry) {
+        try {
+            if (!entry.has("at")) entry.put("at", System.currentTimeMillis());
+            entry.getLong("at");
+            JSONObject result = entry.optJSONObject("result");
+            if (Judge.fault(result, result == null ? null : result.optJSONObject("regression")) == null) Judge.row(entry, 0);
+            new CrashReport().add(entry, true);
+            new RunNumbers().add(Judge.Phase.SUITE, entry, null);
+            return entry;
+        } catch (RuntimeException e) {
+            return new JSONObject().put("test", entry.optString("test")).put("node", entry.optString("node")).put("at", System.currentTimeMillis())
+                .put("result", new JSONObject().put("status", "error").put("message", "the result cannot be read: " + e.getMessage()));
+        }
     }
 
     private boolean cancel(String task) throws IOException {
@@ -318,7 +382,7 @@ abstract class BuilderRun {
         }
         boolean suiteThrough = state.phases().get(Judge.Phase.SUITE) == 0;
         boolean noTime = timing.aloneBudgetMs == 0 && suiteThrough && !state.toSubmit(Judge.Phase.ALONE).isEmpty();
-        if (noTime || (aloneStart > 0 && System.currentTimeMillis() - aloneStart >= timing.aloneBudgetMs)) {
+        if (noTime || timing.aloneBudgetMs > 0 && aloneUsedMs >= timing.aloneBudgetMs) {
             for (String task : state.following().keySet()) {
                 if (state.phaseOfRequest(task) == Judge.Phase.ALONE) cancel(task);
             }
@@ -328,19 +392,29 @@ abstract class BuilderRun {
     }
 
     /**
-     * What to send next, or null. Failed cases run when no case of the suite is left, or while its rest waits
-     * after a request that brought nothing.
+     * What to send next, or null. Failed cases run when no case of the suite is left. They do not wait for a suite
+     * whose rest cannot run (request after request brought nothing); but a pause of seconds, while a tester starts
+     * again, is no reason to send them first: there is one request at a time, and they can take hours.
      */
     private Judge.Phase next() {
         if (!state.following().isEmpty()) return null;
-        if (!state.toSubmit(Judge.Phase.SUITE).isEmpty() && !patience.pausing(now(), Judge.Phase.SUITE)) {
+        boolean suite = !state.toSubmit(Judge.Phase.SUITE).isEmpty();
+        if (suite && !patience.pausing(now(), Judge.Phase.SUITE)) {
             return Judge.Phase.SUITE;
         }
         boolean time = timing.aloneBudgetMs > 0 && !state.budgetOver();
-        if (time && !state.toSubmit(Judge.Phase.ALONE).isEmpty() && !patience.pausing(now(), Judge.Phase.ALONE)) {
+        if (time && !state.toSubmit(Judge.Phase.ALONE).isEmpty() && !patience.pausing(now(), Judge.Phase.ALONE)
+                && (!suite || patience.stuck(Judge.Phase.SUITE))) {
             return Judge.Phase.ALONE;
         }
         return null;
+    }
+
+    /** The cases of the next request. While the suite has open cases, a few failed ones at a time: then it gets its turn. */
+    private List<String> batch(Judge.Phase phase, List<String> testers) {
+        List<String> all = state.nextBatch(phase, testers);
+        int most = phase == Judge.Phase.ALONE && state.phases().get(Judge.Phase.SUITE) > 0 ? 2 * testers.size() : all.size();
+        return all.subList(0, Math.min(most, all.size()));
     }
 
     /**
@@ -358,7 +432,11 @@ abstract class BuilderRun {
                 if (testers.isEmpty()) return;
             }
             apply(new JSONObject().put("e", "submit").put("key", state.nextKey()).put("phase", phase.name())
-                .put("cases", new JSONArray(state.nextBatch(phase, testers))));
+                .put("cases", new JSONArray(batch(phase, testers))));
+        } else if (state.pending().phase == Judge.Phase.ALONE && !slowDisks.containsAll(usable)) {
+            // sent again at once, for the Builder may have it: but should it not, a slow disk is no place for it
+            testers = new ArrayList<>(usable);
+            testers.removeAll(slowDisks);
         }
         RunState.Submission s = state.pending();
         boolean alone = s.phase == Judge.Phase.ALONE;
@@ -371,16 +449,14 @@ abstract class BuilderRun {
             log(trouble);
             if (e instanceof BuilderClient.Refused && ((BuilderClient.Refused) e).permanent()) {
                 apply(new JSONObject().put("e", "refused").put("key", s.key).put("message", String.valueOf(e.getMessage())));
-                patience.ended(now(), s.phase, false);
+                // One tester that does not answer makes the Builder refuse the whole request. Asked now, and not in some
+                // minutes, it is left out, and the others get the cases at once.
+                if (!lookAtTesters()) patience.ended(now(), s.phase, false);
             }
             return;
         }
         apply(new JSONObject().put("e", "request").put("key", s.key).put("taskId", id));
         log("request " + id + ": " + s.cases.size() + " cases " + (alone ? "alone" : "in the suite") + " on " + on);
-        if (alone && aloneStart == 0) {
-            aloneStart = System.currentTimeMillis();
-            append(new JSONObject().put("e", "aloneStart").put("at", aloneStart));
-        }
     }
 
     /**
@@ -442,10 +518,11 @@ abstract class BuilderRun {
      * (section 5), one that failed there is recorded from that run.
      */
     private void giveUp() throws IOException {
-        String why = "nothing could run for " + minutes(patience.lostMs()) + (trouble == null ? "" : " (" + trouble + ")");
-        log("giving up the open cases: " + why);
-        for (String task : state.following().keySet()) cancel(task);
-        apply(new JSONObject().put("e", "giveup").put("reason", why));
+        String reason = "nothing could run for " + minutes(patience.lostMs()) + (trouble == null ? "" : " (" + trouble + ")");
+        log("giving up the open cases: " + reason);
+        JSONArray open = new JSONArray();
+        for (String task : state.following().keySet()) if (!cancel(task)) open.put(task);
+        apply(new JSONObject().put("e", "giveup").put("reason", reason).put("open", open));
     }
 
     // ------------------------------------------------------------------ ledger
@@ -453,10 +530,10 @@ abstract class BuilderRun {
     /** An event of the ledger that is opened: rebuilds the state. */
     private void replay(JSONObject e, long at) {
         if (!RunState.isStateEvent(e)) {
-            if ("aloneStart".equals(e.optString("e"))) aloneStart = e.getLong("at");
-            else own(e);
+            own(e);
             return;
         }
+        aloneUsedMs = Math.max(aloneUsedMs, e.optLong("aloneMs"));
         for (Judge.Decision d : state.apply(e, at)) decided(d, false);
         note(e);
     }
@@ -541,13 +618,14 @@ abstract class BuilderRun {
 
     private static boolean cancelOpenRequests(BuilderClient builder, File dir, File journal, PrintStream out) throws IOException {
         boolean all = true;
-        for (String task : openRequests(journal)) {
+        for (String[] r : openRequests(journal)) {
+            String what = "cancelling request " + (r[0] != null ? r[0] : "with the key " + r[1]) + " of run " + dir.getName() + ": ";
             try {
-                log(out, "cancelling request " + task + " of run " + dir.getName() + ": "
-                    + (builder.remove(task) ? "cancelled" : "already over"));
+                boolean had = r[0] != null ? builder.remove(r[0]) : builder.removeKey(dir.getName(), r[1]);
+                log(out, what + (had ? "cancelled" : "the Builder does not have it any more"));
             } catch (IOException e) {
                 all = false;
-                log(out, "cancelling request " + task + " of run " + dir.getName() + ": " + e.getMessage());
+                log(out, what + e.getMessage());
             }
         }
         if (all) noOpenRequests(dir, out);
@@ -578,9 +656,12 @@ abstract class BuilderRun {
         }
     }
 
-    static Set<String> openRequests(File journal) throws IOException {
+    /** What the Builder may have still, by the ledger: {request id, null}, or {null, key} where its answer never came. */
+    static List<String[]> openRequests(File journal) throws IOException {
         Set<String> open = new LinkedHashSet<>();
-        try (BufferedReader in = Files.newBufferedReader(journal.toPath(), StandardCharsets.UTF_8)) {
+        Set<String> keys = new LinkedHashSet<>();
+        // not Files.newBufferedReader: it stops at a line that was cut inside a character
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(Files.newInputStream(journal.toPath()), StandardCharsets.UTF_8))) {
             for (String line; (line = in.readLine()) != null; ) {
                 if (line.contains("\"e\":\"entry\"")) continue;   // the results, some hundred MB in all
                 JSONObject e;
@@ -590,14 +671,22 @@ abstract class BuilderRun {
                     continue;
                 }
                 switch (e.optString("e")) {
-                    case "request": open.add(e.getString("taskId")); break;
-                    case "ended": open.remove(e.getString("taskId")); break;
-                    case "giveup": open.clear(); break;
+                    case "submit": keys.add(e.optString("key")); break;
+                    case "refused": keys.remove(e.optString("key")); break;
+                    case "request":
+                        keys.remove(e.optString("key"));
+                        open.add(e.optString("taskId"));
+                        break;
+                    case "ended": open.remove(e.optString("taskId")); break;
+                    case "giveup": open.retainAll(BuilderClient.list(e.optJSONArray("open"))); break;
                     default: break;
                 }
             }
         }
-        return open;
+        List<String[]> out = new ArrayList<>();
+        for (String task : open) out.add(new String[] {task, null});
+        for (String key : keys) out.add(new String[] {null, key});
+        return out;
     }
 
     // ------------------------------------------------------------------ testers
@@ -625,6 +714,7 @@ abstract class BuilderRun {
             log("testers: " + (ok.isEmpty() ? "none usable" : "using " + ok) + (bad.isEmpty() ? "" : "; left out: " + bad));
         }
         usable = ok;
+        seenUsable.addAll(ok);
         excluded.clear();
         excluded.putAll(bad);
         return ok.isEmpty() ? "no usable tester: " + bad : null;

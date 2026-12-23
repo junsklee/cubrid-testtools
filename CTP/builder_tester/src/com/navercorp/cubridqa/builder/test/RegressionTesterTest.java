@@ -194,7 +194,7 @@ public class RegressionTesterTest {
         check(RegressionHealth.vmstatOomKills() >= -1, "vmstat read");
 
         // The longest wait for the disk while the case ran, from the tester's probe
-        DiskProbe probe = new DiskProbe(n -> sleep(n == 1 ? 300 : 1), "/work", 1, 200, 10_000, 4, System::nanoTime);
+        DiskProbe probe = new DiskProbe(n -> sleep(n == 1 ? 300 : 1), "/work", 1, 200, 10_000, 4, 0, System::nanoTime);
         probe.probe();
         RegressionHealth waits = new RegressionHealth(Collections.emptyList(), 20, () -> -1, probe);
         waits.start();
@@ -315,16 +315,21 @@ public class RegressionTesterTest {
 
     /** Whose turn it is, and what a slow disk changes. */
     static void queue() {
-        TestOrchestrator.QueueToken longCase = new TestOrchestrator.QueueToken("1", "long", true, 900_000);
-        TestOrchestrator.QueueToken shortCase = new TestOrchestrator.QueueToken("2", "short", true, 1_000);
-        TestOrchestrator.QueueToken devLong = new TestOrchestrator.QueueToken("3", "dev", false, 60_000);
-        TestOrchestrator.QueueToken devShort = new TestOrchestrator.QueueToken("4", "dev2", false, 500);
+        TestOrchestrator.QueueToken longCase = new TestOrchestrator.QueueToken("1", "long", true, false, 900_000);
+        TestOrchestrator.QueueToken shortCase = new TestOrchestrator.QueueToken("2", "short", true, false, 1_000);
+        TestOrchestrator.QueueToken devLong = new TestOrchestrator.QueueToken("3", "dev", false, false, 60_000);
+        TestOrchestrator.QueueToken devShort = new TestOrchestrator.QueueToken("4", "dev2", false, false, 500);
+        TestOrchestrator.QueueToken alone = new TestOrchestrator.QueueToken("5", "alone", true, true, 1_800_000);
         check(TestOrchestrator.head(Arrays.asList(shortCase, devLong, longCase, devShort), t -> false) == longCase, "the longest first");
         check(TestOrchestrator.head(Arrays.asList(shortCase, devShort, longCase, devLong), t -> true) == devLong,
             "a slow disk: the longest of the others does not wait behind regression cases");
         check(TestOrchestrator.head(Arrays.asList(shortCase, longCase), t -> true) == null, "only regression cases: they wait");
         check(TestOrchestrator.head(Arrays.asList(shortCase, devLong), t -> { throw new IllegalStateException(); }) == devLong,
             "the disk is asked only when it is a regression case's turn");
+        check(TestOrchestrator.head(Arrays.asList(shortCase, alone, devLong), t -> false) == alone, "a case that runs alone, on a fast disk");
+        check(TestOrchestrator.head(Arrays.asList(shortCase, alone, longCase, devLong), t -> t == alone) == longCase,
+            "a slow disk with few tests: it waits, the cases of a suite do not");
+        check(TestOrchestrator.head(Arrays.asList(shortCase, alone, longCase, devLong), t -> true) == devLong, "with many: neither starts");
         check(TestOrchestrator.head(Collections.<TestOrchestrator.QueueToken>emptyList(), t -> true) == null, "nothing waits");
     }
 

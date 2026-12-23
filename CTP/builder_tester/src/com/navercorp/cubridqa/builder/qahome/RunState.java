@@ -121,7 +121,9 @@ public final class RunState {
                     Map.Entry<String, String> f = it.next();
                     if (!task.equals(f.getValue())) continue;
                     it.remove();
-                    Judge.Decision d = "done".equals(how) ? judge.unplaced(cases.get(f.getKey())) : null;
+                    Judge.CaseState s = cases.get(f.getKey());
+                    s.inVain++;
+                    Judge.Decision d = "done".equals(how) ? judge.unplaced(s) : null;
                     if (d != null) out.add(d);
                 }
                 return out;
@@ -206,21 +208,28 @@ public final class RunState {
 
     /**
      * The cases of the next request of this phase. A case that met a system fault goes to a tester where it has not
-     * met one: such cases make requests of their own, after the others, by the testers that are left for them.
+     * met one, so the cases with the same testers left make a request. First the ones that all testers can run; but
+     * cases that two requests brought nothing for (a case that no tester takes, say) let the others go first.
      */
     public List<String> nextBatch(Judge.Phase phase, List<String> usable) {
-        List<String> open = toSubmit(phase);
-        List<String> out = new ArrayList<>();
-        for (String t : open) {
-            if (testersFor(Collections.singletonList(t), usable).size() == usable.size()) out.add(t);
+        Map<List<String>, List<String>> groups = new LinkedHashMap<>();
+        for (String t : toSubmit(phase)) {
+            groups.computeIfAbsent(testersFor(Collections.singletonList(t), usable), k -> new ArrayList<>()).add(t);
         }
-        if (out.isEmpty() && !open.isEmpty()) {
-            List<String> left = testersFor(open.subList(0, 1), usable);
-            for (String t : open) {
-                if (testersFor(Collections.singletonList(t), usable).equals(left)) out.add(t);
+        List<String> best = Collections.emptyList();
+        int bestTries = 0;
+        int bestTesters = 0;
+        for (Map.Entry<List<String>, List<String>> g : groups.entrySet()) {
+            int tries = Integer.MAX_VALUE;
+            for (String t : g.getValue()) tries = Math.min(tries, cases.get(t).inVain / 2);
+            int testers = g.getKey().size();
+            if (best.isEmpty() || tries < bestTries || tries == bestTries && testers > bestTesters) {
+                best = g.getValue();
+                bestTries = tries;
+                bestTesters = testers;
             }
         }
-        return out;
+        return best;
     }
 
     /** The usable testers where none of these cases met a system fault; all usable ones when that leaves none. */
@@ -269,7 +278,7 @@ public final class RunState {
     public Map<String, String> notTested() {
         Map<String, String> out = new LinkedHashMap<>();
         for (Judge.CaseState s : cases.values()) {
-            if (s.phase == Judge.Phase.NOT_TESTED) out.put(s.test, s.faults == 0 ? s.lastFault : s.faults + " system faults, last: " + s.lastFault);
+            if (s.phase == Judge.Phase.NOT_TESTED) out.put(s.test, s.faults == 0 ? s.lastFault : Judge.faults(s) + ", last: " + s.lastFault);
         }
         return out;
     }

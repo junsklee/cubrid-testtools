@@ -320,8 +320,9 @@ public class NodeDirectory {
         List<NodeSnapshot> eligible = new ArrayList<>();
         for (NodeSnapshot s : getHealthyNodes()) {
             double[] pending = pendingDispatches(s.getNodeId());
+            boolean idle = test.takesIdleNode() && s.getRunningTests() == 0 && pending[0] == 0;
             if ((!checkConcurrency || freeSlots(s, pending) > 0)
-                    && hasResourceHeadroom(s, test, pending[1], pending[2])) {
+                    && (idle || hasResourceHeadroom(s, test, pending[1], pending[2]))) {
                 eligible.add(s);
             }
         }

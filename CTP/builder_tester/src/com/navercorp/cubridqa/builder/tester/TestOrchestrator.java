@@ -245,12 +245,13 @@ public class TestOrchestrator {
         boolean heavyTest = isHeavyTest(predictedDemand);   // classified on the prediction, as before
         final PredictedDemand demand = admissionDemand(statsKey(request, testKey), predictedDemand, testLogger);
         final boolean regressionCase = request.has(RegressionOptions.FIELD);
+        final boolean aloneCase = regressionCase && request.getJSONObject(RegressionOptions.FIELD).optBoolean("alone");
         
         // Use timeout from request if available, otherwise default to 24 hours
         long reqTimeoutSec = request.optLong("timeout", 0);
         long waitTimeoutMs = reqTimeoutSec > 0 ? reqTimeoutSec * 1000L : 24 * 60 * 60 * 1000L;
         
-        boolean reserved = waitForReservation(testId, testKey, regressionCase, demand, heavyTest, testLogger, waitTimeoutMs, requestId);
+        boolean reserved = waitForReservation(testId, testKey, regressionCase, aloneCase, demand, heavyTest, testLogger, waitTimeoutMs, requestId);
         
         if (!reserved) {
             if (CancelledRequests.isCancelled(requestId)) {
@@ -314,7 +315,7 @@ public class TestOrchestrator {
                     boolean ownReservation = false;
                     try {
                         if (run > 1) {
-                            ownReservation = waitForReservation(runId, testKey, regressionCase, demand, heavyTest, testLogger, waitTimeoutMs, requestId);
+                            ownReservation = waitForReservation(runId, testKey, regressionCase, aloneCase, demand, heavyTest, testLogger, waitTimeoutMs, requestId);
                             if (!ownReservation) {
                                 throw new IllegalStateException(CancelledRequests.isCancelled(requestId)
                                     ? "Request cancelled" : "No capacity for run " + run);
@@ -1160,13 +1161,16 @@ public class TestOrchestrator {
         final String testId;
         final String testKey;
         final boolean regression;
+        /** A failed case of a regression run, once more: it needs a disk that is not slow. */
+        final boolean alone;
         final long durationMs;
         final long timestamp;
 
-        public QueueToken(String testId, String testKey, boolean regression, long durationMs) {
+        public QueueToken(String testId, String testKey, boolean regression, boolean alone, long durationMs) {
             this.testId = testId;
             this.testKey = testKey;
             this.regression = regression;
+            this.alone = alone;
             this.durationMs = durationMs;
             this.timestamp = System.nanoTime();
         }
@@ -1183,17 +1187,21 @@ public class TestOrchestrator {
     }
 
     /**
-     * The waiting test whose turn it is. While a slow disk holds the regression cases back, the others do not wait
-     * behind them; null when only regression cases wait then.
+     * The waiting test whose turn it is. While a slow disk holds the regression cases back, or those of them that run
+     * alone, the others do not wait behind them; null when nothing else waits then.
      */
-    public static QueueToken head(java.util.Collection<QueueToken> waiting, java.util.function.Predicate<String> diskHolds) {
+    public static QueueToken head(java.util.Collection<QueueToken> waiting, java.util.function.Predicate<QueueToken> diskHolds) {
         QueueToken head = null;
-        QueueToken other = null;
         for (QueueToken t : waiting) {
             if (head == null || t.compareTo(head) < 0) head = t;
-            if (!t.regression && (other == null || t.compareTo(other) < 0)) other = t;
         }
-        return head != null && head.regression && diskHolds.test(head.testKey) ? other : head;
+        if (head == null || !head.regression || !diskHolds.test(head)) return head;
+        List<QueueToken> rest = new ArrayList<>();
+        for (QueueToken t : waiting) {
+            // what holds a case of the suite holds one that runs alone too, but not the other way round
+            if (!t.regression || head.alone && !t.alone) rest.add(t);
+        }
+        return head(rest, diskHolds);
     }
 
     /**
@@ -1203,10 +1211,10 @@ public class TestOrchestrator {
      * 
      * Returns false if timeout reached.
      */
-    private boolean waitForReservation(String testId, String testKey, boolean regressionCase, PredictedDemand pd, boolean heavyTest, Logger logger, long timeoutMs, String requestId) {
+    private boolean waitForReservation(String testId, String testKey, boolean regressionCase, boolean aloneCase, PredictedDemand pd, boolean heavyTest, Logger logger, long timeoutMs, String requestId) {
         long start = System.currentTimeMillis();
 
-        QueueToken token = new QueueToken(testId, testKey, regressionCase, pd.getDurationMs());
+        QueueToken token = new QueueToken(testId, testKey, regressionCase, aloneCase, pd.getDurationMs());
         waitQueue.add(token);
         queuedTestCount.incrementAndGet();
         
@@ -1221,7 +1229,7 @@ public class TestOrchestrator {
                     // We look at the head of the queue.
                     RegressionExecutor diskWatch = regressionExecutor;
                     QueueToken head = diskWatch == null ? waitQueue.peek()
-                        : head(waitQueue, key -> diskWatch.holds(runningTestCount.get(), key));
+                        : head(waitQueue, t -> diskWatch.holds(runningTestCount.get(), t.testKey, t.alone));
                     
                     // If I am the head (highest priority), I get exclusive right to try acquiring resources.
                     // This prevents small tests from jumping ahead of a large waiting test.

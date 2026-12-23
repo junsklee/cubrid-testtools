@@ -133,7 +133,7 @@ public class RunnerCoreTest {
         Judge.Decision d = judge(s, fault("b:8090", "oom"), 2);
         check(d.action == Judge.Action.NOT_TESTED && s.phase() == Judge.Phase.NOT_TESTED && d.at == -1,
             "faults on two testers: not tested, no row " + d);
-        check(d.reason.contains("5 system faults") && d.reason.contains("oom on b:8090"), "the reason names the last fault");
+        check(d.reason.equals("5 system fault(s) on 2 tester(s), last: oom on b:8090"), "the reason names the last fault");
 
         s = new Judge.CaseState(T);
         for (int i = 1; i <= 3; i++) judge(s, fault("a:8090", "x"), 1);
@@ -172,7 +172,7 @@ public class RunnerCoreTest {
         }
         d = judge(s, fault("a:8090", "disk full"), 1);
         check(d.action == Judge.Action.RECORD && d.at == first.at && d.retryCount == 0 && s.phase() == Judge.Phase.DONE
-            && d.reason.equals("not run alone: 4 system faults, last: disk full on a:8090"), "4 faults alone: recorded from the first run " + d);
+            && d.reason.equals("not run alone: 4 system fault(s) on 1 tester(s), last: disk full on a:8090"), "4 faults alone: recorded from the first run " + d);
 
         s = new Judge.CaseState(T);
         first = judge(s, ran("x : NOK\n", false), 1);
@@ -382,6 +382,21 @@ public class RunnerCoreTest {
         check(s.nextBatch(Judge.Phase.ALONE, two).equals(Arrays.asList(c)) && s.testersFor(Arrays.asList(c), two).equals(two),
             "the run alone starts with a clean sheet");
         check(s.nextBatch(suite, two).size() == 1 && s.nextBatch(Judge.Phase.NOT_TESTED, two).isEmpty(), "nothing open: no request");
+
+        // d fits nowhere: its requests end without a result. The cases with a fault do not wait behind it for ever
+        s = new RunState(JUDGE);
+        apply(s, new JSONObject().put("e", "plan").put("tcCommit", "abc").put("run", new JSONArray(Arrays.asList(T, b, d))));
+        run(s, suite, "r1", "interrupted", fault("t1:1", "disk").put("test", T), fault("t2:1", "disk").put("test", b));
+        List<List<String>> batches = new ArrayList<>();
+        for (int i = 2; i < 8; i++) {
+            List<String> batch = s.nextBatch(suite, two);
+            batches.add(batch);
+            submit(s, suite, batch.toArray(new String[0]));
+            apply(s, new JSONObject().put("e", "request").put("key", s.pending().key).put("taskId", "r" + i));
+            ended(s, "r" + i, "error");
+        }
+        check(batches.contains(Arrays.asList(T)) && batches.contains(Arrays.asList(b)) && batches.contains(Arrays.asList(d)),
+            "requests in vain: every group gets its turn: " + batches);
     }
 
     /** One request with these results; the cases are those of the results. */
@@ -419,20 +434,34 @@ public class RunnerCoreTest {
         p.result(suite);
         check(p.lostMs() == 0, "patience: a result starts it again");
         p.passed(1000, Patience.Builder.QUEUED);
-        check(p.lostMs() == 0, "patience: waiting in the Builder's queue costs nothing");
+        check(!p.over(), "patience: waiting in the Builder's queue has a limit of its own");
+        p.result(suite);
         p.passed(1090, Patience.Builder.RUNNING);
         check(p.lostMs() == 0 && p.silentMs() == 90, "patience: a running request may be silent");
         p.result(suite);
         check(p.silentMs() == 0, "patience: until its first result");
-        p.passed(1140, Patience.Builder.RUNNING);
+        p.passed(1110, Patience.Builder.RUNNING);
         p.fault();
-        check(p.lostMs() == 50 && !p.over(), "patience: a system fault says the time was lost");
+        check(p.lostMs() == 20 && !p.over(), "patience: a system fault says the time was lost");
         p.passed(1210, Patience.Builder.RUNNING);
         p.fault();
-        check(p.lostMs() == 110, "patience: one fault takes at most half of it: " + p.lostMs());
-        p.passed(1220, Patience.Builder.RUNNING);
+        check(p.lostMs() == 50, "patience: one fault takes at most a quarter of it, so a long case gets its four tries: " + p.lostMs());
+        p.passed(1310, Patience.Builder.RUNNING);
         p.fault();
-        check(p.over(), "patience: only faults for 120: over");
+        p.passed(1410, Patience.Builder.RUNNING);
+        p.fault();
+        check(p.lostMs() == 110 && !p.over(), "patience: four of them");
+        p.passed(1510, Patience.Builder.RUNNING);
+        p.fault();
+        check(p.over(), "patience: only faults: over");
+
+        p = new Patience(0, 120, 1, 60);
+        p.passed(1_439, Patience.Builder.QUEUED);
+        check(!p.over(), "patience: a request may wait in the Builder's queue for 12 times as long");
+        p.passed(1_440, Patience.Builder.QUEUED);
+        check(p.over() && p.lostMs() == 1_440, "patience: but not for ever: " + p.lostMs());
+        p.result(suite);
+        check(!p.over(), "patience: a result starts that again too");
 
         p = new Patience(0, 120, 1, 60);
         int requests = 0;
@@ -452,12 +481,18 @@ public class RunnerCoreTest {
         }
         check(t == 120 && requests == 7, "patience: requests that fail at once: a doubling pause, over after 120: " + requests + " requests, " + t);
         p = new Patience(0, 1_000_000, 1, 60);
+        for (int i = 1; i <= 6; i++) {
+            p.ended(0, suite, false);
+            check(!p.stuck(suite) && !p.stuck(alone), "patience: " + i + " in vain: nothing to conclude from yet");
+        }
+        p.ended(0, suite, false);
+        check(p.stuck(suite) && !p.stuck(alone), "patience: the seventh makes the pause the longest: the phase is stuck");
         for (int i = 0; i < 40; i++) p.ended(0, suite, false);
         check(p.pausing(59, suite) && !p.pausing(60, suite), "patience: the pause ends at its maximum");
         p.ended(0, suite, true);
         check(p.pausing(59, suite), "patience: a request that ended keeps the pause until a result");
         p.result(suite);
-        check(!p.pausing(1, suite), "patience: a result ends the pause");
+        check(!p.pausing(1, suite) && !p.stuck(suite), "patience: a result ends the pause");
     }
 
     static void check(boolean ok, String what) {

@@ -61,7 +61,12 @@ public final class RegressionRequests {
 
     /** The request this Builder took under the same run and key before, or null. */
     public String known(RegressionOptions options) throws IOException {
-        return options == null || options.key.isEmpty() ? null : taskOf(keyFile(options));
+        return options == null || options.key.isEmpty() ? null : taskOf(keyFile(options.run, options.key));
+    }
+
+    /** The same by the names alone; null too when they are none. */
+    public String known(String run, String key) throws IOException {
+        return RegressionOptions.isId(run) && RegressionOptions.isId(key) ? taskOf(keyFile(run, key)) : null;
     }
 
     /**
@@ -73,7 +78,7 @@ public final class RegressionRequests {
         if (options == null || options.key.isEmpty()) {
             return null;
         }
-        Path file = keyFile(options);
+        Path file = keyFile(options.run, options.key);
         String before = taskOf(file);
         if (before != null) {
             return before;
@@ -86,8 +91,8 @@ public final class RegressionRequests {
     }
 
     /** run and key hold no '~'. */
-    private Path keyFile(RegressionOptions options) {
-        return dir.resolve(KEYS).resolve(options.run + "~" + options.key);
+    private Path keyFile(String run, String key) {
+        return dir.resolve(KEYS).resolve(run + "~" + key);
     }
 
     private static String taskOf(Path file) throws IOException {

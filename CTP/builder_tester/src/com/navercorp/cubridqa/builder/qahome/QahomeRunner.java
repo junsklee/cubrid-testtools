@@ -1,5 +1,6 @@
 package com.navercorp.cubridqa.builder.qahome;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -48,6 +49,10 @@ public final class QahomeRunner extends BuilderRun {
     private long startTime;
     private int mainId;
     private boolean imported;
+    /** How often this run stopped because QAHome did not have all its rows. */
+    private int gaps;
+    /** Restarts that may write what is missing; then the run is imported as it is. */
+    private static final int GAP_STARTS = 2;
     /** Failed cases that did not run alone, by the reason. */
     private final Map<String, Integer> notAlone = new LinkedHashMap<>();
     /** Rows decided before this start, written once the writer is ready. */
@@ -79,17 +84,20 @@ public final class QahomeRunner extends BuilderRun {
         }
         File conf = new File(args[args.length == 1 ? 0 : 1]);
         Outcome o;
+        BuilderRun run = null;
         try {
             RunnerConfig cfg = null;
             String cannot = null;
             try {
                 cfg = cancel ? null : RunnerConfig.load(conf, System.getenv());
+                if (!cancel && !rerun) cfg.checkColumns();
             } catch (IllegalArgumentException e) {
                 cannot = e.getMessage();
             }
             if (cannot != null) {
                 System.out.println("[runner] cannot start: " + cannot);
                 o = Outcome.NOT_STARTED;
+                if (!rerun) shortReport(conf, o, cannot);
             } else if (cancel) {
                 File dir = new File(RunnerConfig.stateRoot(conf, System.getenv()), args[2]);
                 o = cancel(new BuilderClient(RunnerConfig.builderUrl(conf)), dir, System.out) ? Outcome.DONE : Outcome.STOPPED;
@@ -97,16 +105,32 @@ public final class QahomeRunner extends BuilderRun {
                 o = new QahomeRerun(cfg, new BuilderClient(cfg.builderUrl), new File(args[2]), System.getenv(), Timing.of(cfg), System.out).run();
             } else {
                 QahomeDatabase database = QahomeDatabase.of(new File(System.getenv().getOrDefault("CTP_HOME", ".")), cfg.ctpConf());
-                o = new QahomeRunner(cfg, new BuilderClient(cfg.builderUrl), database, database, QahomeRunner::httpGet, Timing.of(cfg),
-                    System.out).run();
+                run = new QahomeRunner(cfg, new BuilderClient(cfg.builderUrl), database, database, QahomeRunner::httpGet, Timing.of(cfg),
+                    System.out);
+                o = run.run();
             }
         } catch (Throwable e) {
             // java's own exit code for this would be that of NOT_STARTED
             e.printStackTrace(System.out);
             o = Outcome.FAILED;
+            if (run == null && args.length == 1) shortReport(conf, o, String.valueOf(e));
         }
         System.out.println("[runner] " + o + " (exit " + o.code + ")");
         System.exit(o.code);
+    }
+
+    /** The report of a run that did not get as far as its own, for the mail. */
+    private static void shortReport(File conf, Outcome o, String why) {
+        String msg = System.getenv().getOrDefault("MSG_ID", "");
+        if (!msg.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")) return;
+        try {
+            File dir = new File(RunnerConfig.stateRoot(conf, System.getenv()), msg);
+            Files.createDirectories(dir.toPath());
+            Files.write(new File(dir, "report.txt").toPath(), ("Run of message " + msg + "\nOutcome: " + o + " (exit " + o.code + ")\nWhy: " + why + "\n")
+                .getBytes(StandardCharsets.UTF_8));
+        } catch (IOException | RuntimeException e) {
+            System.out.println("[runner] cannot write the report: " + e);
+        }
     }
 
     // ------------------------------------------------------------------ the run
@@ -115,9 +139,12 @@ public final class QahomeRunner extends BuilderRun {
     Outcome work() throws IOException, InterruptedException {
         opened(mainId > 0 ? ", shell_main " + mainId : "");
 
-        String problem = waitFor("a usable tester", this::refreshTesters);
-        if (problem != null && mainId == 0) {
-            return notStarted("no usable tester for " + minutes(timing.infraWaitMs) + ": " + problem);
+        String problem = null;
+        if (mainId == 0 || !state.finished()) {
+            problem = waitFor("a usable tester", this::refreshTesters);
+            if (problem != null && mainId == 0) {
+                return end(Outcome.STOPPED, "no usable tester for " + minutes(timing.infraWaitMs) + ": " + problem);
+            }
         }
         if (mainId == 0 && !excluded.isEmpty()) {
             // The suite's request names its testers once: one that comes a minute later would not take part
@@ -129,11 +156,13 @@ public final class QahomeRunner extends BuilderRun {
         if (mainId == 0) {
             problem = waitFor("the package", () -> builder.packageProblem(cfg.packageUrl));
             if (problem != null) {
-                return notStarted("the package " + cfg.packageUrl + " is not there: " + problem);
+                // the store says there is none, or it does not answer
+                return end(problem.startsWith("HTTP 4") ? Outcome.NOT_STARTED : Outcome.STOPPED,
+                    "the package " + cfg.packageUrl + " is not there: " + problem);
             }
             if (!state.planned()) {
                 String p = plan();
-                if (p != null) return notStarted(p);
+                if (p != null) return end(planRefused ? Outcome.NOT_STARTED : Outcome.STOPPED, p);
             }
             if (startTime == 0) {
                 startTime = System.currentTimeMillis();
@@ -149,7 +178,8 @@ public final class QahomeRunner extends BuilderRun {
                 }
             });
             if (problem != null) {
-                return notStarted(problem);
+                // The next start finds the row by its start time, should it be there after all
+                return end(Outcome.STOPPED, "QAHome's database is away: " + problem);
             }
             mainId = writer.mainId();
             append(new JSONObject().put("e", "main").put("mainId", mainId));
@@ -185,27 +215,40 @@ public final class QahomeRunner extends BuilderRun {
     private Outcome finish() throws IOException, InterruptedException {
         log("every case has its end: " + state.phases() + "; writing what is left (" + queue.pending() + ")");
         if (!queue.drain(timing.infraWaitMs)) {
-            log("QAHome's database took no write for " + minutes(timing.infraWaitMs) + " (" + queue.trouble() + "): stopping; run again to go on");
-            return Outcome.STOPPED;
+            return end(Outcome.STOPPED, "QAHome's database took no write for " + minutes(timing.infraWaitMs) + " (" + queue.trouble() + ")");
         }
         QahomeWriter.Counts[] counts = new QahomeWriter.Counts[1];
         String problem = waitFor("the counts", () -> {
             try {
                 counts[0] = writer.count();
+                if (!counts[0].consistent()) {
+                    log("the counters of shell_main do not match the rows (" + counts[0] + "): writing them again");
+                    writer.recount();
+                    counts[0] = writer.count();
+                }
                 return null;
             } catch (SQLException e) {
                 return "counting: " + e.getMessage();
             }
         });
         if (problem != null) {
-            log(problem + ": stopping; run again to go on");
-            return Outcome.STOPPED;
+            return end(Outcome.STOPPED, "QAHome's database is away: " + problem);
         }
         QahomeWriter.Counts c = counts[0];
         Map<String, String> notTested = state.notTested();
         List<String> problems = accounting(c, notTested);
         accountingProblems.addAll(problems);
-        String comment = comment(notTested, problems);
+        if (!problems.isEmpty() && gaps < GAP_STARTS) {
+            // The next start compares the rows with its ledger and writes what is missing. An import now would be for good.
+            append(new JSONObject().put("e", "gap").put("problems", new JSONArray(problems)));
+            return end(Outcome.STOPPED, "QAHome does not have every row of the run: " + problems);
+        }
+        int tested = c.passed + c.failed;
+        String tooFew = tested == 0 ? "no case could be tested"
+            : tested * 100L < (long) state.plannedCount() * cfg.importMinPercent
+                ? "only " + tested + " of " + state.plannedCount() + " cases could be tested, less than import_min_percent (" + cfg.importMinPercent + ")"
+                : null;
+        String comment = comment(notTested, problems, tooFew);
         if (!comment.isEmpty()) {
             problem = waitFor("shell_main.comment", () -> {
                 try {
@@ -216,14 +259,12 @@ public final class QahomeRunner extends BuilderRun {
                 }
             });
             if (problem != null) {
-                log(problem + ": stopping; run again to go on");
-                return Outcome.STOPPED;
+                return end(Outcome.STOPPED, "QAHome's database is away: " + problem);
             }
         }
         log("rows: " + c + (notTested.isEmpty() ? "" : "; not tested: " + notTested.size()) + (problems.isEmpty() ? "" : "; PROBLEMS: " + problems));
-        if (c.passed + c.failed == 0) {
-            log("no case could be tested: no import");
-            return Outcome.NOTHING_TESTED;
+        if (tooFew != null) {
+            return end(Outcome.NOTHING_TESTED, tooFew + ": no import" + (tested == 0 ? "" : "; to import the run all the same, call once: " + importCall()));
         }
         return importOnce();
     }
@@ -249,8 +290,11 @@ public final class QahomeRunner extends BuilderRun {
     }
 
     /** shell_main.comment: what a reader of the run must know; empty when nothing. ASCII (the column is ISO-8859-1). */
-    private String comment(Map<String, String> notTested, List<String> problems) {
+    private String comment(Map<String, String> notTested, List<String> problems, String tooFew) {
         StringBuilder b = new StringBuilder();
+        if (tooFew != null) {
+            b.append("NOT IMPORTED: ").append(tooFew).append('\n');
+        }
         if (!notTested.isEmpty()) {
             b.append(notTested.size()).append(" case(s) could not be tested (system faults, no row):\n");
             for (Map.Entry<String, String> e : notTested.entrySet()) {
@@ -270,61 +314,89 @@ public final class QahomeRunner extends BuilderRun {
         return s.length() <= 60_000 ? s : s.substring(0, 60_000) + "\n... (cut; the runner's report has all)";
     }
 
-    /** The import, exactly once: verify_main is asked before the call and after one without a clear answer. */
+    private String importCall() {
+        return cfg.importUrl.replace("<MAINID>", String.valueOf(mainId));
+    }
+
+    /** How far QAHome's import of the run is. */
+    private enum Import { NONE, BEGUN, THROUGH }
+
+    /**
+     * The import, once: verify_main tells before each call, and after one without a clear answer, whether it is there.
+     * As long as it is not, the call is repeated (QAHome may be restarting). QAHome itself refuses a second import.
+     */
     private Outcome importOnce() throws IOException, InterruptedException {
         if (imported) {
             log("imported before");
             return Outcome.IMPORTED;
         }
         if (cfg.importUrl.isEmpty()) {
-            log("feedback_notice_qahome_url is not set: no import");
-            return Outcome.IMPORT_FAILED;
+            return end(Outcome.IMPORT_FAILED, "feedback_notice_qahome_url is not set");
         }
-        Boolean[] there = new Boolean[1];
-        String problem = waitFor("verify_main", () -> {
+        long until = now() + timing.infraWaitMs;
+        long begun = 0;
+        String last = "";
+        while (true) {
+            Import there = null;     // null: the database does not say
+            boolean over = false;    // our own call was answered: that import is not at work any more
             try {
-                there[0] = inVerifyMain();
-                return null;
+                there = importState();
+                if (there == Import.NONE) {
+                    append(new JSONObject().put("e", "import").put("at", System.currentTimeMillis()));
+                    String answer;
+                    try {
+                        answer = importer.get(importCall());
+                        // not over: a gateway's 502 or 504, or QAHome's refusal while an earlier call is at work
+                        over = answer.matches("(?s)HTTP (200|500) .*") && !answer.contains("imported data exist");
+                    } catch (IOException e) {
+                        answer = "no answer: " + e.getMessage();
+                    }
+                    last = oneLine(answer);
+                    log("import " + importCall() + ": " + last);
+                    there = answer.contains("[Success]") ? Import.THROUGH : importState();
+                }
             } catch (SQLException e) {
-                return "reading verify_main: " + e.getMessage();
+                there = null;
+                last = "reading verify_main: " + e.getMessage();
+                log(last);
             }
-        });
-        if (problem != null) {
-            log(problem + ": stopping; run again to go on");
-            return Outcome.STOPPED;
-        }
-        if (!there[0]) {
-            String url = cfg.importUrl.replace("<MAINID>", String.valueOf(mainId));
-            append(new JSONObject().put("e", "import").put("at", System.currentTimeMillis()));
-            String answer;
-            try {
-                answer = importer.get(url);
-            } catch (IOException e) {
-                answer = "no answer: " + e.getMessage();
+            if (there == Import.THROUGH) {
+                break;
             }
-            log("import " + url + ": " + oneLine(answer));
-            try {
-                there[0] = answer.contains("[Success]") || inVerifyMain();
-            } catch (SQLException e) {
-                there[0] = false;
-                log("reading verify_main after the import: " + e.getMessage());
+            long pause = timing.importPauseMs;
+            if (there == Import.BEGUN) {
+                if (begun == 0) {
+                    begun = now();
+                    log("QAHome has begun with the import and is not through with it");
+                }
+                if (over || now() - begun >= timing.importMs) {
+                    return end(Outcome.IMPORT_FAILED, "QAHome's import stopped half-way" + (last.isEmpty() ? "" : " (" + last + ")")
+                        + ", its failure list is not complete: delete the row of verify_main with src_id " + mainId
+                        + " and src_tb 'shell_main' and its rows in verify_item, then call once: " + importCall());
+                }
+                pause = Math.min(pause, timing.importMs / 10);
+            } else if (now() >= until) {
+                return there == null ? end(Outcome.STOPPED, "QAHome's database is away: " + last)
+                    : end(Outcome.IMPORT_FAILED, "the import did not go through for " + minutes(timing.infraWaitMs) + " (" + last
+                        + "); call it by hand once: " + importCall());
+            } else {
+                pause = Math.min(pause, until - now());
             }
-            if (!there[0]) {
-                log("the import did not go through; call it by hand once: " + url);
-                return Outcome.IMPORT_FAILED;
-            }
+            Thread.sleep(Math.max(1, pause));
         }
         imported = true;
         append(new JSONObject().put("e", "imported").put("at", System.currentTimeMillis()));
         return Outcome.IMPORTED;
     }
 
-    private boolean inVerifyMain() throws SQLException {
+    /** QAHome's import writes its row of verify_main first, and num_new_fail there when all the failures are in. */
+    private Import importState() throws SQLException {
         try (Connection c = db.open();
-             PreparedStatement st = c.prepareStatement("select id from verify_main where src_id=? and src_tb='shell_main'")) {
+             PreparedStatement st = c.prepareStatement("select num_new_fail, id from verify_main where src_id=? and src_tb='shell_main'")) {
             st.setInt(1, mainId);
             try (ResultSet rs = st.executeQuery()) {
-                return rs.next();
+                if (!rs.next()) return Import.NONE;
+                return rs.getString(1) == null ? Import.BEGUN : Import.THROUGH;
             }
         }
     }
@@ -337,6 +409,7 @@ public final class QahomeRunner extends BuilderRun {
             case "start": startTime = e.getLong("startTime"); break;
             case "main": mainId = e.getInt("mainId"); break;
             case "imported": imported = true; break;
+            case "gap": gaps++; break;
             default: break;   // "import": an attempt; verify_main tells whether it went through
         }
     }
@@ -432,18 +505,14 @@ public final class QahomeRunner extends BuilderRun {
         if (queue != null) queue.close();
     }
 
-    private Outcome notStarted(String why) {
-        log("NOT STARTED: " + why + (mainId == 0 ? " (nothing was written to QAHome)" : ""));
-        return Outcome.NOT_STARTED;
-    }
-
     /** report.txt in the run's directory: what the run did, for the owner. */
     @Override
     void report(Outcome o) {
         StringBuilder b = new StringBuilder();
         b.append("Run ").append(cfg).append('\n');
         b.append("Outcome: ").append(o).append(" (exit ").append(o.code).append(")\n");
-        b.append("shell_main: ").append(mainId).append('\n');
+        if (why != null) b.append("Why: ").append(why).append('\n');
+        b.append("shell_main: ").append(mainId == 0 ? "none yet" : String.valueOf(mainId)).append('\n');
         if (state != null && state.planned()) {
             b.append("Planned: ").append(state.plannedCount()).append(" to run, ").append(state.skippedByMacro().size()).append(" skipped by macro, ")
                 .append(state.skippedByList().size()).append(" by the list\n");

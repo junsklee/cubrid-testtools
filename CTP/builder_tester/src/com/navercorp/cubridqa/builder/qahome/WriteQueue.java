@@ -24,7 +24,7 @@ public final class WriteQueue implements AutoCloseable {
 
     /** One write. Must be repeatable. */
     public interface Write {
-        /** @param failures how often this write has failed so far, and with what */
+        /** @param failures how often this write has failed while the database answered otherwise, and last with what */
         void run(int failures, SQLException last) throws SQLException;
     }
 
@@ -36,7 +36,10 @@ public final class WriteQueue implements AutoCloseable {
     private static final class Item {
         final String what;
         final Write write;
+        /** Failures while the database answered other statements: this write's own. */
         int failures;
+        /** All failures, those while the database was away too. */
+        int tries;
         SQLException last;
 
         Item(String what, Write write) {
@@ -161,7 +164,7 @@ public final class WriteQueue implements AutoCloseable {
                 notifyAll();
             }
             if (keep) {
-                pause(item.failures);
+                pause(item.tries);
             }
         }
     }
@@ -170,8 +173,8 @@ public final class WriteQueue implements AutoCloseable {
     private boolean attempt(Item item) {
         try {
             item.write.run(item.failures, item.last);
-            if (item.failures > 0) {
-                LOG.info("written after " + item.failures + " failures: " + item.what);
+            if (item.tries > 0) {
+                LOG.info("written after " + item.tries + " failures: " + item.what);
             }
             noTrouble();
             return true;
@@ -180,13 +183,13 @@ public final class WriteQueue implements AutoCloseable {
         } catch (RuntimeException e) {
             failed(item, new SQLException(e.toString(), e));
         }
-        if (item.failures < TRIES) {
-            return false;
-        }
         try {
             probe.check();
         } catch (SQLException e) {
             return false;       // the database is away: this write is not to blame
+        }
+        if (++item.failures < TRIES) {
+            return false;
         }
         LOG.severe("set aside, the database refuses it: " + item.what + ": " + item.last.getMessage());
         synchronized (this) {
@@ -197,13 +200,13 @@ public final class WriteQueue implements AutoCloseable {
     }
 
     private synchronized void failed(Item item, SQLException e) {
-        item.failures++;
+        item.tries++;
         item.last = e;
         if (trouble == null) {
             troubleSince = System.currentTimeMillis();
         }
         trouble = e.getMessage();
-        LOG.warning("write failed (" + item.failures + "): " + item.what + ": " + e.getMessage());
+        LOG.warning("write failed (" + item.tries + "): " + item.what + ": " + e.getMessage());
     }
 
     private synchronized void noTrouble() {

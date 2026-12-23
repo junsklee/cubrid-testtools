@@ -140,6 +140,14 @@ public final class BuilderClient {
         if ("error".equals(a.optString("status")) && !a.has("state")) {
             throw new Refused(a.optInt("code", 500), "/results: " + a.optString("message", cut(a)));
         }
+        try {
+            return page(a, taskId, after);
+        } catch (JSONException e) {
+            throw new IOException("/results of " + taskId + " is not as it should be (" + e.getMessage() + "): " + cut(a));
+        }
+    }
+
+    private static Page page(JSONObject a, String taskId, int after) throws IOException {
         JSONArray raw = a.getJSONArray("entries");
         int next = a.getInt("next");
         List<JSONObject> entries = new ArrayList<>();
@@ -167,7 +175,11 @@ public final class BuilderClient {
         if (nodes.isEmpty()) {
             return out;
         }
-        JSONObject t = ok(call("GET", "/testers?ips=" + enc(String.join(",", nodes)), null, readMs)).getJSONObject("testers");
+        JSONObject a = ok(call("GET", "/testers?ips=" + enc(String.join(",", nodes)), null, readMs));
+        JSONObject t = a.optJSONObject("testers");
+        if (t == null) {
+            throw new IOException("/testers answered without testers: " + cut(a));
+        }
         for (String n : nodes) {
             JSONObject h = t.optJSONObject(n);
             out.put(n, h != null ? h : new JSONObject().put("error", "the Builder did not ask it"));
@@ -177,12 +189,21 @@ public final class BuilderClient {
 
     /** POST /queue/remove: cancels a request; true when the Builder had it queued or running. */
     public boolean remove(String taskId) throws IOException {
-        JSONObject a = call("POST", "/queue/remove", new JSONObject().put("taskId", taskId), readMs);
+        return remove(new JSONObject().put("taskId", taskId));
+    }
+
+    /** The same for a request whose id is not known: the one that was sent under this run and key, if it arrived. */
+    public boolean removeKey(String run, String key) throws IOException {
+        return remove(new JSONObject().put("run", run).put("key", key));
+    }
+
+    private boolean remove(JSONObject which) throws IOException {
+        JSONObject a = call("POST", "/queue/remove", which, readMs);
         String status = a.optString("status");
         if ("error".equals(status) && a.optInt("code", 0) >= 500) {
             throw new Refused(a.optInt("code"), "/queue/remove: " + a.optString("message", cut(a)));
         }
-        return "cancelled".equals(status) || "removed".equals(status) || "ok".equals(status);
+        return status.startsWith("cancel") || "removed".equals(status) || "ok".equals(status);
     }
 
     /**

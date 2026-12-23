@@ -916,6 +916,14 @@ public class Builder {
                 JSONObject payload = new JSONObject(body);
                 taskId = payload.optString("taskId", "").trim();
 
+                if (taskId.isEmpty() && payload.has("key")) {
+                    // A regression runner whose answer got lost knows only what it sent
+                    taskId = regressions.known(payload.optString("run"), payload.optString("key"));
+                    if (taskId == null) {
+                        sendJsonResponse(exchange, 200, new JSONObject().put("status", "not_found"));
+                        return;
+                    }
+                }
                 if (taskId.isEmpty()) {
                     sendJsonResponse(exchange, 400, new JSONObject()
                         .put("status", "error")

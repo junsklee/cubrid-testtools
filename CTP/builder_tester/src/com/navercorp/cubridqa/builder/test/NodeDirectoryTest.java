@@ -21,6 +21,7 @@ public class NodeDirectoryTest {
         testEligibleNodesRequireHeadroom();
         testStaleSnapshotDiscardedOnLookup();
         testExactSlotAccounting();
+        testLargerThanTheNode();
 
         System.out.println("\n=== All NodeDirectoryTest tests passed! ===");
     }
@@ -105,6 +106,30 @@ public class NodeDirectoryTest {
         assert "node-idle".equals(eligible.get(0).getNodeId()) : "Idle node should be selected";
 
         System.out.println("  ✓ Saturated nodes excluded from eligibility");
+        System.out.println();
+    }
+
+    /** A regression case that needs more than a tester has goes to one that runs nothing; other tests do not. */
+    private static void testLargerThanTheNode() {
+        System.out.println("Test 5: A regression case larger than the node takes an idle one");
+
+        NodeDirectory directory = new NodeDirectory(Collections.emptyList(), 5, 60);
+        TestInstance.Builder large = TestInstance.builder()
+            .testKey("shell/a/cases/large.sh").commit("c").baseline("b").predictedDurationMs(1_000).predictedCpuPct(1_200.0).predictedMemMb(40_000.0);
+        TestInstance ordinary = large.build();
+        TestInstance regression = large.takesIdleNode(true).build();
+        directory.updateSnapshot("node-a", baseSnapshot("node-a").build());
+        assert directory.getEligibleNodes(ordinary).isEmpty() : "An ordinary test waits for a larger node, as before";
+        assert directory.getEligibleNodes(regression).size() == 1 : "A regression case may have the idle node";
+        assert directory.view(Collections.singletonList("node-a"), (n, t) -> true).getEligibleNodes(regression).size() == 1 : "Also through a request's view";
+        directory.updateSnapshot("node-a", baseSnapshot("node-a").runningTests(1).build());
+        assert directory.getEligibleNodes(regression).isEmpty() : "Not one that runs a test";
+        directory.updateSnapshot("node-a", baseSnapshot("node-a").build(), System.currentTimeMillis());
+        assert directory.getEligibleNodes(regression).size() == 1 : "Idle again";
+        directory.recordDispatch("node-a", regression);
+        assert directory.getEligibleNodes(regression).isEmpty() : "Nor one that was just given a test";
+
+        System.out.println("  ✓ Only an idle node takes it, and only a regression case");
         System.out.println();
     }
 

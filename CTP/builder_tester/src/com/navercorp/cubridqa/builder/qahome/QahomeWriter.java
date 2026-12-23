@@ -102,6 +102,8 @@ public final class QahomeWriter {
 
     private int mainId;
     private int planned;
+    /** shell_main.end_time: the end of the latest case written so far. */
+    private long lastEnd;
     /** Cases with a row in shell_items, and whether they passed. */
     private final Map<String, Boolean> recorded = new HashMap<>();
     /** Cases with a row in shell_retry_log. */
@@ -213,11 +215,28 @@ public final class QahomeWriter {
                     throw new LastPassException(e);
                 }
             }
-            updateCounters(t.conn, row);
+            // A case can be written long after it ran (its run alone was given up): the run does not end earlier for that
+            long end = Math.max(lastEnd, row.endTime);
+            updateCounters(t.conn, passed() + (row.passed ? 1 : 0), recorded.size() + 1, end, core || row.core);
             t.commit();
             recorded.put(row.caseFile, row.passed);
             core |= row.core;
+            lastEnd = end;
         }
+    }
+
+    /** Writes shell_main's counters once more, from the rows. */
+    public synchronized void recount() throws SQLException {
+        unsure = true;
+        try (Transaction t = new Transaction()) {
+            readIfUnsure(t.conn);
+            updateCounters(t.conn, passed(), recorded.size(), lastEnd == 0 ? run.startTime : lastEnd, core);
+            t.commit();
+        }
+    }
+
+    private int passed() {
+        return (int) recorded.values().stream().filter(p -> p).count();
     }
 
     /** {@code shell_main.comment}: what a reader of the run must know. */
@@ -300,13 +319,15 @@ public final class QahomeWriter {
         recorded.clear();
         firstFailures.clear();
         core = false;
-        try (PreparedStatement st = conn.prepareStatement("select executed_scenario from shell_main where main_id=?")) {
+        try (PreparedStatement st = conn.prepareStatement("select executed_scenario, end_time from shell_main where main_id=?")) {
             st.setInt(1, mainId);
             try (ResultSet rs = st.executeQuery()) {
                 if (!rs.next()) {
                     throw new SQLException("shell_main has no row " + mainId);
                 }
                 planned = rs.getInt(1);
+                Timestamp end = rs.getTimestamp(2);
+                lastEnd = end == null ? 0 : end.getTime();
             }
         }
         try (PreparedStatement st = conn.prepareStatement(
@@ -363,19 +384,17 @@ public final class QahomeWriter {
         }
     }
 
-    private void updateCounters(Connection conn, CaseRow row) throws SQLException {
-        int passed = (int) recorded.values().stream().filter(p -> p).count() + (row.passed ? 1 : 0);
-        int all = recorded.size() + 1;
-        Timestamp end = new Timestamp(row.endTime);
+    private void updateCounters(Connection conn, int passed, int all, long endTime, boolean hasCore) throws SQLException {
+        Timestamp end = new Timestamp(endTime);
         try (PreparedStatement st = conn.prepareStatement(
                 "update shell_main set success_num=?, fail_num=?, end_time=?, test_rate=?, success_rate=?, elapse_time=(?-start_time), test_error=? where main_id=?")) {
             st.setInt(1, passed);
             st.setInt(2, all - passed);
             st.setTimestamp(3, end);
             st.setFloat(4, planned <= 0 ? 0 : (float) all / (float) planned * 100);
-            st.setFloat(5, planned <= 0 ? 0 : (float) passed / (float) all * 100);
+            st.setFloat(5, planned <= 0 || all == 0 ? 0 : (float) passed / (float) all * 100);
             st.setTimestamp(6, end);
-            st.setString(7, core || row.core ? "Y" : "N");
+            st.setString(7, hasCore ? "Y" : "N");
             st.setInt(8, mainId);
             st.executeUpdate();
         }
@@ -494,6 +513,9 @@ public final class QahomeWriter {
             conn = connections.open();
             try {
                 conn.setAutoCommit(false);
+                // Not 9.3's default, which lets it read rows that are not committed: after a commit whose answer was
+                // lost, the row of the old transaction would count as written, and could still be rolled back.
+                conn.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             } catch (SQLException e) {
                 conn.close();
                 throw e;

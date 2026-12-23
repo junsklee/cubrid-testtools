@@ -30,6 +30,7 @@ public class TestInstance {
     // Heavy test classification
     private final TestProfile.HeavyClass heavyClass;
     private final TestProfile.DominantDimension dominantDim;
+    private final boolean takesIdleNode;
 
     private TestInstance(Builder builder) {
         this.testKey = builder.testKey;
@@ -49,6 +50,7 @@ public class TestInstance {
         this.confidence = builder.confidence;
         this.heavyClass = builder.heavyClass;
         this.dominantDim = builder.dominantDim;
+        this.takesIdleNode = builder.takesIdleNode;
     }
 
     public static Builder builder() {
@@ -146,6 +148,14 @@ public class TestInstance {
     }
 
     /**
+     * Whether this test may go to a tester that runs nothing, although its predicted demand is more than that tester
+     * has: idle is as good as it gets there, and the tester admits it by the same rule.
+     */
+    public boolean takesIdleNode() {
+        return takesIdleNode;
+    }
+
+    /**
      * Returns wait time in seconds since submission.
      */
     public long getWaitTimeSeconds() {
@@ -191,6 +201,7 @@ public class TestInstance {
         private double confidence = 0.0;
         private TestProfile.HeavyClass heavyClass = TestProfile.HeavyClass.NORMAL;
         private TestProfile.DominantDimension dominantDim = TestProfile.DominantDimension.NONE;
+        private boolean takesIdleNode;
 
         private Builder() {
         }
@@ -282,6 +293,11 @@ public class TestInstance {
 
         public Builder dominantDim(TestProfile.DominantDimension val) {
             this.dominantDim = val != null ? val : TestProfile.DominantDimension.NONE;
+            return this;
+        }
+
+        public Builder takesIdleNode(boolean val) {
+            this.takesIdleNode = val;
             return this;
         }
 

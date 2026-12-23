@@ -50,6 +50,8 @@ public final class RunnerConfig {
     public final boolean aloneTimeouts;
     public final int aloneBudgetMinutes;
     public final int infraWaitMinutes;
+    /** With a smaller share of the planned cases tested, the run is not imported. */
+    public final int importMinPercent;
     public final int maxPerTester;
     public final int aloneMaxPerTester;
     /** While failed cases run alone, tests at once on a tester, those of other requests included; 0: no limit. */
@@ -109,6 +111,7 @@ public final class RunnerConfig {
         aloneTimeouts = yes(p, "alone_timeouts", true);
         aloneBudgetMinutes = num(p, "alone_budget_minutes", 240, 0, 24 * 60);
         infraWaitMinutes = num(p, "infra_wait_minutes", 120, 1, 24 * 60);
+        importMinPercent = num(p, "import_min_percent", 50, 0, 100);
         maxPerTester = num(p, "max_per_tester", 0, 0, 1000);
         aloneMaxPerTester = num(p, "alone_max_per_tester", 1, 1, 1000);
         aloneTesterMaxTests = num(p, "alone_tester_max_tests", 4, 0, 1000);
@@ -242,6 +245,12 @@ public final class RunnerConfig {
 
     public Judge.Rules rules() {
         return new Judge.Rules(infraMaxTries, aloneTimeouts);
+    }
+
+    /** CUBRID cuts a value that is too long for its column without a word, and the run's row would not be found again. */
+    void checkColumns() {
+        if (build.length() > 40) throw new IllegalArgumentException("BUILD_ID has more than 40 characters (shell_main.test_build): " + build);
+        if (msgId.length() > 30) throw new IllegalArgumentException("MSG_ID has more than 30 characters (shell_main.msg_id): " + msgId);
     }
 
     public QahomeWriter.Run qahomeRun(long startTime) {

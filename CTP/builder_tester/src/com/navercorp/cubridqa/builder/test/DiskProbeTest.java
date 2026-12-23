@@ -20,9 +20,9 @@ public class DiskProbeTest {
             now += takes * 1_000_000L;
             if (during != null) during.run();
             if (fails != null) throw new IOException(fails);
-        }, "/work", 10_000, 200, 10_000, 4, () -> now);
+        }, "/work", 10_000, 200, 10_000, 4, 30 * 60_000L, () -> now);
 
-        check(p.problem() == null && !p.slow() && p.medianMs() == -1 && !p.holds(99, "t"), "before the first writes: nothing is known, nothing waits");
+        check(p.problem() == null && !p.slow() && p.medianMs() == -1 && !p.holds(99, "t", false), "before the first writes: nothing is known, nothing waits");
         probes(p, 5, 12, 7);
         check(p.medianMs() == 7 && !p.slow() && p.maxMsSince(0) == 12, "median 7 ms, longest 12 ms: " + p.health());
         long caseStart = now;
@@ -34,14 +34,29 @@ public class DiskProbeTest {
         probes(p, 900);
         check(!p.slow(), "one write of 900 ms is no slow disk");
         probes(p, 300, 250, 310, 400, 220, 260, 350);
-        check(p.slow() && !p.holds(3, "t") && p.holds(4, "t") && p.holds(28, "t"), "slow: no new case from the fourth on: " + p.health());
+        check(p.slow() && !p.holds(3, "t", false) && p.holds(4, "t", false) && p.holds(28, "t", false), "slow: no new case from the fourth on: " + p.health());
         now += 60_000_000_000L;
-        check(p.holds(4, "t") && p.health().getLong("pauses") == 1 && p.health().getLong("pausedMs") == 60_000, "one pause, a minute so far: " + p.health());
-        check(!p.holds(3, "t") && p.holds(4, "t") && p.health().getLong("pauses") == 1, "three run: the next one starts, still the same pause");
+        check(p.holds(4, "t", false) && p.health().getLong("pauses") == 1 && p.health().getLong("pausedMs") == 60_000, "one pause, a minute so far: " + p.health());
+        check(!p.holds(3, "t", false) && p.holds(4, "t", false) && p.health().getLong("pauses") == 1, "three run: the next one starts, still the same pause");
         probes(p, 10, 10, 10, 10, 10, 10, 10, 10);
         long paused = p.health().getLong("pausedMs");
         now += 60_000_000_000L;
-        check(!p.slow() && !p.holds(28, "t") && paused >= 60_000 && p.health().getLong("pausedMs") == paused, "fast again, the pause is over: " + p.health());
+        check(!p.slow() && !p.holds(28, "t", false) && paused >= 60_000 && p.health().getLong("pausedMs") == paused, "fast again, the pause is over: " + p.health());
+
+        // failed cases that run alone wait longer, however few tests run, but not for ever
+        check(!p.holds(0, "a", true), "fast: a case starts alone");
+        probes(p, 300, 300, 300, 300, 300, 300, 300);
+        check(p.holds(0, "a", true) && !p.holds(0, "t", false) && p.holds(4, "t", false), "slow: a case that runs alone waits, one of the suite does not");
+        now += 28L * 60_000_000_000L;
+        probes(p, 300);
+        check(p.holds(0, "a", true), "28 min later still");
+        now += 2L * 60_000_000_000L;
+        check(!p.holds(0, "a", true) && p.holds(4, "a", true), "after 30 min it starts all the same, when few tests run");
+        probes(p, 10, 10, 10, 10, 10, 10, 10, 10);
+        check(!p.holds(0, "a", true), "fast again");
+        probes(p, 300, 300, 300, 300, 300, 300, 300);
+        check(p.holds(0, "a", true) && p.health().getLong("pauses") == 3, "slow again: the 30 min start anew: " + p.health());
+        probes(p, 10, 10, 10, 10, 10, 10, 10, 10);
 
         // a stall: seen while the write waits, also by a case that started during it
         takes = 15_000;
@@ -66,12 +81,12 @@ public class DiskProbeTest {
         Path dir = Files.createTempDirectory("disk_probe_test");
         try {
             Path file = dir.resolve(".disk_probe_1");
-            DiskProbe real = new DiskProbe(file, 1, 200, 10_000, 4);
+            DiskProbe real = new DiskProbe(file, 1, 200, 10_000, 4, 0);
             real.start();
             for (int i = 0; i < 1000 && real.medianMs() < 0; i++) Thread.sleep(10);
             JSONObject h = real.health();
             check(h.getBoolean("ok") && h.getLong("syncMs") >= 0 && Files.size(file) <= 16 * 4096, "on this disk: " + h + ", " + Files.size(file) + " bytes");
-            DiskProbe gone = new DiskProbe(dir.resolve("not/there"), 1, 200, 10_000, 4);
+            DiskProbe gone = new DiskProbe(dir.resolve("not/there"), 1, 200, 10_000, 4, 0);
             gone.probe();
             check(gone.problem() != null && !gone.health().getBoolean("ok"), "no such directory: " + gone.problem());
         } finally {

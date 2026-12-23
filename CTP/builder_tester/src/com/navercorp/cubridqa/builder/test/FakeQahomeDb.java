@@ -112,6 +112,7 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
                         mine = copy(tables);
                         return null;
                     case "setAutoCommit":
+                    case "setTransactionIsolation":
                     case "close":
                         return null;
                     default:

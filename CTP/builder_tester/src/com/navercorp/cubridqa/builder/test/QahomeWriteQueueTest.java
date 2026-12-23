@@ -22,6 +22,7 @@ public class QahomeWriteQueueTest {
         System.out.println("=== QahomeWriteQueueTest ===\n");
         writesInOrder();
         outageOnlyDelays();
+        outageIsNotTheWrites();
         refusedWriteIsSetAside();
         setAsideGetsOneMoreChance();
         failureCountReachesTheWrite();
@@ -64,6 +65,29 @@ public class QahomeWriteQueueTest {
             check(q.drain(20_000), "when the database is back the queue empties");
             check(done.equals(Arrays.asList("a", "b")) && q.failed().isEmpty() && q.trouble() == null,
                     "in order, nothing lost, trouble over");
+        }
+    }
+
+    /** Failures during an outage are not the write's: after it, the write has all its tries. */
+    private static void outageIsNotTheWrites() throws Exception {
+        AtomicBoolean away = new AtomicBoolean(true);
+        AtomicInteger outage = new AtomicInteger();
+        List<Integer> own = Collections.synchronizedList(new ArrayList<Integer>());
+        CountDownLatch manyTries = new CountDownLatch(7);
+        try (WriteQueue q = new WriteQueue(() -> refuseIf(away.get()), 1L)) {
+            q.add("row", (failures, last) -> {
+                if (away.get()) {
+                    outage.incrementAndGet();
+                    manyTries.countDown();
+                    check(failures == 0, "a failure while the database is away is not counted: " + failures);
+                    refuseIf(true);
+                }
+                own.add(failures);
+                refuseIf(own.size() < 5);
+            });
+            check(manyTries.await(20, TimeUnit.SECONDS), "tried " + outage.get() + " times during the outage");
+            away.set(false);
+            check(q.drain(20_000) && q.failed().isEmpty() && own.size() == 5 && own.get(4) == 4, "then it is written at its own fifth try: " + own);
         }
     }
 
