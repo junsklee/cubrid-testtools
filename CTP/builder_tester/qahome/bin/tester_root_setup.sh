@@ -78,6 +78,12 @@ fi
 
 # ---------------------------------------------------------------- core files
 echo "Core files"
+# before the setting: when abrt-ccpp stops, it puts back the pattern from before its start
+if systemctl is-active -q abrt-ccpp 2>/dev/null || systemctl is-enabled -q abrt-ccpp 2>/dev/null; then
+    if [ "$mode" = check ]; then miss "abrt-ccpp off: it replaces kernel.core_pattern whenever it starts"
+    elif systemctl disable --now abrt-ccpp; then : > "$saved/abrt-ccpp"; did "abrt-ccpp stopped and disabled"
+    else fail "abrt-ccpp cannot be stopped"; fi
+else ok "abrt-ccpp is not active"; fi
 pattern=$(sysctl -n kernel.core_pattern); pid=$(sysctl -n kernel.core_uses_pid)
 if [ "$pattern" = core ] && [ "$pid" = 1 ]; then ok "kernel.core_pattern=core, kernel.core_uses_pid=1"
 elif [ "$mode" = check ]; then miss "kernel.core_pattern=core and kernel.core_uses_pid=1 (now: '$pattern', $pid)"
@@ -95,11 +101,6 @@ else
 fi
 later=$(ls /etc/sysctl.d /run/sysctl.d /usr/lib/sysctl.d 2>/dev/null | grep '\.conf$' | sort -u | awk -v f="$(basename "$sysctl_file")" '$0 > f')
 for f in $later; do grep -qs '^ *kernel\.core_pattern' {/etc,/run,/usr/lib}/sysctl.d/"$f" && miss "$f comes later and sets kernel.core_pattern too: remove the line there"; done
-if systemctl is-active -q abrt-ccpp 2>/dev/null || systemctl is-enabled -q abrt-ccpp 2>/dev/null; then
-    if [ "$mode" = check ]; then miss "abrt-ccpp off: it replaces kernel.core_pattern whenever it starts"
-    elif systemctl disable --now abrt-ccpp; then : > "$saved/abrt-ccpp"; did "abrt-ccpp stopped and disabled"
-    else fail "abrt-ccpp cannot be stopped"; fi
-else ok "abrt-ccpp is not active"; fi
 
 # ---------------------------------------------------------------- the account QAHome logs in to
 echo "The account $account (QAHome's crash analysis logs in to it by SSH)"
@@ -155,7 +156,7 @@ if [ -f "$cron_file" ] && grep -q " $account " "$cron_file"; then ok "$cron_file
 elif [ "$mode" = check ]; then miss "$cron_file: what the analysis unpacks belongs to $account, and nobody else deletes it"
 else
     keep "$cron_file"
-    printf '# QAHome shell regression: directories the crash analysis unpacked. The tester deletes the archives itself.\n15 5 * * * %s find %s -mindepth 1 -maxdepth 1 -type d -user %s -mtime +15 -exec rm -rf {} +\n' "$account" "$backup" "$account" > "$cron_file" \
+    printf '# QAHome shell regression: directories the crash analysis unpacked. The tester deletes the archives itself.\n15 5 * * * %s find %s -mindepth 1 -maxdepth 1 -type d -name "AUTO_*" -user %s -mtime +15 -exec rm -rf {} +\n' "$account" "$backup" "$account" > "$cron_file" \
         && did "$cron_file" || fail "$cron_file"
 fi
 if [ "$(id -u)" = 0 ] && command -v sshd > /dev/null; then

@@ -15,10 +15,10 @@ want() { if grep -qE -- "$2" <<< "$out"; then echo "ok: $1"; else echo "WRONG: $
 is() { if [ "$2" = "$3" ]; then echo "ok: $1"; else echo "WRONG: $1: '$2', not '$3'"; bad=1; fi; }
 stub() { printf '#!/bin/bash\n%s\n' "$2" > "/usr/local/bin/$1"; chmod 755 "/usr/local/bin/$1"; }
 export PATH=/usr/local/bin:$PATH
-mkdir -p /etc/cron.d /s; printf '%s\n' '|/usr/lib/systemd/systemd-coredump %P %u' > /s/kernel.core_pattern; echo 1 > /s/kernel.core_uses_pid
+mkdir -p /etc/cron.d /s; echo '|/usr/libexec/abrt-hook-ccpp %P' > /s/kernel.core_pattern; echo 1 > /s/kernel.core_uses_pid
 echo 'always [always] madvise never' | sed 's/^always //' > /s/thp; export QDR_THP=/s/thp
 stub sysctl 'case "$1" in -n) cat "/s/$2" ;; -q) echo "${3#*=}" > "/s/${3%%=*}"; echo "$3" >> /s/sysctl.log ;; esac'
-stub systemctl 'case "$*" in "is-active -q firewalld") [ -e /s/firewalld ] ;; *" -q abrt-ccpp") [ -e /s/abrt ] ;; "disable --now abrt-ccpp") rm -f /s/abrt ;; "enable --now abrt-ccpp") : > /s/abrt ;; *) exit 1 ;; esac'
+stub systemctl 'case "$*" in "is-active -q firewalld") [ -e /s/firewalld ] ;; *" -q abrt-ccpp") [ -e /s/abrt ] ;; "disable --now abrt-ccpp") rm -f /s/abrt; echo "|/usr/lib/systemd/systemd-coredump %P %u" > /s/kernel.core_pattern ;; "enable --now abrt-ccpp") : > /s/abrt; echo "|/usr/libexec/abrt-hook-ccpp %P" > /s/kernel.core_pattern ;; *) exit 1 ;; esac'
 stub firewall-cmd 'case "$*" in *--query-rich-rule=*) [ -e /s/rule ] ;; *--query-port=*) exit 1 ;; *--add-rich-rule=*) echo "$*" > /s/rule ;; *--remove-rich-rule=*) rm /s/rule ;; esac'
 stub timedatectl 'echo NTPSynchronized=yes'
 stub docker 'case "$1" in --version) echo "Docker version 26" ;; info) echo / ;; esac'
@@ -31,7 +31,7 @@ s=/q/bin/tester_root_setup.sh
 
 out=$($s check --tester-user jun2 2>&1); rc=$?
 is "check: something is missing" $rc 1
-want "check: the core setting" "MISSING  kernel.core_pattern=core .*systemd-coredump"
+want "check: the core setting" "MISSING  kernel.core_pattern=core .*abrt-hook-ccpp"
 want "check: abrt-ccpp" "MISSING  abrt-ccpp off"
 want "check: the account" "MISSING  user shell"
 want "check: the command to run" "As root: .* apply --account shell --tester-user jun2 --port 8090"
@@ -54,8 +54,9 @@ out=$($s check --tester-user jun2 2>&1)
 is "check: only what this container cannot have" "$(grep MISSING <<< "$out" | grep -v 'GB free\|of swap')" ""
 
 mkdir -p /home/shell/ERROR_BACKUP/AUTO_old; chown shell /home/shell/ERROR_BACKUP/AUTO_old; touch -d '20 days ago' /home/shell/ERROR_BACKUP/AUTO_old; su shell -c 'mkdir /home/shell/ERROR_BACKUP/AUTO_new'
+su shell -c 'mkdir -m 755 ~shell/ERROR_BACKUP/.regression && touch -d "20 days ago" ~shell/ERROR_BACKUP/.regression'
 su shell -c "$(sed -n 's/^15 5 \* \* \* shell //p' /etc/cron.d/qahome-regression)"
-is "the nightly clean-up takes old directories only" "$(ls /home/shell/ERROR_BACKUP)" AUTO_new
+is "the nightly clean-up takes old unpacked archives only" "$(ls -A /home/shell/ERROR_BACKUP | LC_ALL=C sort | tr '\n' ' ')" ".regression AUTO_new "
 
 out=$($s apply --new-tester --builder 10.1.2.3 --port 8091 < /dev/null 2>&1)
 want "a new tester: huge pages" "done     huge pages: madvise \(was always\)"
@@ -65,7 +66,7 @@ want "a new tester: the account runs the tester" "done     shell is in the group
 
 out=$($s undo 2>&1); rc=$?
 is "undo" $rc 0
-is "the core setting as before" "$(cat /s/kernel.core_pattern)" '|/usr/lib/systemd/systemd-coredump %P %u'
+is "the core setting as before" "$(cat /s/kernel.core_pattern)" '|/usr/libexec/abrt-hook-ccpp %P'
 is "huge pages as before" "$(cat /s/thp)" always
 is "abrt-ccpp again, no rule, no files" "$(ls /s/abrt /s/rule /etc/sysctl.d/99-zz* /etc/tmpfiles.d/qahome* /etc/cron.d/qahome* 2>/dev/null)" /s/abrt
 is "the account stays" "$(id -un shell)" shell
