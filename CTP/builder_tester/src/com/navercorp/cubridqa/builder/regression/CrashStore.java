@@ -231,7 +231,7 @@ public final class CrashStore {
             Files.delete(Files.createTempFile(own, "probe", null));
             Files.delete(Files.createTempFile(dir, ".probe", null));
         } catch (IOException | SecurityException e) {
-            problem = "cannot write to " + dir + ": " + e;
+            problem = "cannot write to " + dir + ": " + String.valueOf(e).replaceAll("probe\\d+", "probe");   // the same words at every look
             return;
         }
         if (indexRead) {

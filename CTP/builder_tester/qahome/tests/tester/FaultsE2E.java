@@ -128,6 +128,7 @@ public class FaultsE2E extends LabClient {
         check(containers(1).contains(c), "its container runs on without it: " + containers(1));
         lab("tester", "start", "1");
         check(!containers(1).contains(c), "the restarted tester removes it: " + containers(1));
+        check(read(new File(lab, "log/tester1.log")).contains(" left behind: " + c), "and names it in its log");
         r.end("a tester restarted");
         check(ran(c) == 2, "its case " + caseOf(c) + " ran again: " + asked());
         check(r.faults(1) >= 1 && !r.line("System fault").contains("another process"),

@@ -211,15 +211,19 @@ public final class RegressionExecutor {
     public boolean removeLeftovers(Logger log) {
         try {
             String text = DockerCtl.output(60, Arrays.asList("docker", "ps", "-a", "--filter", "label=" + INSTANCE_LABEL + "=" + instance,
-                "--format", "{{.ID}} {{.Label \"" + PROCESS_LABEL + "\"}}"));
+                "--format", "{{.ID}} {{.Label \"" + PROCESS_LABEL + "\"}} {{.Names}}"));
             List<String> rm = new ArrayList<>(Arrays.asList("docker", "rm", "-f"));
+            List<String> names = new ArrayList<>();   // with the cases' names: after a crash of the host, what ran then
             for (String line : text.split("\n")) {
                 String[] w = line.trim().split("\\s+");
-                if (!w[0].isEmpty() && !(w.length > 1 && process.equals(w[1]))) rm.add(w[0]);
+                if (!w[0].isEmpty() && !(w.length > 1 && process.equals(w[1]))) {
+                    rm.add(w[0]);
+                    names.add(w[w.length - 1]);
+                }
             }
             if (rm.size() > 3) {
                 DockerCtl.output(120, rm);
-                log.warning("Removed " + (rm.size() - 3) + " regression container(s) an earlier run of this tester left behind");
+                log.warning("Removed " + names.size() + " regression container(s) an earlier run of this tester left behind: " + String.join(", ", names));
             }
         } catch (IOException e) {
             log.warning("Could not remove the regression containers left behind: " + e.getMessage());

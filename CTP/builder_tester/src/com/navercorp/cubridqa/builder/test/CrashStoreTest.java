@@ -484,6 +484,7 @@ public class CrashStoreTest {
         }
         dir.toFile().setWritable(false);
         check(System.getProperty("user.name").equals("root") || s.problem().contains("cannot write to " + dir), "without the right to write: " + s.problem());
+        check(String.valueOf(s.problem()).equals(String.valueOf(s.problem())), "in the same words each time: " + s.problem());
         dir.toFile().setWritable(true);
         check(s.problem() == null, "with it again: " + s.problem());
     }
