@@ -111,6 +111,10 @@ public class HealthHandler implements HttpHandler {
         response.put("status", "healthy");
         response.put("code", new JSONObject().put("fingerprint", BuildStamp.fingerprint())
             .put("built", BuildStamp.built()).put("startedAt", BuildStamp.startedAt()));
+        // Whether this tester can run the cases of a regression run, and how QAHome reaches its crashes
+        if (testOrchestrator != null && testOrchestrator.getRegressionExecutor() != null) {
+            response.put("regression", testOrchestrator.getRegressionExecutor().health());
+        }
 
         // Concurrency
         int runningTests = testOrchestrator != null ? testOrchestrator.getRunningTestCount() : 0;

@@ -193,6 +193,10 @@ public class TestOrchestrator {
 
     private volatile com.navercorp.cubridqa.builder.exec.RegressionExecutor regressionExecutor;
 
+    public com.navercorp.cubridqa.builder.exec.RegressionExecutor getRegressionExecutor() {
+        return regressionExecutor;
+    }
+
     /** Executor for the cases of a regression run (docs/QAHOME_REGRESSION.md). */
     public void setRegressionExecutor(com.navercorp.cubridqa.builder.exec.RegressionExecutor executor) {
         this.regressionExecutor = executor;

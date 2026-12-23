@@ -114,6 +114,56 @@ public final class RegressionExecutor {
         }
     }
 
+    /**
+     * What /health says of this tester for regression runs: the account QAHome's crash links name,
+     * whether a crashing case leaves a core file where CTP's check finds it, and the free disk space.
+     */
+    public JSONObject health() {
+        String pattern;
+        try {
+            pattern = new String(Files.readAllBytes(Paths.get("/proc/sys/kernel/core_pattern")), StandardCharsets.UTF_8).trim();
+        } catch (IOException e) {
+            pattern = null;
+        }
+        String coreProblem = coreSettingProblem(pattern);
+        long freeMb = -1;
+        try {
+            freeMb = Files.getFileStore(Paths.get(config.getWorkDir())).getUsableSpace() / MB;
+        } catch (IOException | SecurityException ignore) {
+            // unknown
+        }
+        return new JSONObject()
+            .put("tester", instance)
+            .put("address", new JSONObject().put("host", sshHost(config)).put("port", config.getRegressionSshPort())
+                .put("user", config.getRegressionSshUser()))
+            .put("cores", new JSONObject().put("ok", coreProblem == null).put("pattern", pattern == null ? "" : pattern)
+                .put("problem", coreProblem == null ? "" : coreProblem))
+            .put("workDirFreeMb", freeMb)
+            .put("diskFreeMinMb", config.getRegressionDiskFreeMinMb())
+            .put("diskOk", freeMb < 0 || freeMb >= config.getRegressionDiskFreeMinMb());
+    }
+
+    /**
+     * Why a crash under kernel.core_pattern leaves no core file that CTP's check finds (it looks for
+     * "core*" files under $CUBRID, init_path and the case's directory), or null. Needs root to change:
+     * kernel.core_pattern=core (docs/QAHOME_REGRESSION.md, section 8).
+     */
+    public static String coreSettingProblem(String pattern) {
+        if (pattern == null) {
+            return "kernel.core_pattern cannot be read";
+        }
+        if (pattern.startsWith("|")) {
+            return EnvScriptFactory.coreFilesHiddenReason(pattern);
+        }
+        if (pattern.contains("/")) {
+            return "kernel.core_pattern writes core files to " + pattern + ", where CTP's check does not look";
+        }
+        if (!pattern.startsWith("core")) {
+            return "kernel.core_pattern names core files " + pattern + "; CTP's check looks for core*";
+        }
+        return null;
+    }
+
     public TestResult execute(TestRequest request, Path workDir, Logger log) {
         long startNs = System.nanoTime();
         RegressionAnswer a = new RegressionAnswer();

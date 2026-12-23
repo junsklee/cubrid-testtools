@@ -187,6 +187,16 @@ public class RegressionTesterTest {
             SafeIo.deleteDirectory(dir.toFile());
         }
         check(RegressionHealth.vmstatOomKills() >= -1, "vmstat read");
+
+        // The host setting that decides whether a crash leaves a core file CTP's check finds
+        check(com.navercorp.cubridqa.builder.exec.RegressionExecutor.coreSettingProblem("core") == null, "core");
+        check(com.navercorp.cubridqa.builder.exec.RegressionExecutor.coreSettingProblem("core.%e.%p") == null, "core.%e.%p");
+        check(com.navercorp.cubridqa.builder.exec.RegressionExecutor.coreSettingProblem(
+            "|/usr/lib/systemd/systemd-coredump %P %u").contains("systemd-coredump"), "a pipe hides cores");
+        check(com.navercorp.cubridqa.builder.exec.RegressionExecutor.coreSettingProblem("/var/crash/core.%p").contains("does not look"),
+            "an absolute path hides cores");
+        check(com.navercorp.cubridqa.builder.exec.RegressionExecutor.coreSettingProblem("%e.dump").contains("core*"), "other names");
+        check(com.navercorp.cubridqa.builder.exec.RegressionExecutor.coreSettingProblem(null) != null, "unreadable");
     }
 
     // ------------------------------------------------------------------ answer
