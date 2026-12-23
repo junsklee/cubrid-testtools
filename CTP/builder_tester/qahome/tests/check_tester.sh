@@ -105,9 +105,10 @@ case "$mode" in
         put qdr_gone_inside write_ok "$core" 'cubrid server stop qdrdb' 'cubrid deletedb qdrdb' 'echo the case goes on' 'sleep 600'
         # the first one, so that a full archive is written: that takes seconds
         put qdr_gone_after write_ok "$core" 'head -c 400M /dev/urandom > $CUBRID/fill'
-        # a log volume that is none: the server does not start, and CTP's cubrid wrapper backs that up
-        put qdr_gone_start write_ok 'cubrid server stop qdrdb' 'dd if=/dev/zero of=qdrdb_lgat bs=1M count=1 conv=notrunc' \
-            'cubrid server start qdrdb' 'echo the case goes on' 'sleep 600'
+        # a log volume that is none: the server does not start, and CTP's cubrid wrapper backs that up. Only without the empty line
+        # in its list of failures to ignore: with that line grep -f takes every failure for one of them
+        put qdr_gone_start write_ok 'sed -i "/^$/d" $init_path/recovery_ignore_item.conf' 'cubrid server stop qdrdb' \
+            'dd if=/dev/zero of=qdrdb_lgat bs=1M count=1 conv=notrunc' 'cubrid server start qdrdb' 'echo the case goes on' 'sleep 600'
         put qdr_killed_check write_ok "$core" '(until grep -qs "did not finish" /workspace/regression/result; do sleep 0.01; done; pkill -9 -f crash_check.sh) &'
         put qdr_excluded write_ok "$core"
         put qdr_gdb write_ok "$core" "$gdb"
