@@ -572,7 +572,8 @@ public class FaultsE2E extends LabClient {
         }
     }
 
+    /** An empty one does not count: a tester killed just before it began with a case leaves it to the daily sweep. */
     static String caseDirs() throws Exception {
-        return sh("bash", "-c", "ls -d " + lab + "/tester[12]/work/test_* 2>/dev/null || true").trim();
+        return sh("bash", "-c", "find " + lab + "/tester[12]/work -mindepth 1 -maxdepth 1 -name 'test_*' ! -empty 2>/dev/null || true").trim();
     }
 }

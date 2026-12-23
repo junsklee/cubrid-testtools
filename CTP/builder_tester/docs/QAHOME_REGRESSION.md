@@ -266,7 +266,8 @@ fault** in the answer, and the runner sends the case elsewhere.
 - **What is left behind.** A tester that starts, once it has its port, removes the containers and work directories
   that an earlier process of the same instance left (instances share Docker, so only its own). Its log names their
   cases: after a crash of the host, what ran then. Whose a directory is stands in a file beside the case's files, written
-  first and deleted last: whenever a tester is killed, the next one knows what is left. A container that Docker
+  first and deleted last: whenever a tester is killed, the next one knows what is left (but for an empty directory,
+  which goes with the daily sweep). A container that Docker
   does not remove within 5 minutes, or a directory that cannot be removed, no longer holds its case's slot: the tester
   answers, and tries again every 10 minutes.
 - **CTP** comes from the repository at the commit the Builder fixed for the request (`shell_ctp_from_repo`), whatever
