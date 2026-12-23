@@ -27,7 +27,9 @@ bash "$here/lab.sh" build "$QDR_BUILD" "$QDR_ENGINE" "$QDR_PACKAGES"
 bash "$here/lab.sh" builder start
 bash "$here/lab.sh" tester start 1
 bash "$here/lab.sh" tester start 2
-bash "$here/lab.sh" conf testers=127.0.0.1:18191,127.0.0.1:18192 case_timeout_minutes=1 lease_minutes=5 infra_wait_minutes=5 tester_wait_minutes=1
+limit=1   # for "hang"; the crash of a debug build takes most of a minute on a busy machine
+[ "$category" = shell ] || limit=2
+bash "$here/lab.sh" conf testers=127.0.0.1:18191,127.0.0.1:18192 case_timeout_minutes=$limit lease_minutes=5 infra_wait_minutes=5 tester_wait_minutes=1
 cp=$(cat "$lab/classes/bt.cp"):$lab/ctp/common/lib/cubrid_jdbc.jar
 mkdir -p "$lab/e2e" "$lab/pages"
 javac -nowarn -encoding UTF-8 -cp "$cp" -d "$lab/e2e" "$here"/tester/{EndToEnd,LabClient,FakeTester}.java

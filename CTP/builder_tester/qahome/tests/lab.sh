@@ -179,6 +179,7 @@ use_docker=false
 max_concurrent_requests=4
 ctp_sql_repo=file://$lab/git/cubrid-testtools.git
 regression_tester_lost_seconds=20
+regression_tester_rest_seconds=10
 CONF
     lab_java tables
     echo "lab in $lab"

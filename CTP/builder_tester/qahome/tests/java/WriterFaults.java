@@ -19,7 +19,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Breaks the connection at every single step of writing a run, before and after the step took effect, and
- * looks whether the rows are still the ones an undisturbed run writes.
+ * looks whether the rows are still the ones an undisturbed run writes. Then locks: a transaction the server still has
+ * after its connection was lost, and a row that somebody else holds.
  */
 public final class WriterFaults {
 
@@ -102,6 +103,7 @@ public final class WriterFaults {
             }
         }
         bad += refusedValue(db);
+        bad += locks();
         System.out.println(bad == 0 ? "EQUAL for all " + 2 * steps + " breaks" : "DIFFERENT: " + bad);
         System.exit(bad == 0 ? 0 : 1);
     }
@@ -180,5 +182,66 @@ public final class WriterFaults {
         boolean ok = drained && failed.size() == 1 && c.passed == 2 && c.consistent();
         System.out.println((ok ? "ok" : "DIFFERENT") + " refused value: " + failed.size() + " named, " + c);
         return ok ? 0 : 1;
+    }
+
+    /**
+     * The connection is lost at a commit, and the server rolls that transaction back only 1.5 s later: until then
+     * others could read its row, and take it for written. Then somebody holds the run's row of shell_main for 3 s.
+     * Statements end after 2 s here (QahomeDatabase: 120).
+     */
+    private static int locks() throws Exception {
+        reset();
+        QahomeDatabase quick = new QahomeDatabase(new File(System.getProperty("ctp.home"), "common/lib/cubrid_jdbc.jar"),
+                Db.URL + "?charset=utf-8&queryTimeout=2", "dba", "");
+        AtomicInteger commits = new AtomicInteger();
+        QahomeWriter.Connections losing = () -> {
+            Connection real = quick.open();
+            boolean[] lost = {false};
+            return (Connection) Proxy.newProxyInstance(WriterFaults.class.getClassLoader(), new Class<?>[] {Connection.class}, (p, m, a) -> {
+                if (lost[0]) {
+                    return null;   // rollback and close do not reach the server any more
+                }
+                if (m.getName().equals("commit") && commits.incrementAndGet() == 3) {
+                    lost[0] = true;
+                    Thread t = new Thread(() -> {
+                        try {
+                            Thread.sleep(1_500);
+                            real.close();
+                        } catch (InterruptedException | SQLException e) {
+                            System.out.println("closing the lost connection: " + e);
+                        }
+                    });
+                    t.start();
+                    throw new SQLException("connection lost (test)");
+                }
+                return Breaker.call(real, m, a);
+            });
+        };
+        QahomeWriter w = new QahomeWriter(losing, new QahomeWriter.Run(BUILD, "shell", "linux", "64bits", "fault-test", 1_789_999_000_000L));
+        String problem = "";
+        try (WriteQueue q = new WriteQueue(quick, 1)) {
+            q.add("create", (n, e) -> w.create(3, new ArrayList<>(), new ArrayList<>()));   // the first commit
+            add(q, w, row("a", "a-1 : OK", 0));
+            add(q, w, row("b", "b-1 : OK", 0));                                             // the third one, lost
+            if (!q.drain(20_000)) problem += "the rows after a lost commit are not written: " + q.trouble() + "; ";
+            Thread.sleep(1_600);   // the lost transaction is rolled back by now, whatever the writer thought
+            QahomeWriter.Counts c = w.count();
+            if (c.passed != 2 || !c.consistent()) problem += "after a lost commit: " + c + "; ";
+            try (Connection held = Db.open()) {
+                held.setAutoCommit(false);
+                try (PreparedStatement st = held.prepareStatement("update shell_main set comment='held' where main_id=" + w.mainId())) {
+                    st.executeUpdate();
+                }
+                add(q, w, row("d", "d-1 : NOK", 0));
+                Thread.sleep(3_000);
+                if (q.pending() != 1 || q.trouble() == null) problem += "a held row does not show: " + q.pending() + " " + q.trouble() + "; ";
+                held.rollback();
+            }
+            if (!q.drain(20_000) || !q.failed().isEmpty()) problem += "not written after the lock: " + q.trouble() + " " + q.failed() + "; ";
+        }
+        QahomeWriter.Counts c = w.count();
+        if (c.passed != 2 || c.failed != 1 || !c.consistent()) problem += "in the end: " + c;
+        System.out.println(problem.isEmpty() ? "ok locks: a lost transaction the server still has, and a held row: " + c : "DIFFERENT locks: " + problem);
+        return problem.isEmpty() ? 0 : 1;
     }
 }

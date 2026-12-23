@@ -2,7 +2,7 @@
 # Checks the QAHome writer against CTP on a local database (make_qaresu.sh made it).
 #
 #   check_writer.sh ctp       the same results through CTP's FeedbackDB and through the writer: equal in every column?
-#   check_writer.sh faults    lost connections and lost answers at every statement: no row lost, none twice?
+#   check_writer.sh faults    lost connections and lost answers at every statement, locks: no row lost, none twice?
 #   check_writer.sh replay    real finished runs (QDR_SAMPLES/run_*.jsonl) through the writer: equal to CTP's rows?
 #   check_writer.sh import    a local QAHome imports the replayed runs: same failures, same new/old marks as production?
 #   check_writer.sh pages     its pages for these runs: Function tab, failure list, case pages, crash links as in the rows?
