@@ -5,6 +5,7 @@ import com.navercorp.cubridqa.builder.tester.SafeIo;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -13,7 +14,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Handler;
 import java.util.logging.Level;
+import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 /**
@@ -51,6 +54,7 @@ public class CrashStoreTest {
             new CrashStoreTest(root).snapshots();
             new CrashStoreTest(root).names();
             new CrashStoreTest(root).fullDisk();
+            new CrashStoreTest(root).tooLittleToDelete();
             new CrashStoreTest(root).retention();
             new CrashStoreTest(root).restart();
             new CrashStoreTest(root).lostArchives();
@@ -121,8 +125,15 @@ public class CrashStoreTest {
 
     /** Its container wrote the archive and is gone. */
     private Case done(CrashStore store, Case c) throws IOException {
-        Files.write(work.resolve(c.claim.name + ".tar.gz"), "archive".getBytes(StandardCharsets.UTF_8));
+        archive(work, c.claim.name);
         return gone(store, c);
+    }
+
+    /** 1 GB by its size, nothing on the disk. */
+    private static void archive(Path dir, String name) throws IOException {
+        try (RandomAccessFile f = new RandomAccessFile(dir.resolve(name + ".tar.gz").toFile(), "rw")) {
+            f.setLength(GB);
+        }
     }
 
     private Case gone(CrashStore store, Case c) {
@@ -263,20 +274,55 @@ public class CrashStoreTest {
         // what is being written counts although it is not on the disk yet
         Case b = crash(s, "going", "/opt/cubrid/core.1", "h()");
         check(!b.claim.full && b.claim.reason.contains("no room on the disk"), "no room for a second one: " + b.claim.reason);
-        check(!archives().contains(old2.name + ".tar.gz") && archives().contains(going.name + ".tar.gz"), "a running run's archives stay: " + archives());
+        check(archives().contains(old2.name + ".tar.gz") && archives().contains(going.name + ".tar.gz"), "a running run's archives stay: " + archives());
         done(s, a);
         done(s, b);
         check(b.crash.getString("kept").equals("stacks") && !b.crash.has("links"), "stacks, and no first archive to open: " + b.crash);
         check(b.text.contains("'/opt/cubrid/core.1', '" + b.claim.name + "'"), "its link stays on its own archive");
-        disk.set(10 * GB);
+        disk.set(23 * GB);
         s.sweep();
-        check(archives().size() == 3, "below the floor a running run keeps its archives: " + archives());
+        check(archives().size() == 3 && !archives().contains(old2.name + ".tar.gz"), "below the floor the finished run's last one goes: " + archives());
+        disk.set(20 * GB);
+        s.sweep();
+        check(archives().size() == 3, "a running run keeps its archives: " + archives());
         now.addAndGet(4 * HOUR);
         s.sweep();
         check(archives().isEmpty(), "a finished one does not: " + archives());
         disk.set(500 * GB);
         Case c = crash(s, "going", "/opt/cubrid/core.1", "f()");
         check(c.claim.full, "nothing left of the first ones: the next is a first one");
+    }
+
+    /** Deleting for space makes sense only where it reaches the floor: a suite takes more than all archives have. */
+    private void tooLittleToDelete() throws Exception {
+        List<String> said = new ArrayList<>();
+        Logger log = Logger.getAnonymousLogger();
+        log.setUseParentHandlers(false);
+        log.addHandler(new Handler() {
+            @Override public void publish(LogRecord r) { if (r.getLevel() == Level.WARNING) said.add(r.getMessage()); }
+            @Override public void flush() { }
+            @Override public void close() { }
+        });
+        CrashStore s = new CrashStore(dir, "8090", 15, 20 * GB, p -> disk.get() - archives().size() * GB, now::get, log);
+        for (int i = 0; i < 4; i++) done(s, crash(s, "old", "/opt/cubrid/core.1", "f" + i + "()"));
+        now.addAndGet(4 * HOUR);
+        done(s, crash(s, "going", "/opt/cubrid/core.1", "f()"));
+        disk.set(20 * GB);   // 15 free, 19 with the four gone
+        for (int i = 0; i < 3; i++) s.sweep();
+        check(archives().size() == 5, "nothing goes when all of it is too little: " + archives());
+        check(said.size() == 1 && said.get(0).equals("Free disk space is 15360 MB, 20480 MB are wanted; the 4 crash archives of finished runs have only 4096 MB and stay"),
+            "said once: " + said);
+        Case a = crash(s, "going", "/opt/cubrid/core.1", "g()");
+        check(!a.claim.full && a.claim.reason.contains("no room on the disk") && archives().size() == 5, "nor for a new one: " + a.claim.reason);
+        disk.set(23 * GB);   // 18 free: two are enough
+        s.sweep();
+        check(archives().size() == 3 && said.size() == 1, "as many go as it takes: " + archives());
+        disk.set(5 * GB);
+        s.sweep();
+        check(said.size() == 2, "short again: said again");
+        now.addAndGet(16 * DAY);
+        s.sweep();
+        check(archives().isEmpty(), "old ones go all the same");
     }
 
     private void retention() throws Exception {

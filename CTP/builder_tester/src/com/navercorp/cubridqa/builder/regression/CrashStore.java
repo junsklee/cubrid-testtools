@@ -37,8 +37,8 @@ import java.util.regex.Pattern;
  *
  * <p>A container in which CTP's check found a crash asks what to keep ({@link #ask}, through CaseCrashes). Per
  * run, the first crashes with a SUMMARY are kept as CTP keeps them; repeats keep their stacks, and the link QAHome
- * shows for them opens the first archive ({@link #finish}). Archives go after {@code keepDays}, the oldest sooner when the
- * free disk space is below its floor, but none of a run that is still going ({@link #sweep}).
+ * shows for them opens the first archive ({@link #finish}). Archives go after {@code keepDays}, the oldest sooner when that
+ * brings the free disk space back above its floor, but none of a run that is still going ({@link #sweep}).
  *
  * <p>Only archives named in the store's own index are ever deleted: whatever else is in the directory is not
  * the store's. Everything the store needs after a restart is in {@code .regression} in that directory. Nothing
@@ -150,6 +150,7 @@ public final class CrashStore {
     /** run|key -> names of the full archives being written now */
     private final Map<String, List<String>> writing = new HashMap<>();
     private final Map<String, Long> lastSeen = new HashMap<>();
+    private boolean saidTooLittle;
     private long reservedBytes;
     private boolean opened;
     private boolean indexRead;
@@ -524,7 +525,7 @@ public final class CrashStore {
 
     // ------------------------------------------------------------------ retention
 
-    /** Deletes what is older than keepDays, and the oldest when the disk is below its floor. */
+    /** Deletes what is older than keepDays, and the oldest when that brings the disk back above its floor. */
     public synchronized void sweep() {
         if (!opened || problem() != null) {
             return;
@@ -548,17 +549,36 @@ public final class CrashStore {
         lastSeen.values().removeIf(t -> now - t > 10 * RUN_IDLE_MS);
     }
 
-    /** Deletes the oldest archives of runs that are over until the disk has this much free space. */
+    /** Deletes the oldest archives of runs that are over until the disk has this much free space; none if all are too little. */
     private void freeSpace(long wanted) {
         long now = clock.getAsLong();
-        List<Kept> byAge = new ArrayList<>(archives.values());
-        byAge.sort((a, b) -> Long.compare(a.at, b.at));
-        boolean changed = false;
-        for (Kept k : byAge) {
-            long free = space.free(dir);
-            if (free < 0 || free >= wanted) break;
+        long free = space.free(dir);
+        if (free < 0 || free >= wanted) {
+            saidTooLittle = false;
+            return;
+        }
+        List<Kept> over = new ArrayList<>();
+        long bytes = 0;
+        for (Kept k : archives.values()) {
             if (going(k.run, k.at, now)) continue;
+            over.add(k);
+            bytes += k.bytes;
+        }
+        if (free + bytes < wanted) {
+            if (!saidTooLittle) {
+                log.warning("Free disk space is " + mb(free) + " MB, " + mb(wanted) + " MB are wanted; the " + over.size()
+                    + " crash archives of finished runs have only " + mb(bytes) + " MB and stay");
+            }
+            saidTooLittle = true;
+            return;
+        }
+        saidTooLittle = false;
+        over.sort((a, b) -> Long.compare(a.at, b.at));
+        boolean changed = false;
+        for (Kept k : over) {
             changed |= delete(k, "free disk space is " + mb(free) + " MB");
+            free = space.free(dir);
+            if (free < 0 || free >= wanted) break;
         }
         if (changed) writeIndex();
     }
