@@ -292,6 +292,7 @@ Builder and testers first, then the controller. All parts must come from the sam
 | QAHome's database (`feedback_db_*`), import address (`feedback_notice_qahome_url`), mail (`owner_email`) | On the controller, the template of the VM runs: `~/CTP/conf/shell_template_for_shell.conf` if it is there, else `~/CTP/conf/shell_template.conf` | `conf/shell_docker.conf`, same names |
 | Which cases are left out | Same file: `testcase_exclude_from_file`, `testcase_exclude_by_macro` | Compare with `exclude_file` and `exclude_macro` of `conf/shell_docker.conf`. If they differ, take the live values |
 | CUBRID's settings for the tests: the lines that start with `default.cubrid.`, `default.ha.`, `default.cm.`, `default.broker1.`, `default.broker2.` or `default.brokercommon.` | Same file. **Never take a line that starts with `default.ssh.`**: one of them is a password | The last part of `conf/shell_docker.conf`, in place of the lines there. Lines like `env.<worker>.cubrid. ...` are for one VM only: if there are any, ask why before you leave them out |
+| Character set and big directory of the cases | Same file: `cubrid_db_charset`, `large_space_dir` | `case_env.CUBRID_CHARSET` (without it `en_US`, as CTP's own default) and `case_env.TEST_BIG_SPACE` (a directory inside the container) of `conf/shell_docker.conf` |
 | Crashes that are not reported | On a VM worker: `echo $CTP_CORE_EXCLUDE_FILE` | Not set: nothing to do. A file: copy it to the controller and set `core_exclude_file` to its path |
 | The password QAHome uses for the test machines | `default_ssh_pwd` in QAHome's `constant.properties` | Password of the account `shell` on each tester |
 | Read access to `CUBRID/cubrid-testcases-private-ex` on GitHub | The owner of the GitHub account for tests | `~/.netrc` of the tester's account, readable for the owner only |
@@ -406,7 +407,7 @@ firewalld. The tester runs as the same account that QAHome logs in to.
 
 ```
 docker info --format '{{.DockerRootDir}}'                                       # good: a directory on the big disk
-docker pull cubridci/cubridci:test_rl8.10
+docker pull <func45's test image, see below>
 GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/CUBRID/cubrid-testcases-private-ex refs/heads/develop    # good: one line
 git clone https://github.com/CUBRID/cubrid-testcases-private-ex ~/cubrid-testcases-private-ex
 git clone <repository of func45's code> ~/builder-tester && git -C ~/builder-tester checkout <commit of the Builder>
@@ -416,6 +417,18 @@ mkdir -p ~/bt_settings && cp ~/builder-tester/CTP/builder_tester/qahome/conf/tes
 
 (Take the whole repository: compiling needs files outside `builder_tester`. `~/cubrid-testtools` in this account is CTP
 for QAHome's analysis. Leave it alone.)
+
+**The same test image everywhere.** `cubridci/cubridci:test_rl8.10` is a name that moves: each start of a tester pulls the
+newest image with it. Testers started on different days would run the cases in different systems. So every tester gets the
+image by its content. As `jun2` on func45:
+
+```
+docker image inspect --format '{{index .RepoDigests 0}}' cubridci/cubridci:test_rl8.10
+```
+
+That prints `cubridci/cubridci@sha256:...`. Use it in the `docker pull` above and set `docker_test_image=` to it, here and in
+func45's `conf/tester.conf` (for developers' tests there, too). For a newer image: set the new one on all testers, and start
+them again. When the images differ all the same, the run's report says so (5.2).
 
 In `~/bt_settings/tester.conf` set `regression_ssh_host=<address of this machine>`, the one QAHome's web server reaches.
 Without it the crash links name what the machine's own name stands for, often `127.0.0.1`. Leave the line
@@ -582,8 +595,8 @@ QAHome shows the results as they come, the first about 15 seconds after the star
 import.
 
 The case numbers depend on the testcases of the build. On 11 December 2026 there were 3,953 cases: 3,835 run, 21 are
-left out by their `LINUX_NOT_SUPPORTED` line and 97 by the exclusion list. 88 of these 97 are `shell/_25_unstable`,
-which the VMs did run.
+left out by their `LINUX_NOT_SUPPORTED` line and 97 by the exclusion list. 88 of these 97 are `shell/_25_unstable`
+(`extra_excludes`). Some VM runs had them, others left them out by the live settings.
 
 **How long it takes.** To be filled in from round 2:
 
@@ -673,6 +686,8 @@ mail (`... (cut here: the whole report is ...)`).
 | `System fault, Nx: ...` or `System fault, Nx, the first: ...` | Reasons of system faults, the most frequent first. Reasons that differ only in their numbers are one line | 5.5 |
 | `System faults: N more reasons` | The list was cut | |
 | `Configuration: N blank line(s) of ... left out: ...` * | `core_exclude_file` has empty lines, which would hide every crash | Remove them |
+| `Configuration: not a key of shell_docker.conf, without effect: ...` * | Most likely a spelling mistake: the default holds instead | Correct or delete the line in `conf/shell_docker.conf` |
+| `Configuration: the cases ran in different test images (docker_test_image of the testers): ...` * | A tester pulled a newer image at its last start. Behind each tester stand the first digits of the image's id | Set the same image on all testers (3.3). A case that fails on one tester only may come from this |
 | `Tester ...: core files are not found there (...)` * | `kernel.core_pattern` is not `core` on that machine. Crashes were found only through the server's log | 3.2, step 5 |
 | `Tester ...: crash archives are not kept there (...)` * | The tester cannot write to `ERROR_BACKUP` | The same |
 | `Tester ...: QAHome may not find its crash archives (...)` * | The address in the crash links is wrong | `regression_ssh_host` in the tester's settings (3.3), then restart the tester |
@@ -875,8 +890,8 @@ export CTP_HOME=~/CTP
 java -jar ~/CTP/common/lib/qahome_runner.jar cancel ~/CTP/conf/shell_docker.conf <message id>
 ```
 
-Good: `cancelling request ... of run ...: cancelled`, or `run ... has no open request` when nothing was left; then
-`[runner] DONE (exit 0)`. `cannot start: no run ...`: the message id is wrong.
+Good: `cancelling request ... of run ...: cancelled`, or `run ... has no open request` when nothing was left, or neither
+when the run never sent one; then `[runner] DONE (exit 0)`. `cannot start: no run ...`: the message id is wrong.
 `run ... has a runner: nothing cancelled`: the run still goes on.
 
 Do not cancel on the Builder's page: the runner sends the request again.
@@ -1134,7 +1149,10 @@ complains:
 GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/CUBRID/cubrid-testcases-private-ex refs/heads/develop
 ```
 
-`could not read Username` or `Repository not found`: the token in `~/.netrc` is missing, wrong or expired.
+On func45 the token is not in `~/.netrc` but in the addresses of the clone, so there it is
+`git -C ~/cubrid-testcases-private-ex ls-remote upstream refs/heads/develop`. Good: one line.
+
+`could not read Username`, `Authentication failed` or `Repository not found`: the token is missing, wrong or expired.
 
 What the runner says about it, behind `waiting for the case plan:` or `no case plan of ...:`
 

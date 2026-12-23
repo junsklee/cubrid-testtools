@@ -250,6 +250,7 @@ section 11.
 | Rest | A tester with three system faults in a row gets no new case of the request for 5 minutes (`regression_tester_rest_seconds`), then one to try. A broken tester otherwise swallows the suite in minutes |
 | Vanished testers (`TesterWatch`) | A host that loses its power, is reset or freezes closes no connection; the Builder would wait for its cases' answers for hours. A tester's `/health` is asked before every case that goes there, and every 15 s while it has cases of the request. After 5 minutes without an answer (`regression_tester_lost_seconds`), or when another process answers than the one that took the case, those cases are system faults. A tester that refuses connections gets the same time to come back (a restart takes seconds), then its waiting cases are system faults. Only a case whose answer stops half-way waits longer, up to its limit plus 3 hours: Java cannot end that read. A case is sent to a tester once: Java's own second try after a broken connection is off for regression cases |
 | After a Builder restart | Requests that ran end `interrupted`; their cases are stopped at the testers first, so nothing runs twice |
+| For every request, developers' too | A connection to a tester is closed in a thread of its own: a tester that stops in the middle of an answer no longer holds up a cancel or the watch over the others. CTP's commit is looked up (`git ls-remote`) without a prompt for a password, and given up when the connection hangs |
 | Cases without a result | A case the scheduler could not place has no entry: the runner submits it again. One that a tester refused (`rejected`) has an entry, which counts as a system fault |
 
 ### Tester
@@ -442,8 +443,8 @@ The plan uses CTP's rules (`Dispatch`), at the testcase commit of the run:
    looked for anywhere in the case's path, with a `/` at its end.
 4. Minus `shell/_25_unstable/`, treated as one more entry of that list.
 
-At testcases e027a9fb (11 December 2026): 3,953 cases, 21 skipped by macro, 9 by the list. The VM run
-tests 3,923. Without `_25_unstable` (88 cases) the Docker run tests 3,835. Nothing joins.
+At testcases e027a9fb (11 December 2026): 3,953 cases, 21 skipped by macro, 9 by the list. With this
+list alone a VM run tests 3,923. Without `_25_unstable` (88 cases) the Docker run tests 3,835. Nothing joins.
 
 ## 10. Who notices what
 
@@ -498,7 +499,8 @@ That script asks the same runner jar (`rerun CONF DIR`), which works as in secti
 
 **Fix files** never touch the testers' checkout: each container writes them over its private view of it
 before the case starts. The Builder checks them against the commit first (paths, sizes, checksums; at
-least one must change something).
+least one must change something). A fix cannot bring a new case: the tester looks for the case in its checkout first. QAHome
+sends only files its fix run has read, so none does.
 
 **The case log** has the sections CTP's own runner writes (`result items`, `worker log ...`,
 `feedback.log`, captured files), because QAHome's AI analysis and fix page read them. **The capture** is
@@ -545,6 +547,9 @@ Everything stays on the disk; no RAM disk (`scratch=disk`). Skipping a case's ow
 | A case is ended and run again under | 7,168 MB | 3,072 MB |
 | No new case under | 40 GB of free disk | 40 GB |
 | Old crash archives go under | 60 GB of free disk | 60 GB |
+
+All testers name the same test image by its content (`docker_test_image=cubridci/cubridci@sha256:...`): the tag moves, and
+every start of a tester pulls it. A case's answer names its image, and the run's report says when they differ.
 
 The numbers are start values for round 2, which measures several levels. They come from the performance
 work on func45 (`docs/perf/PLAN.md`):
