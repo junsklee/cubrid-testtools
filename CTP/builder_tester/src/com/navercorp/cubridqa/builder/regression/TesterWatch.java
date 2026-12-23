@@ -80,16 +80,15 @@ public final class TesterWatch implements AutoCloseable {
         this.clock = clock;
     }
 
-    /** Call before a case goes out. disconnect closes its connection, from another thread. */
+    /**
+     * Call when the connection for a case is open, before the case goes out. disconnect closes that connection,
+     * from another thread. The tester is asked each time: it may have been restarted since the last look.
+     */
     public Sent sent(String node, Runnable disconnect) {
-        boolean known;
-        synchronized (this) {
-            known = processes.containsKey(node);
-        }
-        String process = known ? null : health.startedAt(node);
+        String process = health.startedAt(node);
         synchronized (this) {
             if (process != null) {
-                processes.putIfAbsent(node, process);
+                processes.put(node, process);
             }
             Sent s = new Sent(node, processes.get(node), clock.getAsLong(), disconnect);
             sent.add(s);

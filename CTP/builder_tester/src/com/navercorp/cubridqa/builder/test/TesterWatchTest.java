@@ -29,7 +29,7 @@ public class TesterWatchTest {
         TesterWatch.Sent a1 = w.sent("a:1", () -> closed.add("a1"));
         TesterWatch.Sent a2 = w.sent("a:1", () -> closed.add("a2"));
         TesterWatch.Sent b1 = w.sent("b:1", () -> closed.add("b1"));
-        check(asked.toString().equals("[a:1, b:1]"), "a tester is asked before its first case: " + asked);
+        check(asked.toString().equals("[a:1, a:1, b:1]"), "a tester is asked before each case: " + asked);
         asked.clear();
         later(w, 15, 15, 15);
         check(asked.toString().equals("[a:1, b:1, a:1, b:1, a:1, b:1]") && closed.isEmpty(), "both answer: nothing is lost, each asked once a look");
@@ -67,6 +67,22 @@ public class TesterWatchTest {
         later(w, 15, 15);
         check(b2.lost() == null, "a case for the new process stays");
 
+        // b is restarted, and the next case goes out before anybody looked
+        health.put("b:1", "10:40");
+        TesterWatch.Sent b3 = w.sent("b:1", () -> closed.add("b3"));
+        later(w, 15, 15);
+        check(b2.lost() != null && b3.lost() == null && !closed.contains("b3"), "the case from before is lost, the new one stays: " + b3.lost());
+        b2.close();
+
+        // b's host is reset while a case goes out, so nobody answers: the process known before had it
+        health.remove("b:1");
+        TesterWatch.Sent b4 = w.sent("b:1", () -> closed.add("b4"));
+        health.put("b:1", "10:50");
+        later(w, 15);
+        check(b4.lost() != null && closed.contains("b4"), "a case sent while the tester gave no answer belongs to the process known last: " + b4.lost());
+        b3.close();
+        b4.close();
+
         // a tester that gives no answer before its first case: the first process that answers is taken for its own
         TesterWatch.Sent c1 = w.sent("c:1", () -> {
             throw new IllegalStateException("cannot close");
@@ -80,7 +96,6 @@ public class TesterWatchTest {
         check(c1.lost() != null && closed.contains("c2"), "one connection that cannot be closed does not keep the others: " + closed);
         c1.close();
         c2.close();
-        b2.close();
         asked.clear();
         later(w, 15);
         check(asked.isEmpty(), "all cases are back: nobody is asked");
