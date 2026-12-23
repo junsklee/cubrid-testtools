@@ -12,7 +12,8 @@ import java.util.TreeMap;
 /**
  * What a run took, for its report: per phase the time and how many cases ran at once; per tester its results, its
  * system faults, the least free disk space and the longest wait for the disk that a case saw; and why cases had
- * system faults. Counted from the ledger's entries, so a restarted runner reports the whole run.
+ * system faults: reasons that differ in their numbers only count as one, in the words of the first. Counted from
+ * the ledger's entries, so a restarted runner reports the whole run.
  */
 final class RunNumbers {
     private static final int MOST_REASONS = 10;
@@ -32,9 +33,19 @@ final class RunNumbers {
         long syncMs;
     }
 
+    private static final class Reason {
+        final String first;
+        int count;
+        boolean differ;
+
+        Reason(String first) {
+            this.first = first;
+        }
+    }
+
     private final Map<Judge.Phase, Part> parts = new TreeMap<>();
     private final Map<String, Tester> testers = new TreeMap<>();
-    private final Map<String, Integer> reasons = new LinkedHashMap<>();
+    private final Map<String, Reason> reasons = new LinkedHashMap<>();
 
     /** A journal entry; fault: why its result does not count, or null. */
     void add(Judge.Phase phase, JSONObject entry, String fault) {
@@ -60,7 +71,10 @@ final class RunNumbers {
         }
         if (fault != null) {
             t.faults++;
-            reasons.merge(fault.replaceAll("\\s+", " ").replaceAll("[0-9]+", "N"), 1, Integer::sum);
+            String text = fault.replaceAll("\\s+", " ");
+            Reason r = reasons.computeIfAbsent(text.replaceAll("[0-9]+", "N"), k -> new Reason(text));
+            r.count++;
+            r.differ |= !r.first.equals(text);
         }
     }
 
@@ -80,10 +94,10 @@ final class RunNumbers {
             if (t.freeMb >= 0) b.append("; least free disk ").append(t.freeMb).append(" MB");
             b.append("; longest wait for the disk ").append(t.syncMs).append(" ms\n");
         }
-        List<Map.Entry<String, Integer>> why = new ArrayList<>(reasons.entrySet());
-        why.sort((x, y) -> y.getValue() - x.getValue());
-        for (int i = 0; i < why.size() && i < MOST_REASONS; i++) {
-            b.append("System fault, ").append(why.get(i).getValue()).append("x: ").append(why.get(i).getKey()).append('\n');
+        List<Reason> why = new ArrayList<>(reasons.values());
+        why.sort((x, y) -> y.count - x.count);
+        for (Reason r : why.subList(0, Math.min(MOST_REASONS, why.size()))) {
+            b.append("System fault, ").append(r.count).append(r.differ ? "x, the first: " : "x: ").append(r.first).append('\n');
         }
         if (why.size() > MOST_REASONS) b.append("System faults: ").append(why.size() - MOST_REASONS).append(" more reasons\n");
         return b.toString();

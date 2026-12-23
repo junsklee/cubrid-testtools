@@ -148,7 +148,8 @@ public class FaultsE2E extends LabClient {
             sh("docker", "unpause", c);
             lab("tester", "thaw", "1");
         }
-        check(r.report().contains("tester " + T1 + " has not answered for 20 s"), "the Builder noticed: " + r.line("System fault"));
+        check(r.line("System fault").startsWith("System fault, 1x: no answer from the tester (error: tester " + T1 + " has not answered for 20 s"),
+            "the Builder noticed, and gave that tester no other case: " + r.line("System fault"));
         // it wakes up and answers for a case that was given to somebody else long ago
         waitFor("the end of the old container", 60, () -> containers(1).isEmpty());
         r.whole("after its late answer");

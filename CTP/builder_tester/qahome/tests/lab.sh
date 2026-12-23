@@ -175,6 +175,7 @@ sql_tc_dir=$lab/builder/tc
 work_dir=$lab/builder/work
 smart_scheduling_enabled=true
 scheduling_node_poll_interval_seconds=1
+scheduling_node_stale_threshold_seconds=10
 use_docker=false
 max_concurrent_requests=4
 ctp_sql_repo=file://$lab/git/cubrid-testtools.git

@@ -88,6 +88,7 @@ public class QahomeRunnerTest {
         volatile java.util.function.IntFunction<JSONObject[]> disks;
         final AtomicInteger looks = new AtomicInteger();
         volatile boolean onlyFaults;
+        final AtomicInteger faultsGiven = new AtomicInteger();
         /** The next n requests are taken, but their answer gets lost. */
         final AtomicInteger loseAnswers = new AtomicInteger();
         /** The next n requests are refused (HTTP 400); end at once with an error; hang without a result. */
@@ -206,7 +207,7 @@ public class QahomeRunnerTest {
                 .put("address", new JSONObject().put("host", host).put("port", 22).put("user", "qa"));
             if (onlyFaults || ("fault1".equals(n) && faultedOnce.add(n))) {
                 return new JSONObject().put("status", "execution_error").put("regression", new JSONObject().put("caseRan", false)
-                    .put("fault", "free disk space fell to 10 MB").put("address", seen.getJSONObject("address"))
+                    .put("fault", "free disk space fell to " + (9 + faultsGiven.incrementAndGet()) + " MB").put("address", seen.getJSONObject("address"))
                     .put("crashes", crash("AUTO_f_20261223_120000", "full", "Core dumped in on_a_full_disk")));
             }
             String r = n + "-1 : OK\n";
@@ -515,7 +516,7 @@ public class QahomeRunnerTest {
             check(report.contains("\nSuite: 7 results in ") && report.contains("\nAlone: 3 results in ")
                 && report.contains("\nOn 10.0.0.1:8090: 9 results, 1 system faults; least free disk 5000 MB; longest wait for the disk 30 ms\n")
                 && report.contains("\nOn 10.0.0.2:8090: 1 results, 0 system faults; ")
-                && report.contains("\nSystem fault, 1x: free disk space fell to N MB\n"), "normal: the numbers: " + report);
+                && report.contains("\nSystem fault, 1x: free disk space fell to 10 MB\n"), "normal: the numbers: " + report);
             // the same message again: nothing more is written, no second import
             int rows = r.db.table("shell_items").size();
             QahomeRunner.Outcome again = r.go();
@@ -755,6 +756,7 @@ public class QahomeRunnerTest {
             check(comment.startsWith("NOT IMPORTED: no case could be tested\n6 case(s) could not be tested") && comment.contains("4 system fault(s) on 2 tester(s), last: free disk space"),
                 "only faults: the comment names the cases and why: " + comment);
             check(r.builder.executions.get() == 6 * 4, "only faults: each case 4 times (infra_max_tries): " + r.builder.executions.get());
+            check(r.report().contains("\nSystem fault, 24x, the first: free disk space fell to "), "only faults: reasons that differ in a number count as one: " + r.report());
         } finally {
             r.stop();
         }
