@@ -2,12 +2,16 @@ package com.navercorp.cubridqa.builder.regression;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.LongSupplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * What a tester saw of its own health while a regression case ran (docs/QAHOME_REGRESSION.md,
@@ -17,8 +21,16 @@ import java.util.function.LongSupplier;
  */
 public final class RegressionHealth {
     private static final long MB = 1024L * 1024L;
+    /** A full disk in the words of the C library (ENOSPC) and of CUBRID (messages -9, -15, -80, -708); for grep -E too. */
+    static final Pattern DISK_FULL = Pattern.compile("No space left on device|due to insufficient space|Insufficient space in operating system device");
+    /**
+     * A disk that never had less free space than this was not full: a case that says so ran into a limit of its own
+     * (/dev/shm, a file system it made), and its verdict counts. Our configurations start no new case below it either.
+     */
+    private static final long ROOM_MB = 40 * 1024;
 
-    private final List<Path> paths;
+    /** Looked up once: finding the filesystem of a path reads /proc/mounts, asking a known one is one statvfs. */
+    private final Map<Path, FileStore> stores = new LinkedHashMap<>();
     private final long intervalMs;
     private final LongSupplier hostOomKills;
     private final long oomAtStart;
@@ -37,9 +49,12 @@ public final class RegressionHealth {
 
     public RegressionHealth(List<Path> paths, long intervalMs, LongSupplier hostOomKills, DiskProbe disk) {
         this.disk = disk;
-        this.paths = new ArrayList<>();
         for (Path p : paths) {
-            if (p != null) this.paths.add(p);
+            try {
+                if (p != null) stores.put(p, Files.getFileStore(p));
+            } catch (IOException | SecurityException e) {
+                // no such directory: no samples
+            }
         }
         this.intervalMs = Math.max(10, intervalMs);
         this.hostOomKills = hostOomKills;
@@ -93,12 +108,12 @@ public final class RegressionHealth {
         if (disk != null) {
             diskSyncMaxMs = Math.max(diskSyncMaxMs, disk.maxMsSince(startNanos));
         }
-        for (Path p : paths) {
+        for (Map.Entry<Path, FileStore> s : stores.entrySet()) {
             try {
-                long free = Files.getFileStore(p).getUsableSpace() / MB;
+                long free = s.getValue().getUsableSpace() / MB;
                 if (free < minFreeMb) {
                     minFreeMb = free;
-                    minFreePath = p.toString();
+                    minFreePath = s.getKey().toString();
                 }
             } catch (IOException | SecurityException e) {
                 // gone (the case ended) or not readable: no sample
@@ -145,6 +160,27 @@ public final class RegressionHealth {
             }
         }
         return c;
+    }
+
+    /** The line of text that tells of a full disk, or null. */
+    static String diskFullLine(String text) {
+        Matcher m = text == null ? null : DISK_FULL.matcher(text);
+        if (m == null || !m.find()) {
+            return null;
+        }
+        int end = text.indexOf('\n', m.end());
+        return text.substring(Math.max(text.lastIndexOf('\n', m.start()) + 1, m.start() - 200),
+            Math.min(end < 0 ? text.length() : end, m.end() + 100)).trim();
+    }
+
+    /** Why a case that met a full disk says nothing about the product, or null; lines: what diskFullLine found, or null. */
+    static String diskFullFault(long diskFreeMinMb, String... lines) {
+        for (String line : lines) {
+            if (line != null && diskFreeMinMb >= 0 && diskFreeMinMb < ROOM_MB) {
+                return "the disk was full while the case ran: " + line + " (least free space seen " + diskFreeMinMb + " MB)";
+            }
+        }
+        return null;
     }
 
     /** Why the host was not healthy while the case ran, or null. */

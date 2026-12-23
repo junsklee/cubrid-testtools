@@ -62,7 +62,7 @@ public final class RegressionExecutor {
     /** In a case's work directory: whose it is, for a tester that starts after it was killed. */
     static final String OWNER_FILE = ".regression_owner";
     static final int CONSOLE_MAX_BYTES = 4 * 1024 * 1024;
-    private static final long HEALTH_INTERVAL_MS = 2_000L;
+    private static final long HEALTH_INTERVAL_MS = 500L;
     private static final long SETUP_LIMIT_MS = TimeUnit.MINUTES.toMillis(20);
     private static final long SWEEP_INTERVAL_MS = TimeUnit.MINUTES.toMillis(10);
     private static final long MB = 1024L * 1024L;

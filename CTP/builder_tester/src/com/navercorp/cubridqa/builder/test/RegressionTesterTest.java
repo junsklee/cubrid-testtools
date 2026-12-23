@@ -51,6 +51,7 @@ public class RegressionTesterTest {
             containerGone(root.resolve("gone"));
             timeout(root.resolve("timeout"));
             leftBehind(root.resolve("left"));
+            diskFull(root.resolve("full_disk"));
         } finally {
             for (Container c : started) {
                 if (c.process.isAlive()) c.gone();
@@ -718,6 +719,50 @@ public class RegressionTesterTest {
             check(hangs ? a.coresFound == 0 && a.result.equals("\nx-1 : OK\n") : a.coresFound == 1 && shown(a).hasCore(),
                 "what the stop left is found: " + a.coresFound + " " + a.result);
         }
+    }
+
+    /** The disk was full for a moment, less than a sample is apart from the next: the error's text tells it, wherever it is. */
+    static void diskFull(Path root) throws Exception {
+        String error = "dd: error writing 'big.dat': No space left on device";
+        String fault = "the disk was full while the case ran: " + error + " (least free space seen 394 MB)";
+        for (String console : new String[] {"+ dd\n" + error + "\n+ rm big.dat\n", error}) {
+            RegressionAnswer a = ran("time=3\n");
+            a.console = read(out("", console, 0, "", true), 1 << 20);
+            a.passed = true;
+            a.diskFreeMinMb = 394;
+            a.floorMb = 100;
+            check(fault.equals(a.fault()), "a pass, but its NOK may have been lost: " + a.fault());
+            a.diskFreeMinMb = 100 * 1024;
+            check(a.fault() == null, "with so much room the case ran into a limit of its own: " + a.fault());
+        }
+
+        // every message, in the result as well; and in the part of the console that is not kept, on any place of a long line
+        for (String text : new String[] {"No space left on device", "ERROR: failed due to insufficient space.", "Insufficient space in operating system device"}) {
+            RegressionAnswer a = ran("x-1 : NOK\n" + text + "\nx-2 : OK\n");
+            a.diskFreeMinMb = 30_000;
+            check(a.fault().equals("the disk was full while the case ran: " + text + " (least free space seen 30000 MB)"), a.fault());
+        }
+        StringBuilder words = new StringBuilder();
+        while (words.length() < 20_000) words.append("there is space left, and more ");
+        for (int at = 0; at < 9_000; at += at > 3_900 && at < 4_200 ? 1 : 100) {
+            RegressionConsole c = read(out("", words + "\n" + words.substring(0, at) + error + words + "\n" + words, 0, "", true), 1024);
+            if (c.diskFullLine() == null || !c.diskFullLine().contains(error) || c.console().contains(error)) {
+                check(false, "not found at " + at + ": " + c.diskFullLine());
+            }
+        }
+        check(read(out("", words.toString(), 0, "", true), 1024).diskFullLine() == null, "other words are none");
+
+        // only a server knows
+        Container c = new Container(root);
+        write(c.cases.resolve("x.sh"), "mkdir -p $CUBRID/log/server\necho 'Time: 12/24/26 - ERROR *** ERROR CODE = -9' > $CUBRID/log/server/db_1.err\n"
+            + "echo 'Cannot extend volume \"/a/db\" due to insufficient space.' >> $CUBRID/log/server/db_1.err\necho 'x-1 : OK' >> x.result\n");
+        c.ctp("");
+        CaseCrashes crashes = c.crashes(3);
+        check(c.start().waitFor(60, TimeUnit.SECONDS), "the script ends");
+        RegressionAnswer a = c.answer(crashes);
+        a.diskFreeMinMb = 2_000;
+        check(a.console.done() && shown(a).passed() && a.fault().endsWith("/log/server/db_1.err:Cannot extend volume \"/a/db\" due to insufficient space."
+            + " (least free space seen 2000 MB)"), "a server's log: " + a.fault());
     }
 
     /** A process the case left behind goes on printing, no whole lines: the script's last marker is seen all the same. */

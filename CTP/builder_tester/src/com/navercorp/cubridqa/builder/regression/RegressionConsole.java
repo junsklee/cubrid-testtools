@@ -9,12 +9,14 @@ import java.nio.charset.StandardCharsets;
  * Reads a regression container's output (RegressionScript): what comes before the start marker
  * (the set-up), the case's console between the start and the end marker, and what comes after
  * it up to the done marker. Memory is bounded whatever the case prints: of the console the first
- * and the last {@code maxConsoleBytes / 2} bytes are kept, of the rest only the last 64 KiB.
+ * and the last {@code maxConsoleBytes / 2} bytes are kept, of the rest only the last 64 KiB. The first line that tells
+ * of a full disk is kept wherever it is.
  * Thread-safe for one feeding thread and any number of readers.
  */
 public final class RegressionConsole {
     private static final int SIDE_BYTES = 64 * 1024;
     private static final int MARKER_LINE_MAX = 200;
+    private static final int SCAN_MAX = 4096;
 
     private enum Part { SETUP, CASE, AFTER, DONE }
 
@@ -34,6 +36,10 @@ public final class RegressionConsole {
     private final ByteArrayOutputStream line = new ByteArrayOutputStream();
     private boolean lineStart = true;
     private boolean lineIsText;
+    // the current line, or its last part, to be searched for the error of a full disk
+    private final byte[] scan = new byte[SCAN_MAX];
+    private int scanned;
+    private String diskFullLine;
     // the console's last newline, held back: the script prints one before the end marker
     private boolean heldNewline;
     private Integer exitCode;
@@ -94,6 +100,9 @@ public final class RegressionConsole {
         if (!lineStart && !lineIsText) {
             endOfCandidate(false);
         }
+        if (diskFullLine == null) {
+            diskFullLine = inScan();
+        }
         if (heldNewline) {
             // the stream ended without the end marker: the newline was the case's
             heldNewline = false;
@@ -151,6 +160,16 @@ public final class RegressionConsole {
     }
 
     private void text(byte b) {
+        if (diskFullLine == null) {
+            scan[scanned++] = b;
+            if (b == '\n' || scanned == SCAN_MAX) {
+                diskFullLine = inScan();
+                // the parts of a long line overlap by more than such an error is long
+                int again = b == '\n' ? 0 : 100;
+                System.arraycopy(scan, scanned - again, scan, 0, again);
+                scanned = again;
+            }
+        }
         switch (part) {
             case SETUP: setup.write(b); break;
             case CASE:
@@ -167,6 +186,16 @@ public final class RegressionConsole {
             case AFTER: after.write(b); break;
             default: break;   // after the done marker: the set-up's clean-up, not needed
         }
+    }
+
+    private String inScan() {
+        for (int i = 4; i < scanned; i++) {
+            // every such error has the word "space"
+            if (scan[i] == 'e' && scan[i - 1] == 'c' && scan[i - 2] == 'a' && scan[i - 3] == 'p' && scan[i - 4] == 's') {
+                return RegressionHealth.diskFullLine(new String(scan, 0, scanned, StandardCharsets.UTF_8));
+            }
+        }
+        return null;
     }
 
     private void console(byte b) {
@@ -207,6 +236,9 @@ public final class RegressionConsole {
         }
         return s.toString();
     }
+
+    /** The first line of all, the set-up's and the script's too, that tells of a full disk, or null. */
+    public synchronized String diskFullLine() { return diskFullLine; }
 
     /** The end of what the set-up printed (why a case did not start). */
     public synchronized String setupTail() { return utf8(setup.bytes()); }

@@ -87,6 +87,8 @@ public final class RegressionScript {
         String save = "if [ -f '" + result + "' ]; then cat '" + result + "' > \"$QDR_OUT/" + RESULT_FILE + "\"; else rm -f \"$QDR_OUT/"
             + RESULT_FILE + "\"; fi\n";
         s.append(save);
+        // What the servers say of a full disk, for the tester, which reads this output (RegressionConsole)
+        s.append("grep -arsE -m 1 '").append(RegressionHealth.DISK_FULL).append("' \"$CUBRID/log\" 2>/dev/null | head -c 1000\n");
         // CTP's doFinalCheck: do_check_more_errors in the case's environment, from the home directory of the
         // account its text and links name (docs/QAHOME_REGRESSION.md, section 8)
         s.append("(\n");

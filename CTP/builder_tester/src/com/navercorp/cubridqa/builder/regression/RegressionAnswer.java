@@ -73,6 +73,12 @@ public final class RegressionAnswer {
             return "CTP's after-case check could not run: " + (finalCheck == null ? "no output" : finalCheck.trim());
         }
         String unhealthy = RegressionHealth.fault(diskFreeMinMb, floorMb, oomKills, pidsLimitHits);
+        if (unhealthy == null) {
+            // Full between two samples: a pass counts no more than a failure, for its NOK may not have been written.
+            // After a crash the check writes an archive, and what that meets is not the case's trouble
+            unhealthy = RegressionHealth.diskFullFault(diskFreeMinMb, console.diskFullLine(), RegressionHealth.diskFullLine(result),
+                crashInResult() ? null : RegressionHealth.diskFullLine(finalCheck));
+        }
         // A pass is a pass on a slow disk too, and a crash is a crash; a failure or a timeout may come from the wait
         if (unhealthy == null && diskStallMs > 0 && diskSyncMaxMs >= diskStallMs && !passed && crashes == null && coresFound <= 0
                 && !crashInResult()) {
