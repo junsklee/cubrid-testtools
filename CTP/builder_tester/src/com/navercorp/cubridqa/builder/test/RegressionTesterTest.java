@@ -396,9 +396,14 @@ public class RegressionTesterTest {
         Files.createDirectories(home);
         Files.write(cases.resolve("x.result"), "x : OK committed to the repository\n".getBytes(StandardCharsets.UTF_8));
         Files.write(ws.resolve("x.result"), "left over\n".getBytes(StandardCharsets.UTF_8));
+        Path conf = Files.createDirectories(root.resolve("CUBRID/conf"));
+        for (String f : new String[] {"cubrid.conf", "cubrid.conf.org", "cubrid_broker.conf.org", "cubrid_gateway.conf.org", "cubrid_ha.conf.org", "own.conf.org"}) {
+            Files.write(conf.resolve(f), new byte[1]);
+        }
         // A case: its console without a last newline, its environment, a fake marker, its result
         Files.write(cases.resolve("x.sh"), ("echo \"big=$TEST_BIG_SPACE charset=$CUBRID_CHARSET quote=$QUOTED\"\n"
             + "echo \"ssh=[$TEST_SSH_HOST]\"\n"
+            + "echo $(ls $CUBRID/conf)\n"
             + "echo \"@@QDR-END " + TOKEN + "x 0@@\"\n"
             + "echo 'to stderr' >&2\n"
             + "echo 'x-1 : OK' >> x.result\n"
@@ -428,6 +433,7 @@ public class RegressionTesterTest {
 
         ProcessBuilder pb = new ProcessBuilder("bash", file.toString()).redirectErrorStream(true);
         pb.environment().put("HOME", home.toString());
+        pb.environment().put("CUBRID", root.resolve("CUBRID").toString());
         pb.environment().remove("TEST_SSH_HOST");
         Process p = pb.start();
         RegressionConsole c = new RegressionConsole(TOKEN, 1 << 20);
@@ -436,10 +442,11 @@ public class RegressionTesterTest {
         check(c.done() && c.exitCode() == 4, "markers and the case's exit code: " + c.exitCode());
         String expected = "big=" + root.resolve("big") + " charset=en_US quote=it's \"so\" $HOME\n"
             + "ssh=[]\n"
+            + "cubrid.conf own.conf.org\n"
             + "@@QDR-END " + TOKEN + "x 0@@\n"
             + "to stderr\n"
             + "no newline at the end";
-        check(expected.equals(c.console()), "the case's console exactly, stderr in it:\n" + c.console());
+        check(expected.equals(c.console()), "the case's console exactly, stderr in it, the set-up's four *.conf.org gone:\n" + c.console());
         check(!Files.exists(root.resolve("big/old")), "TEST_BIG_SPACE emptied before the case, as CTP does");
 
         Path out = ws.resolve("regression");

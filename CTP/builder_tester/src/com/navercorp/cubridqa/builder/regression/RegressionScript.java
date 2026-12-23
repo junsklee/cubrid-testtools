@@ -73,6 +73,8 @@ public final class RegressionScript {
         // A committed or left-over .result must never count; CTP empties it before the case
         s.append("rm -f '").append(result).append("' '/workspace/").append(result).append("'\n");
         s.append("echo > '").append(result).append("'\n");
+        // On a CTP node these are not there: change_db_parameter and its like make them at their first use in a case
+        s.append("rm -f \"$CUBRID\"/conf/{cubrid,cubrid_broker,cubrid_gateway,cubrid_ha}.conf.org\n");
         s.append("export -p > \"$QDR_OUT/").append(ENV_FILE).append("\"\n");
         s.append("printf '@@QDR-START %s@@\\n' '").append(token).append("'\n");
         // In the foreground, as CTP runs it (a background job would ignore SIGINT); exec keeps the pid
