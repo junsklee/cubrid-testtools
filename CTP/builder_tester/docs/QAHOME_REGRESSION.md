@@ -98,7 +98,9 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
   for let the others go first.
 - **The suite first.** Failed cases run alone when no case of the suite is left. Only when its rest cannot run
   (request after request brought nothing, until the pause between them is 5 minutes), a few failed cases at a
-  time go in between.
+  time go in between. When half of their patience is gone, they all go first: the suite's last case may take the
+  only tester away for an hour at every try, and they would be given up although a tester was there in between.
+  While all disks are slow, as after an outage, they go first only when three quarters are gone.
 - **One CTP.** The plan names the CTP commit, and every request of the run asks for it: a merge into CTP's
   `develop` during the night changes nothing half-way.
 - **A submission runs once.** The ledger has it, with a key (`s1`, `s2`, ...), before the Builder gets it.
@@ -336,7 +338,7 @@ its host, section 8), whether `kernel.core_pattern` leaves core files where CTP'
 `slow`, `syncMs`, `syncMaxMs`, `pauses`, `pausedMs`).
 The runner asks before a run starts and every 5 minutes. A tester with `diskOk` false gets no cases. Failed
 cases run alone only on testers whose disk is not slow; when all are slow they wait, at most 30 minutes in
-all. The report says how each disk did.
+all, and no longer when three quarters of their patience are gone (section 3). The report says how each disk did.
 
 The settings are described in `conf/tester.conf` (keys `regression_*`).
 

@@ -33,6 +33,8 @@ public class RunnerTroubleTest {
             oddAnswers();
             nobodyTakes();
             longFaults();
+            testerGoneAtEveryTry();
+            slowDisksToTheEnd();
             testersSeenBefore();
             startWithoutTesters();
             lateCancel();
@@ -225,6 +227,56 @@ public class RunnerTroubleTest {
         }
     }
 
+    /**
+     * One tester, and the suite's last case takes it away at every try, for a third of infra_wait_minutes. Nobody can run
+     * anything then, so that time counts for the failed cases too. They still get their run alone, while it is there.
+     */
+    private static void testerGoneAtEveryTry() throws Exception {
+        QahomeRunnerTest.Run r = run("msg-gone", "testers=10.0.0.1:8090");
+        try {
+            r.builder.plan.clear();
+            for (int i = 1; i <= 8; i++) r.builder.plan.add("flaky_0" + i);
+            r.builder.plan.add("killer_01");
+            r.timing.infraWaitMs = 6_000;     // the others in production's proportion to it
+            r.timing.pauseMs = 4;
+            r.timing.maxPauseMs = 250;
+            r.timing.testerCheckMs = 250;
+            AtomicInteger tries = new AtomicInteger();
+            r.builder.entries = e -> {
+                if (e.getString("test").contains("/killer_") && tries.incrementAndGet() <= 3) {
+                    r.builder.deadTester = "10.0.0.1:8090";
+                    later(() -> {
+                        until(2_100, () -> false);
+                        r.builder.deadTester = null;
+                    });
+                }
+                return e;
+            };
+            QahomeRunner.Outcome o = r.go();
+            long alone = r.items().values().stream().filter("OK/1/N/N"::equals).count();
+            check(o == QahomeRunner.Outcome.IMPORTED && alone == 8 && !String.valueOf(r.main().get("comment")).contains("were not run alone"),
+                "a tester that is gone at every try: the failed cases ran alone: " + o + " " + r.items() + "\n" + r.log());
+        } finally {
+            r.stop();
+        }
+    }
+
+    /**
+     * After an outage the failed cases may have less patience left than they wait for a disk that is not slow (here that
+     * wait is longer than all of it). They run before they are given up: a run alone at a slow disk is better than none.
+     */
+    private static void slowDisksToTheEnd() throws Exception {
+        QahomeRunnerTest.Run r = run("msg-slow-end");
+        try {
+            r.timing.infraWaitMs = 6_000;
+            r.timing.slowDiskWaitMs = 60_000;
+            r.builder.disks = n -> new JSONObject[] {QahomeRunnerTest.disk(true, 900, ""), QahomeRunnerTest.disk(true, 700, "")};
+            whole(r, r.go(), "slow disks to the end");
+        } finally {
+            r.stop();
+        }
+    }
+
     /** One of two testers is gone since the runner was started again: four faults on the other are not enough to give a case up. */
     private static void testersSeenBefore() throws Exception {
         QahomeRunnerTest.Run r = run("msg-seen");
@@ -319,24 +371,35 @@ public class RunnerTroubleTest {
 
     /** Requests the Builder still has when the run gives up without it: the next run of the controller cancels them. */
     private static void requestsLeftBehind() throws Exception {
-        for (boolean known : new boolean[] {true, false}) {
-            String what = known ? "left behind: a request" : "left behind: a request whose answer got lost";
-            QahomeRunnerTest.Run r = run("msg-behind-" + known);
+        String[] all = {"a request", "a request whose answer got lost", "a request, when failed cases are given up too"};
+        for (int i = 0; i < all.length; i++) {
+            String what = "left behind: " + all[i];
+            QahomeRunnerTest.Run r = run("msg-behind-" + i);
+            File dir = r.cfg.runDir();
             try {
                 r.timing.infraWaitMs = 3_000;
-                r.builder.hang.set(1);
                 r.builder.removeAway = true;
-                if (known) r.builder.onAccept = () -> r.builder.away = true;
-                else r.builder.loseAnswers.set(1_000);
+                if (i < 2) r.builder.hang.set(1);
+                if (i == 0) r.builder.onAccept = () -> r.builder.away = true;
+                if (i == 1) r.builder.loseAnswers.set(1_000);
+                if (i == 2) r.builder.entries = e -> {
+                    if (e.getString("test").contains("/flaky/")) {
+                        int asked = r.builder.calls.get();
+                        later(() -> r.builder.away = until(() -> r.builder.calls.get() > asked + 1));   // the runner has the failure
+                        r.builder.caseMs = 60_000;   // and the next case runs still when it gives up
+                    }
+                    return e;
+                };
                 QahomeRunner.Outcome o = r.go();
-                File dir = r.cfg.runDir();
-                check(o == QahomeRunner.Outcome.NOTHING_TESTED && !new File(dir, "no_open_requests").exists(), what + " is remembered: " + o);
+                check(o == QahomeRunner.Outcome.NOTHING_TESTED && !new File(dir, "no_open_requests").exists(), what + " is remembered: " + o + "\n" + r.log());
                 check("running".equals(r.builder.requests.get("req_1").state), what + " runs still");
                 r.builder.away = false;
                 r.builder.removeAway = false;
                 r.builder.onAccept = null;
                 r.builder.loseAnswers.set(0);
-                QahomeRunnerTest.Run next = run("msg-behind-next-" + known, "builder_url=" + r.builder.url, "state_dir=" + dir.getParent());
+                r.builder.entries = null;
+                r.builder.caseMs = 2;
+                QahomeRunnerTest.Run next = run("msg-behind-next-" + i, "builder_url=" + r.builder.url, "state_dir=" + dir.getParent());
                 try {
                     whole(next, next.go(), what + ", the next run");
                     check(r.builder.removed.contains("req_1") && new File(dir, "no_open_requests").exists(), what + " is cancelled by the next run: " + r.builder.removed);

@@ -429,26 +429,34 @@ abstract class BuilderRun {
     /**
      * What to send next, or null. Failed cases run when no case of the suite is left. They do not wait for a suite
      * whose rest cannot run (request after request brought nothing); but a pause of seconds, while a tester starts
-     * again, is no reason to send them first: there is one request at a time, and they can take hours.
+     * again, is no reason to send them first: there is one request at a time, and they can take hours. But when half of
+     * their patience is gone, they all go first: the suite's last case may take the only tester away for an hour at every
+     * try, and they would be recorded as failures although a tester was there in between. While all disks are slow, as
+     * after an outage, the suite goes on until three quarters are gone.
      */
     private Judge.Phase next() {
         if (!state.following().isEmpty()) return null;
         boolean suite = !state.toSubmit(Judge.Phase.SUITE).isEmpty();
-        if (suite && !patience.pausing(now(), Judge.Phase.SUITE)) {
-            return Judge.Phase.SUITE;
-        }
-        boolean time = timing.aloneBudgetMs > 0 && !state.budgetOver();
-        if (time && !state.toSubmit(Judge.Phase.ALONE).isEmpty() && !patience.pausing(now(), Judge.Phase.ALONE)
-                && (!suite || patience.stuck(Judge.Phase.SUITE))) {
-            return Judge.Phase.ALONE;
-        }
-        return null;
+        boolean alone = timing.aloneBudgetMs > 0 && !state.budgetOver() && !state.toSubmit(Judge.Phase.ALONE).isEmpty()
+            && !patience.pausing(now(), Judge.Phase.ALONE);
+        if (alone && aloneFirst()) return Judge.Phase.ALONE;
+        if (suite && !patience.pausing(now(), Judge.Phase.SUITE)) return Judge.Phase.SUITE;
+        return alone && (!suite || patience.stuck(Judge.Phase.SUITE)) ? Judge.Phase.ALONE : null;
     }
 
-    /** The cases of the next request. While the suite has open cases, a few failed ones at a time: then it gets its turn. */
+    private boolean aloneFirst() {
+        return lost(2) && !slowDisks.containsAll(usable) || lost(3);
+    }
+
+    /** Whether so many quarters of the failed cases' patience are gone. */
+    private boolean lost(int quarters) {
+        return patience.lostMs(Judge.Phase.ALONE) >= timing.infraWaitMs / 4 * quarters;
+    }
+
+    /** The cases of the next request. While the suite has open cases, a few failed ones at a time, unless they go first: then it gets its turn. */
     private List<String> batch(Judge.Phase phase, List<String> testers) {
         List<String> all = state.nextBatch(phase, testers);
-        int most = phase == Judge.Phase.ALONE && state.phases().get(Judge.Phase.SUITE) > 0 ? 2 * testers.size() : all.size();
+        int most = phase == Judge.Phase.ALONE && state.phases().get(Judge.Phase.SUITE) > 0 && !aloneFirst() ? 2 * testers.size() : all.size();
         return all.subList(0, Math.min(most, all.size()));
     }
 
@@ -499,12 +507,13 @@ abstract class BuilderRun {
 
     /**
      * The testers for alone runs: those whose disk is not slow, because a failure there would be recorded. Empty while
-     * it is worth waiting for one.
+     * it is worth waiting for one: not until the failed cases are given up, for a run alone at a slow disk is better than none.
      */
     private List<String> quietTesters() {
         List<String> quiet = new ArrayList<>(usable);
         quiet.removeAll(slowDisks);
-        if (quiet.isEmpty() && waitedForDisk + (waitingForDisk == 0 ? 0 : now() - waitingForDisk) < timing.slowDiskWaitMs) {
+        if (quiet.isEmpty() && waitedForDisk + (waitingForDisk == 0 ? 0 : now() - waitingForDisk) < timing.slowDiskWaitMs
+                && !lost(3)) {
             if (waitingForDisk == 0) {
                 waitingForDisk = now();
                 log("the disk of every tester is slow: the failed cases wait, at most " + minutes(timing.slowDiskWaitMs - waitedForDisk));
