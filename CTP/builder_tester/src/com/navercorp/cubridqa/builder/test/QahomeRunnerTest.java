@@ -112,6 +112,10 @@ public class QahomeRunnerTest {
         /** This tester does not answer: a request that names it is refused. */
         volatile String deadTester;
         volatile boolean away;
+        /** Nothing gets an answer. */
+        volatile boolean down;
+        /** What becomes of each entry of a journal, or null. */
+        volatile java.util.function.UnaryOperator<JSONObject> entries;
         final AtomicInteger calls = new AtomicInteger();
         final Map<String, String> keys = new ConcurrentHashMap<>();
         final List<JSONObject> bodies = Collections.synchronizedList(new ArrayList<>());
@@ -180,7 +184,7 @@ public class QahomeRunnerTest {
                                 captureTgz != null ? captureTgz : java.util.Base64.getEncoder().encodeToString(("tgz of " + name(t)).getBytes(StandardCharsets.UTF_8))));
                         }
                         synchronized (this) {
-                            journal.add(e);
+                            journal.add(entries == null ? e : entries.apply(e));
                             notifyAll();
                         }
                         if (interruptAfter.get() > 0 && interruptAfter.decrementAndGet() == 0) {
@@ -255,7 +259,7 @@ public class QahomeRunnerTest {
         FakeBuilder() throws IOException {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             url = "http://127.0.0.1:" + server.getAddress().getPort();
-            server.createContext("/shell-plan", ex -> {
+            on("/shell-plan", ex -> {
                 JSONObject b = new JSONObject(body(ex));
                 planBodies.add(b);
                 if (planRefused != null) {
@@ -267,7 +271,7 @@ public class QahomeRunnerTest {
                 send(ex, 200, new JSONObject().put("tcCommit", b.getString("tcCommit")).put("ctpCommit", CTP_COMMIT).put("run", run)
                     .put("skippedByMacro", new JSONArray().put(path("m1"))).put("skippedByList", new JSONArray().put(path("l1"))));
             });
-            server.createContext("/testers", ex -> {
+            on("/testers", ex -> {
                 JSONObject[] disk = disks == null ? null : disks.apply(looks.incrementAndGet());
                 JSONObject both = new JSONObject();
                 for (int i = 0; i < 2; i++) {
@@ -279,22 +283,23 @@ public class QahomeRunnerTest {
                 }
                 send(ex, 200, new JSONObject().put("testers", both));
             });
-            server.createContext("/build", ex -> {
+            on("/build", ex -> {
                 JSONObject b = new JSONObject(body(ex));
                 bodies.add(b);
                 if (drop.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
                     ex.close();
                     return;
                 }
-                if (deadTester != null && b.getJSONArray("workerIps").toString().contains(deadTester)
-                        || refuse.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                JSONObject o = b.getJSONObject("regression");
+                String key = o.getString("run") + "~" + o.getString("key");
+                // a request that it has is not looked at again, whatever has become of its testers
+                if (!keys.containsKey(key) && (deadTester != null && b.getJSONArray("workerIps").toString().contains(deadTester)
+                        || refuse.getAndUpdate(n -> Math.max(0, n - 1)) > 0)) {
                     send(ex, 400, new JSONObject().put("status", "error").put("message", "tester not reachable"));
                     return;
                 }
                 String id;
                 synchronized (keys) {
-                    JSONObject o = b.getJSONObject("regression");
-                    String key = o.getString("run") + "~" + o.getString("key");
                     id = keys.get(key);
                     if (id == null) {
                         List<String> tests = new ArrayList<>();
@@ -318,7 +323,7 @@ public class QahomeRunnerTest {
                 }
                 send(ex, 200, new JSONObject().put("status", "accepted").put("taskId", id));
             });
-            server.createContext("/results", ex -> {
+            on("/results", ex -> {
                 calls.incrementAndGet();
                 if (away) {
                     ex.close();
@@ -344,7 +349,7 @@ public class QahomeRunnerTest {
                     send(ex, 500, new JSONObject().put("status", "error"));
                 }
             });
-            server.createContext("/queue/remove", ex -> {
+            on("/queue/remove", ex -> {
                 JSONObject what = new JSONObject(body(ex));
                 if (removeAway) {
                     ex.close();
@@ -357,7 +362,7 @@ public class QahomeRunnerTest {
                 if (r != null) r.cancel = true;
                 send(ex, going ? 200 : 404, new JSONObject().put("status", going ? "cancel_requested" : "not_found"));
             });
-            server.createContext("/pkg/", ex -> {
+            on("/pkg/", ex -> {
                 ex.sendResponseHeaders(packageCodes == null ? packageCode : packageCodes.getAsInt(), -1);
                 ex.close();
             });
@@ -367,6 +372,13 @@ public class QahomeRunnerTest {
                 return t;
             }));
             server.start();
+        }
+
+        private void on(String path, com.sun.net.httpserver.HttpHandler answer) {
+            server.createContext(path, ex -> {
+                if (down) ex.close();
+                else answer.handle(ex);
+            });
         }
 
         void stop() {
@@ -428,8 +440,10 @@ public class QahomeRunnerTest {
             db.insert("verify_main", "id", 900 + mainId, "src_id", mainId, "src_tb", "shell_main", "num_new_fail", numNewFail);
         }
 
+        /** One start of the runner, a process of its own: when it ends or dies, so do its connections. */
         QahomeRunner.Outcome go() throws Exception {
-            QahomeRunner r = new QahomeRunner(cfg, new BuilderClient(cfg.builderUrl, 2_000, 10_000), db, db, url -> {
+            FakeQahomeDb.Client own = db.new Client();
+            QahomeRunner r = new QahomeRunner(cfg, new BuilderClient(cfg.builderUrl, 2_000, 10_000), own, own, url -> {
                 imports.incrementAndGet();
                 if (!importWorks) throw new IOException("Connection refused");
                 if (import_ != null) return import_.get(url);
@@ -437,7 +451,11 @@ public class QahomeRunnerTest {
                 imported(id, 1);
                 return "HTTP 200 [Success] Data Import Complete! srcId=" + id;
             }, timing, new PrintStream(log, true, "UTF-8"));
-            return r.run();
+            try {
+                return r.run();
+            } finally {
+                own.end();
+            }
         }
 
         String log() {
@@ -556,7 +574,6 @@ public class QahomeRunnerTest {
                 } catch (QahomeRunner.Crash c) {
                     died = true;
                 }
-                writersEnded();
                 r.timing.crashBeforeEvent = 0;
                 QahomeRunner.Outcome o = r.go();
                 String what = "crash before event " + n + (died ? "" : " (ran through)");
@@ -572,11 +589,6 @@ public class QahomeRunnerTest {
         }
         check(executionsMax == 10, "crashes: no case runs again because of a restart, wherever the runner died: max "
             + executionsMax + " executions");
-    }
-
-    /** A runner that "died" lives on in this process: a write it had begun must not end when the next one has read the rows. */
-    static void writersEnded() throws InterruptedException {
-        for (Thread t : Thread.getAllStackTraces().keySet()) if (t.getName().equals("qahome-writer")) t.join(10_000);
     }
 
     /** The Builder takes a request and its answer gets lost, twice in a row and again for the alone runs. */

@@ -12,9 +12,11 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -28,7 +30,7 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
     private static final Pattern UPDATE = Pattern.compile("(?i)update (\\w+) set (.*?)\\s+where (.*)");
     private static final Pattern SELECT = Pattern.compile("(?i)select (.*?) from (\\w+)(?: where (.*?))?(?: limit \\d+)?");
 
-    private Map<String, List<Map<String, Object>>> tables = new HashMap<>();
+    private final Map<String, List<Map<String, Object>>> tables = new HashMap<>();
     private int nextId = 100;
     private int steps;
     private int breakAt = -1;
@@ -62,17 +64,50 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
         tables.computeIfAbsent(table, k -> new ArrayList<>()).add(row);
     }
 
+    /** Somebody else's update: this column in every row of the table. */
+    public synchronized void set(String table, String column, Object value) {
+        for (Map<String, Object> row : tables.getOrDefault(table, new ArrayList<>())) {
+            row.put(column, value);
+        }
+    }
+
     @Override
     public void check() throws SQLException {
         open().close();
     }
 
     @Override
-    public synchronized Connection open() throws SQLException {
-        if (away) {
-            throw new SQLException("the database is away");
+    public Connection open() throws SQLException {
+        return new Client().open();
+    }
+
+    /**
+     * What one process has of the database. When it ends, its connections end: a thread of a runner that "died" in a
+     * test lives on, but a write it had begun must not come after the next runner has read the rows.
+     */
+    public final class Client implements QahomeWriter.Connections, WriteQueue.Probe {
+        private boolean ended;
+
+        public void end() {
+            synchronized (FakeQahomeDb.this) {
+                ended = true;
+            }
         }
-        return new Session().connection();
+
+        @Override
+        public void check() throws SQLException {
+            open().close();
+        }
+
+        @Override
+        public Connection open() throws SQLException {
+            synchronized (FakeQahomeDb.this) {
+                if (away || ended) {
+                    throw new SQLException(ended ? "the process has ended" : "the database is away");
+                }
+                return new Session(this).connection();
+            }
+        }
     }
 
     private static Map<String, List<Map<String, Object>>> copy(Map<String, List<Map<String, Object>>> from) {
@@ -91,11 +126,17 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
         Object run() throws SQLException;
     }
 
-    /** One connection: works on a copy of the tables that its commit puts in place. */
+    /** One connection: works on a copy of the tables; its commit puts those it changed in place. */
     private final class Session {
+        private final Client client;
         private Map<String, List<Map<String, Object>>> mine = copy(tables);
+        private final Set<String> changed = new HashSet<>();
         private boolean broken;
         private int lastId;
+
+        Session(Client client) {
+            this.client = client;
+        }
 
         Connection connection() {
             return proxy(Connection.class, (p, m, a) -> {
@@ -104,14 +145,19 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
                         return statement((String) a[0]);
                     case "commit":
                         return step(() -> {
-                            tables = copy(mine);
+                            Map<String, List<Map<String, Object>>> now = copy(mine);
+                            now.keySet().retainAll(changed);
+                            tables.putAll(now);
                             return null;
                         });
                     case "rollback":
                         if (broken) {
                             throw new SQLException("connection is broken");
                         }
-                        mine = copy(tables);
+                        synchronized (FakeQahomeDb.this) {
+                            mine = copy(tables);
+                        }
+                        changed.clear();
                         return null;
                     case "setAutoCommit":
                     case "setTransactionIsolation":
@@ -125,7 +171,7 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
 
         private Object step(Effect effect) throws SQLException {
             synchronized (FakeQahomeDb.this) {
-                if (broken) {
+                if (broken || client.ended) {
                     throw new SQLException("connection is broken");
                 }
                 steps++;
@@ -168,7 +214,8 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
         }
 
         private int update(String sql, Map<Integer, Object> params) throws SQLException {
-            String error = refuse == null ? null : refuse.apply(sql, params);
+            java.util.function.BiFunction<String, Map<Integer, Object>, String> refusal = refuse;   // it may end meanwhile
+            String error = refusal == null ? null : refusal.apply(sql, params);
             if (error != null) {
                 throw new SQLException(error);
             }
@@ -185,19 +232,21 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
                     row.put(table.equals("shell_main") ? "main_id" : "item_id", lastId);
                 }
                 mine.computeIfAbsent(table, k -> new ArrayList<>()).add(row);
+                changed.add(table);
                 return 1;
             }
             Matcher upd = UPDATE.matcher(sql);
             if (!upd.matches()) {
                 throw new SQLException("statement not known here: " + sql);
             }
+            changed.add(upd.group(1));
             String[] sets = upd.group(2).split(",");
-            int changed = 0;
+            int rows = 0;
             for (Map<String, Object> row : mine.computeIfAbsent(upd.group(1), k -> new ArrayList<>())) {
                 if (!matches(row, upd.group(3), params, sets.length + 1)) {
                     continue;
                 }
-                changed++;
+                rows++;
                 for (int i = 0; i < sets.length; i++) {
                     String[] set = sets[i].split("=", 2);
                     Object value = params.get(i + 1);
@@ -207,7 +256,7 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
                     row.put(set[0].trim(), value);
                 }
             }
-            return changed;
+            return rows;
         }
 
         private List<List<Object>> select(String sql, Map<Integer, Object> params) throws SQLException {

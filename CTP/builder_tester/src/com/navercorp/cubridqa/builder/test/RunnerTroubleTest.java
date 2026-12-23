@@ -7,9 +7,6 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,6 +14,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 /**
  * What goes wrong around the runner (QahomeRunner), with the fakes of {@link QahomeRunnerTest}: an outage of seconds in
@@ -291,27 +289,32 @@ public class RunnerTroubleTest {
             check(false, "the runner was to die before event " + event);
         } catch (QahomeRunner.Crash c) {
             r.timing.crashBeforeEvent = 0;
-            QahomeRunnerTest.writersEnded();
         }
     }
 
-    private static void later(Runnable what) {
+    static Thread later(Runnable what) {
         Thread t = new Thread(what);
         t.setDaemon(true);
         t.start();
+        return t;
     }
 
     /** Whether it came true within half a minute. */
-    private static boolean until(java.util.function.BooleanSupplier what) {
-        for (long end = System.currentTimeMillis() + 30_000; System.currentTimeMillis() < end; ) {
-            if (what.getAsBoolean()) return true;
+    private static boolean until(BooleanSupplier what) {
+        return until(30_000, what);
+    }
+
+    /** Whether it came true within so many ms. */
+    static boolean until(long ms, BooleanSupplier what) {
+        for (long end = System.nanoTime() + ms * 1_000_000L; !what.getAsBoolean(); ) {
+            if (System.nanoTime() >= end) return false;
             try {
-                Thread.sleep(10);
+                Thread.sleep(5);
             } catch (InterruptedException e) {
                 return false;
             }
         }
-        return false;
+        return true;
     }
 
     /** Requests the Builder still has when the run gives up without it: the next run of the controller cancels them. */
@@ -491,9 +494,10 @@ public class RunnerTroubleTest {
         try {
             slow.import_ = url -> {
                 slow.imported(id(url), null);
-                Thread t = new Thread(() -> through(slow, id(url)));
-                t.setDaemon(true);
-                t.start();
+                later(() -> {
+                    until(200, () -> false);
+                    slow.db.set("verify_main", "num_new_fail", 1);
+                });
                 throw new IOException("Read timed out");
             };
             slow.timing.importMs = 5_000;
@@ -518,21 +522,6 @@ public class RunnerTroubleTest {
 
     private static int id(String url) {
         return Integer.parseInt(url.replaceAll(".*main_id=", ""));
-    }
-
-    /** 200 ms later the import is through. */
-    private static void through(QahomeRunnerTest.Run r, int mainId) {
-        try {
-            Thread.sleep(200);
-            try (Connection c = r.db.open(); PreparedStatement st = c.prepareStatement("update verify_main set num_new_fail=? where src_id=?")) {
-                st.setInt(1, 1);
-                st.setInt(2, mainId);
-                st.executeUpdate();
-                c.commit();
-            }
-        } catch (InterruptedException | SQLException e) {
-            throw new IllegalStateException(e);
-        }
     }
 
     /** With only the import left a start needs no tester. */
