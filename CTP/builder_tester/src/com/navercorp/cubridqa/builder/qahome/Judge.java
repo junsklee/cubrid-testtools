@@ -53,6 +53,8 @@ public final class Judge {
         public final String test;
         Phase phase = Phase.SUITE;
         int faults;
+        /** Requests that ended without a result of the case (not placed, refused, cut short). */
+        int unplaced;
         final Set<String> faultNodes = new LinkedHashSet<>();
         String lastFault;
         /** The row of the failed first run, kept until the run alone has its result. */
@@ -155,6 +157,24 @@ public final class Judge {
         }
         s.phase = Phase.DONE;
         return new Decision(Action.RECORD, s.firstFailure, "not run alone: the time for alone runs was up");
+    }
+
+    /**
+     * A request ended without a result of the case: no try is counted (a Builder restart or a full queue is
+     * no fault of the case), but a case the Builder never runs must end too. After
+     * {@code 3 * infra_max_tries} such requests it is "not tested"; null until then.
+     */
+    public Decision unplaced(CaseState s) {
+        if (!s.open()) {
+            return null;
+        }
+        s.unplaced++;
+        if (s.unplaced < 3 * rules.infraMaxTries) {
+            return null;
+        }
+        s.phase = Phase.NOT_TESTED;
+        s.lastFault = "no result in " + s.unplaced + " requests" + (s.lastFault == null ? "" : "; before: " + s.lastFault);
+        return new Decision(Action.NOT_TESTED, null, s.lastFault);
     }
 
     /** Why a result says nothing about the product, or null (RegressionRequest.isFault, kept apart for check_writer.sh). */

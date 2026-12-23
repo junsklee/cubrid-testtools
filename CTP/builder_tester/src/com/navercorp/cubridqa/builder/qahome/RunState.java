@@ -16,8 +16,10 @@ import java.util.Map;
  *
  * <p>Events: {@code plan} (the case plan), {@code request} (cases submitted to a Builder request),
  * {@code entry} (an entry of a request's journal, with the number of usable testers at that time),
- * {@code ended} (a request is over: its cases without a result are open again, no try counted),
- * {@code budget} (the time for alone runs is up).
+ * {@code ended} (a request is over: its cases without a result are open again, no try counted; after
+ * {@code 3 * infra_max_tries} such ends a case is "not tested", Judge.unplaced),
+ * {@code budget} (the time for alone runs is up), {@code giveup} (nothing could run for too long: every open
+ * case is "not tested"). Other events of the ledger are the runner's own: {@link #isStateEvent}.
  */
 public final class RunState {
     private final Judge judge;
@@ -78,8 +80,15 @@ public final class RunState {
             case "ended": {
                 String task = event.getString("taskId");
                 ended.put(task, event.optString("state", "done"));
-                inFlight.values().removeIf(task::equals);
-                return Collections.emptyList();
+                List<Judge.Decision> out = new ArrayList<>();
+                for (java.util.Iterator<Map.Entry<String, String>> it = inFlight.entrySet().iterator(); it.hasNext(); ) {
+                    Map.Entry<String, String> f = it.next();
+                    if (!task.equals(f.getValue())) continue;
+                    it.remove();
+                    Judge.Decision d = judge.unplaced(cases.get(f.getKey()));
+                    if (d != null) out.add(d);
+                }
+                return out;
             }
             case "budget": {
                 budgetOver = true;
@@ -91,8 +100,32 @@ public final class RunState {
                 }
                 return out;
             }
+            case "giveup": {
+                // nothing could run for infra_wait_minutes: every open case is "not tested" (section 5)
+                String why = event.optString("reason", "no tester could run it");
+                List<Judge.Decision> out = new ArrayList<>();
+                for (Judge.CaseState s : cases.values()) {
+                    if (!s.open()) continue;
+                    s.phase = Judge.Phase.NOT_TESTED;
+                    s.lastFault = why + (s.lastFault == null ? "" : "; before: " + s.lastFault);
+                    out.add(new Judge.Decision(Judge.Action.NOT_TESTED, null, s.lastFault));
+                }
+                inFlight.clear();
+                for (String task : read.keySet()) ended.putIfAbsent(task, "given up");
+                return out;
+            }
             default:
                 throw new IllegalArgumentException("unknown ledger event " + e);
+        }
+    }
+
+    /** Whether an event of the ledger is for this class (the others are the runner's own). */
+    public static boolean isStateEvent(JSONObject event) {
+        switch (event.optString("e")) {
+            case "plan": case "request": case "entry": case "ended": case "budget": case "giveup":
+                return true;
+            default:
+                return false;
         }
     }
 
@@ -147,7 +180,7 @@ public final class RunState {
     public Map<String, String> notTested() {
         Map<String, String> out = new LinkedHashMap<>();
         for (Judge.CaseState s : cases.values()) {
-            if (s.phase == Judge.Phase.NOT_TESTED) out.put(s.test, s.faults + " system faults, last: " + s.lastFault);
+            if (s.phase == Judge.Phase.NOT_TESTED) out.put(s.test, s.faults == 0 ? s.lastFault : s.faults + " system faults, last: " + s.lastFault);
         }
         return out;
     }
