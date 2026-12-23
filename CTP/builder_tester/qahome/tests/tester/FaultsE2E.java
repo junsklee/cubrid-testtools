@@ -121,7 +121,8 @@ public class FaultsE2E extends LabClient {
         check(!containers(1).contains(c), "the restarted tester removes it: " + containers(1));
         r.end("a tester restarted");
         check(ran(c) == 2, "its case " + caseOf(c) + " ran again: " + asked());
-        check(r.faults(1) >= 1, "a system fault: " + r.line("System fault"));
+        check(r.faults(1) >= 1 && !r.line("System fault").contains("another process"),
+            "a system fault for what broke, and none for a case that the new process took: " + r.line("System fault"));
     }
 
     /** The host of tester 1 dies and stays away: tester 2 does the rest. */
