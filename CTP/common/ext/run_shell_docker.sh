@@ -11,11 +11,11 @@
 #   run_shell_docker.sh --resume MSG_ID     by hand, in the controller's account: goes on with a run whose runner
 #                                           gave up, or whose import did not go through
 #
-# A runner that stops with work left (QAHome's database away, a full disk) or dies is started again after a pause,
-# at most runner_restarts times: start_consumer.sh takes the message for finished when this script returns.
+# A runner that stops with work left (no tester, QAHome's database away, a full disk) or dies is started again after
+# a pause, at most runner_restarts times: start_consumer.sh takes the message for finished when this script returns.
 #
 # Configuration: $CTP_HOME/conf/shell_docker.conf (or $SHELL_DOCKER_CONF). With owner_email set, the run's report
-# goes there through CTP's run_mail_send when the run needs a look (not imported, not tested cases, restarts, ...).
+# goes there through CTP's run_mail_send when the run needs a look (not started, not imported, not tested cases, ...).
 # Exit status: the runner's (0 imported, 1 not started, 2 nothing tested, 3 stopped with work left,
 # 4 the import did not go through, 5 the runner failed).
 
@@ -26,6 +26,14 @@ conf=${SHELL_DOCKER_CONF:-$CTP_HOME/conf/shell_docker.conf}
 function conf_value()
 {
     sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$conf" | tail -n 1 | sed 's/[[:space:]]*$//'
+}
+
+# conf_number KEY DEFAULT: the default too when the value is no whole number ("10 # often")
+function conf_number()
+{
+    local value
+    value=$(conf_value "$1")
+    [[ "$value" =~ ^[0-9]{1,6}$ ]] && echo $((10#$value)) || echo "$2"
 }
 
 function say()
@@ -40,14 +48,28 @@ function run_dir()
     echo "${state:-$CTP_HOME/result/shell_docker}/$MSG_ID"
 }
 
+# The run's report as HTML. An argument of a command takes at most 128 KB: a longer report loses its middle.
+function report_html()
+{
+    local report bytes
+    report=$(run_dir)/report.txt
+    bytes=$(stat -c %s "$report" 2>/dev/null) || { echo "no report yet"; return; }
+    if [ "$bytes" -le 80000 ]; then
+        cat "$report"
+    else
+        head -c 50000 "$report" | sed '$d'
+        echo "... (cut here: the whole report is $report)"
+        tail -c 30000 "$report" | sed 1d
+    fi | sed 's/&/\&amp;/g; s/</\&lt;/g'
+}
+
 # mail_owner TITLE TEXT: to owner_email (CTP's key), with the run's report
 function mail_owner()
 {
-    local owner report content
+    local owner content
     owner=$(conf_value owner_email)
     [ -n "$owner" ] || return 0
-    report=$(run_dir)/report.txt
-    content="Dear #TO#,<br><br>$2<br>The runner of message ${MSG_ID} on ${USER}@$(hostname) says:<pre>$(sed 's/&/\&amp;/g; s/</\&lt;/g' "$report" 2>/dev/null || echo 'no report yet')</pre>Its log: ${tmplog}<br><br>CUBRID QA"
+    content="Dear #TO#,<br><br>$2<br>The runner of message ${MSG_ID} on ${USER}@$(hostname) says:<pre>$(report_html)</pre>Its log: ${tmplog}<br><br>CUBRID QA"
     if [ -x "$CTP_HOME/common/script/run_mail_send" ]; then
         "$CTP_HOME/common/script/run_mail_send" -to "$owner" -title "[CUBRID QA] ${BUILD_SCENARIOS} ${BUILD_ID} in Docker $1" -content "$content" >> "$tmplog" 2>&1 \
             && say "mailed to $owner: $1" \
@@ -57,10 +79,18 @@ function mail_owner()
     fi
 }
 
+# not_started REASON: the message is used up, and its build has no run
+function not_started()
+{
+    say "$1"
+    mail_owner "did not start" "$1"
+    return 1
+}
+
 # needs_a_look RC: whether the owner should read the report of a run that ended
 function needs_a_look()
 {
-    [ "$1" != 0 ] || [ "$restarts" -gt 0 ] || grep -qE \
+    [ "$1" != 0 ] || [ "$restarts" -gt 0 ] || [ -n "$note" ] || grep -qE \
         '^(Not tested: [1-9]|Not run alone: |Write given up|Accounting problem|Crash on a tester|Crash without an archive|Tester |Left out |Configuration: )' \
         "$(run_dir)/report.txt" 2>/dev/null
 }
@@ -77,37 +107,56 @@ function save_message()
     done > "$dir/message.env.tmp" && mv "$dir/message.env.tmp" "$dir/message.env"
 }
 
+# The testcase commits in continue mode: start_consumer.sh exports what it noted when the message came. Killed before
+# it did, it exports none; then this run's own note has them, or the message, into which init.sh writes them.
+function take_pins()
+{
+    local message=$CTP_HOME/common/sched/result/consumerMsg.info line
+    [ -z "$TC_PIN_BRANCH" ] || return 0
+    [ ! -f "$(run_dir)/message.env" ] || . "$(run_dir)/message.env"
+    if [ -z "$TC_PIN_BRANCH" ] && grep -qxF "MSG_ID:$MSG_ID" "$message" 2>/dev/null; then
+        for line in $(grep -E '^TC_PIN_[A-Z_]+:[A-Za-z0-9._:/-]+$' "$message"); do
+            export "${line%%:*}=${line#*:}"
+        done
+    fi
+}
+
 function run_shell_docker()
 {
-    case "$BUILD_SCENARIOS" in
-        shell|shell_debug) ;;
-        *) echo "[run_shell_docker] BUILD_SCENARIOS=$BUILD_SCENARIOS: only shell and shell_debug run here"; return 1 ;;
-    esac
     local jar java logdir rc most pause heap wait_s
-    jar=$(conf_value runner_jar)
-    jar=${jar:-$CTP_HOME/common/lib/qahome_runner.jar}
-    if [ ! -f "$jar" ]; then
-        echo "[run_shell_docker] no runner $jar (builder_tester/qahome/build_runner.sh makes it)"
-        return 1
-    fi
-    java=java
-    [ -n "$JAVA_HOME" ] && java=$JAVA_HOME/bin/java
-
     logdir=$CTP_HOME/result/shell_docker/current_runtime_logs
     mkdir -p "$logdir"
     tmplog=$logdir/runtime.log
     # a new message starts a new log; continue mode adds to it
     [ "$is_continue_mode" == "YES" ] || : > "$tmplog"
     say "message ${MSG_ID} build ${BUILD_ID} ${BUILD_SCENARIOS} continue=${is_continue_mode:-NO}"
+    case "$BUILD_SCENARIOS" in
+        shell|shell_debug) ;;
+        *) not_started "BUILD_SCENARIOS=$BUILD_SCENARIOS: only shell and shell_debug run here"; return 1 ;;
+    esac
+    jar=$(conf_value runner_jar)
+    jar=${jar:-$CTP_HOME/common/lib/qahome_runner.jar}
+    if [ ! -f "$jar" ]; then
+        not_started "no runner $jar (builder_tester/qahome/build_runner.sh makes it)"
+        return 1
+    fi
+    java=java
+    [ -n "$JAVA_HOME" ] && java=$JAVA_HOME/bin/java
+    # CTP's own update puts its files back, without what apply.sh added to two of them
+    note=
+    if ! grep -q run_shell_docker "$CTP_HOME/common/script/start_consumer.sh" 2>/dev/null \
+            || ! grep -q shell_docker "$CTP_HOME/common/ext/run_rerun.sh" 2>/dev/null; then
+        note="This CTP lost the changes of builder_tester/qahome/controller/apply.sh: QAHome's re-runs of this queue are not taken. Run it again."
+        say "$note"
+    fi
+    [ "$is_continue_mode" != "YES" ] || take_pins
     save_message || say "cannot write to $(run_dir)"
 
     # url, MSG_ID and TC_PIN_* reach the runner through the environment
     export url MSG_ID BUILD_ID BUILD_SCENARIOS BUILD_URLS CTP_HOME ${!TC_PIN_@}
     heap=$(conf_value runner_heap)
-    most=$(conf_value runner_restarts)
-    most=${most:-10}
-    pause=$(conf_value runner_restart_pause_seconds)
-    pause=${pause:-60}
+    most=$(conf_number runner_restarts 10)
+    pause=$(conf_number runner_restart_pause_seconds 60)
     restarts=0
     while true; do
         "$java" "-Xmx${heap:-1g}" '-XX:OnOutOfMemoryError=kill -9 %p' -Dfile.encoding=UTF-8 -jar "$jar" "$conf" 2>&1 | tee -a "$tmplog"
@@ -130,7 +179,7 @@ function run_shell_docker()
         [ $restarts != 1 ] || mail_owner "stopped with work left (runner exit $rc)" "It is started again now, and again if need be: $most times at most."
     done
     if needs_a_look $rc; then
-        mail_owner "needs a look (runner exit $rc, started again $restarts time(s))" "The run ended."
+        mail_owner "needs a look (runner exit $rc, started again $restarts time(s))" "The run ended. $note"
     fi
     return $rc
 }

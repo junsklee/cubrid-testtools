@@ -293,9 +293,20 @@ consumer() {
 }
 
 cancel() {
-    ! ps -u "$USER" -o command | grep '[s]tart_consumer.sh' | grep -qv "$lab/" || die "another consumer runs in this account, and stop_consumer.sh would kill it"
-    controller bash -c 'cd "$CTP_HOME/common/script" && sh stop_consumer.sh' > "$lab/log/cancel.log" 2>&1
-    ! pgrep -s "$(cat "$lab/run/consumer.pid")" > /dev/null || die "Fail to stop consumer"
+    # stop_consumer.sh kills whatever has the consumer's name in its command line, an editor or a grep too
+    local i other
+    for i in $(seq 1 60); do
+        other=$(ps -u "$USER" -o command | grep '[s]tart_consumer.sh' | grep -v "$lab/") || break
+        [ $i -lt 60 ] || die "stop_consumer.sh would kill what is not this lab's: $other"
+        sleep 0.5
+    done
+    # like QAHome, without its exit status: its last kill can find the process gone already
+    controller bash -c 'cd "$CTP_HOME/common/script" && sh stop_consumer.sh' > "$lab/log/cancel.log" 2>&1 || true
+    for i in $(seq 1 50); do
+        pgrep -s "$(cat "$lab/run/consumer.pid")" > /dev/null || break
+        [ $i -lt 50 ] || die "Fail to stop consumer"
+        sleep 0.1
+    done
     find "$lab/ctp/common/sched/result" "$lab/ctp/common/sched/status" -mindepth 1 -delete
     down consumer
     consumer start

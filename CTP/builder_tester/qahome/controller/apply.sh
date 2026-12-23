@@ -9,7 +9,7 @@
 # Run again it changes nothing more. It stops when one of these places does not look as expected: nothing is changed then.
 # Nothing of CTP's own behaviour changes for the other queues. --conf CONF: copied to conf/shell_docker.conf.
 set -e
-[ "$1" != "--conf" ] || { own_conf=$(readlink -f "$2"); shift 2; }
+[ "$1" != "--conf" ] || [ $# -lt 3 ] || { own_conf=$(readlink -m "$2"); shift 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 src=$(cd "$here/../../.." && pwd)            # this tree's CTP
 [ $# -eq 1 ] && [ -d "$1" ] || { sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 2; }
@@ -18,6 +18,8 @@ consumer=$ctp/common/script/start_consumer.sh
 rerun=$ctp/common/ext/run_rerun.sh
 
 function stop() { echo "apply.sh: $*: nothing changed" >&2; exit 1; }
+
+[ -z "$own_conf" ] || [ -f "$own_conf" ] || stop "no file $own_conf"
 
 old_list='run_sql|run_sql_by_cci|run_shell|run_jdbc|'
 new_list='run_sql|run_sql_by_cci|run_shell|run_shell_docker|run_jdbc|'
