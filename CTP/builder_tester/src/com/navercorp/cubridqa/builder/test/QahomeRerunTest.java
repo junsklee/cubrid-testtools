@@ -32,7 +32,7 @@ public class QahomeRerunTest {
     private static final String COMMIT = "0123456789abcdef0123456789abcdef01234567";
     private static final List<String> CASES = Arrays.asList("pass", "fail", "flaky", "core", "fault1", "slow", "m1", "nope");
     private static int checks;
-    private static File root;
+    static File root;
 
     public static void main(String[] args) throws Exception {
         root = Files.createTempDirectory("qahome_rerun_test").toFile();
