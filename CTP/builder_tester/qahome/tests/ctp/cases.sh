@@ -318,20 +318,22 @@ X
     t b_ctp_marker <<'X'
 echo before; echo ALL_COMPLETED; echo after; sleep 12; ok 1
 X
-    # With CTP's functions, as real cases are written: a server, a client, a configuration that is changed, and a console with "set -x"
+    # With CTP's functions, as real cases are written: a server, a client, a configuration that is changed, and a console with
+    # "set -x" (not around those functions: they print times and PATH)
     for i in b_real_ok b_real_nok; do
         t $i <<'X'
 . $init_path/init.sh
 init test
-set -x
 change_db_parameter "data_buffer_size=32M"
 cubrid_createdb realdb --db-volume-size=20M --log-volume-size=20M
 cubrid server start realdb
 cubrid broker start
+set -x
 csql -u dba realdb -c "create table t (a int primary key, b varchar(10)); insert into t values (1, 'x'), (2, null); select * from t order by a" > t.log 2>&1
 sed -i 's/(.* sec)//' t.log
 cat t.log
 printf 'a\nb\n' > t.answer
+set +x
 [ "$(grep -c "row" t.log)" -gt 0 ] && write_ok || write_nok t.log
 [ $c = b_real_ok ] || write_nok t.log
 [ $c = b_real_ok ] || write_nok "a reason"

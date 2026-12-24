@@ -26,6 +26,7 @@ c_core_late      NOK/0/Y/Y  NOK/0/N/Y  the case ends in time: CTP's clock goes o
 # What the container is
 a_unreadable     NOK/2/N/N  OK/0/N/N   the case runs as root here, and root can read a file without permissions
 b_state          text       -          the limit of a core file is 10 GB, not none
+b_env            text       -          the environment of the image and its container (HOME, PATH, TZ); TEST_SSH_* only for the after-case check
 a_huge           text       -          a .result keeps 4 MB on its way to the runner: the number in "THE CONTENT LENGTH IS" is that of the rest
 a_huge_ok        text       -          a .result keeps 4 MB on its way to the runner, and so does shell_last_pass
 b_console_huge_ok  text     -          the console keeps 4 MB on its way to the runner: shell_last_pass lacks the middle of it
