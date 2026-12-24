@@ -229,7 +229,7 @@ public final class CtpCheck {
         return s.replaceAll("[A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9]\\d \\d\\d:\\d\\d:\\d\\d [A-Z]{3,4} \\d{4}", "<date>")
             .replaceAll("/home/shell/CUBRID|/root/CUBRID", "<CUBRID>")
             .replaceAll("/home/shell/CTP|/workspace/CTP", "<CTP>")
-            .replaceAll("[^ '(]*/ERROR_BACKUP/", "<archives>/")
+            .replaceAll("[^ '(\n]{0,99}/ERROR_BACKUP/", "<archives>/")
             .replaceAll("AUTO_([0-9.]+-[0-9a-f]+)_\\d{8}_\\d{6}", "AUTO_$1_<time>")
             .replaceAll("on host [0-9.]+ ?\\(", "on host <host>(")
             .replaceAll("(<time>'), '[0-9.]+', '\\d+', '[^']*'", "$1, <account>")
