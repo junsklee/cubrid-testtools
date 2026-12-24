@@ -112,7 +112,7 @@ public class TesterCheck {
                     "the configuration files are those of a CTP node");
             } else if (script.startsWith("qdr_ctp")) {
                 check(noFault && "pass".equals(reply.getString("status")), "it finds CTP as it was, and can write there: " + result.trim());
-                check(g.optString("console").contains("\nCTP on overlay\n") == config.isShellCtpFromRepo(), "one CTP for all cases: " + config.isShellCtpFromRepo());
+                check(g.optString("console").contains("\nCTP on overlayfs\n") == config.isShellCtpFromRepo(), "one CTP for all cases: " + config.isShellCtpFromRepo());
             } else if (script.equals("qdr_fatal.sh")) {
                 check(noFault && "fail".equals(reply.getString("status")), "the fatal error fails the case");
                 check(result.contains(": NOK found fatal error on host " + config.getRegressionSshHost() + "("),

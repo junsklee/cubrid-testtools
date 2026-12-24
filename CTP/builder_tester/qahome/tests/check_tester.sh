@@ -69,10 +69,10 @@ case "$mode" in
         tc=$work/tc/shell/_qdr; mkdir -p "$tc/qdr_conf/cases" "$tc/qdr_fatal/cases" "$tc/qdr_sleepy/cases" "$tc/qdr_late/cases" "$tc/qdr_blank/cases" "$tc"/qdr_ctp{1,2}/cases
         # What a case does to its CTP stays with it
         for n in 1 2; do
-            printf '%s\n' '. $init_path/init.sh' 'init test' 'echo "CTP on $(findmnt -n -o FSTYPE $CTP_HOME)"' \
-                '[ ! -e $init_path/left ] && [ -s $CTP_HOME/bin/ini.sh ] && ! grep left $init_path/init.sh && write_ok || write_nok "of another case"' \
-                'echo left > $init_path/left; echo "# left" >> $init_path/init.sh; rm $CTP_HOME/bin/ini.sh' \
-                '[ -s $init_path/left ] && [ ! -e $CTP_HOME/bin/ini.sh ] && grep left $init_path/init.sh && write_ok || write_nok "cannot write"' > "$tc/qdr_ctp$n/cases/qdr_ctp$n.sh"
+            printf '%s\n' '. $init_path/init.sh' 'init test' 'echo "CTP on $(stat -f -c %T $CTP_HOME)"' \
+                '[ ! -e $init_path/qdr_left ] && [ -s $CTP_HOME/bin/ini.sh ] && ! grep qdr_left $init_path/init.sh && write_ok || write_nok "of another case"' \
+                'echo left > $init_path/qdr_left; echo "# qdr_left" >> $init_path/init.sh; rm $CTP_HOME/bin/ini.sh' \
+                '[ -s $init_path/qdr_left ] && [ ! -e $CTP_HOME/bin/ini.sh ] && grep qdr_left $init_path/init.sh && write_ok || write_nok "cannot write"' > "$tc/qdr_ctp$n/cases/qdr_ctp$n.sh"
         done
         printf '%s\n' 'left=$(cd $CUBRID && ls -A var && find log -type f && ls conf | grep org)' '. $init_path/init.sh' 'init test' \
             '[ -z "$left" ] && write_ok || write_nok "left: $left"' '[ "$(umask)" = 0002 ] && write_ok || write_nok "umask $(umask)"' \
