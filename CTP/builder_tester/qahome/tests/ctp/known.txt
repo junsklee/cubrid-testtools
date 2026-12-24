@@ -1,0 +1,2 @@
+# Differences between CTP's rows and ours that check_ctp.sh expects: NAME, CTP's outcome, our outcome, why.
+# Outcome: test_result/retry_count/is_timeout/has_core, "skipped_1", "no_row"; "text -" when only the text differs.
