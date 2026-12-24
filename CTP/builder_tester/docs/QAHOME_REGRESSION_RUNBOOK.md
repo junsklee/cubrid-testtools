@@ -299,7 +299,7 @@ Builder and testers first, then the controller. All parts must come from the sam
 |---|---|---|
 | QAHome's database (`feedback_db_*`), import address (`feedback_notice_qahome_url`), mail (`owner_email`) | On the controller, the template of the VM runs: `~/CTP/conf/shell_template_for_shell.conf` if it is there, else `~/CTP/conf/shell_template.conf` | `conf/shell_docker.conf`, same names |
 | Which cases are left out | Same file: `testcase_exclude_from_file`, `testcase_exclude_by_macro` | Compare with `exclude_file` and `exclude_macro` of `conf/shell_docker.conf`. If they differ, take the live values |
-| CUBRID's settings for the tests: the lines that start with `default.cubrid.`, `default.ha.`, `default.cm.`, `default.broker1.`, `default.broker2.` or `default.brokercommon.` | Same file. **Never take a line that starts with `default.ssh.`**: one of them is a password | The last part of `conf/shell_docker.conf`, in place of the lines there. Lines like `env.<worker>.cubrid. ...` are for one VM only: if there are any, ask why before you leave them out |
+| CUBRID's settings for the tests: the lines that start with `default.cubrid.`, `default.ha.`, `default.cm.`, `default.broker1.`, `default.broker2.` or `default.brokercommon.` | Same file. **Never take a line that starts with `default.ssh.`**: one of them is a password | The last part of `conf/shell_docker.conf`, in place of the lines there. Lines like `env.<worker>.cubrid. ...` are for one VM only: if there are any, ask why before you leave them out. Keep `default.cubrid.inquire_on_exit=3` even if the template does not have it: the VMs run with it |
 | Character set and big directory of the cases | Same file: `cubrid_db_charset`, `large_space_dir` | `case_env.CUBRID_CHARSET` (without it `en_US`, as CTP's own default) and `case_env.TEST_BIG_SPACE` (a directory inside the container) of `conf/shell_docker.conf` |
 | Crashes that are not reported | On a VM worker: `echo $CTP_CORE_EXCLUDE_FILE` | Not set: nothing to do. A file: copy it to the controller and set `core_exclude_file` to its path |
 | The password QAHome uses for the test machines | `default_ssh_pwd` in QAHome's `constant.properties` | Password of the account `shell` on each tester |
@@ -634,12 +634,16 @@ The case numbers depend on the testcases of the build. On 11 December 2026 there
 left out by their `LINUX_NOT_SUPPORTED` line and 97 by the exclusion list; the run above has one new case more. 88 of these
 97 are `shell/_25_unstable` (`extra_excludes`). Some VM runs had them, others left them out by the live settings.
 
-**How long it takes.** To be filled in from round 2:
+**How long it takes.** The first two full runs (24 December 2026, func45 as the only tester, 16 cases at once):
 
-| Category | Usual time | Look at it after |
+| Category | Time | Look at it after |
 |---|---|---|
-| `shell_debug` | | |
-| `shell` | | |
+| `shell_debug` | 2 h 41 min | 4 hours |
+| `shell` | 2 h 36 min | 4 hours |
+
+The longest cases start first, so `DONE` grows slowly at the beginning: about 200 after half an hour, 650 to 700 after an
+hour, 1,450 after an hour and a half, 2,100 to 2,500 after two hours. Each failed case is run a second time at the end,
+alone, which adds its own time.
 
 ### 4.2 Is it healthy right now?
 
@@ -716,6 +720,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `Crashes found: N, K different`, then for each SUMMARY `Nx ...`, `full: ...`, `case: ...` | All crashes of the run. `full:` names the archives with a core file, on which tester | Look at them in QAHome |
 | `Crash on a tester that was not healthy, not in QAHome: ...` * | A case crashed while, for example, the disk was full. It ran again. The archive is kept | Usually the machine's fault. Look at the archive (6.8) if the same SUMMARY comes again |
 | `Crash without an archive: ...` * | The crash is in QAHome, its files are not | The reason stands there. Disk full: 6.9 |
+| `Passed without any check: N`, then one line for each case | The case's result has neither `OK` nor `NOK`. CTP counts that as passed, so QAHome shows an ordinary OK, but the case tested nothing | Read the case. Usually it looks for something that is already over on a fast machine. `stat_info` does this in every release run on func45 |
 | `Suite: N results in ..., N cases at once on average` | The first runs. On average at once: far below the limit means that the tester waited for memory, the disk or developers' tests | |
 | `Alone: ...` | The second runs of failed cases | |
 | `On <tester>: N results, N system faults, N case(s) stopped for memory and run again; least free disk N MB; longest wait for the disk N ms` | What each tester did. Stopped for memory: more than 1 in 100 means too many cases at once | 6.6 |

@@ -33,7 +33,7 @@ public class TesterCheck {
     }
 
     /** As in conf/shell_docker.conf. */
-    private static final String CONF = "{'cubrid': {'cubrid_port_id': '1568'}, 'ha': {'ha_port_id': '19909'},"
+    private static final String CONF = "{'cubrid': {'cubrid_port_id': '1568', 'inquire_on_exit': '3'}, 'ha': {'ha_port_id': '19909'},"
         + " 'broker1': {'BROKER_PORT': '10090', 'APPL_SERVER_SHM_ID': '10090'}, 'broker2': {'BROKER_PORT': '13091', 'APPL_SERVER_SHM_ID': '13091'}}";
     private static int failures;
 
@@ -106,7 +106,8 @@ public class TesterCheck {
                 String console = g.optString("console");
                 check(console.matches("(?s).*\ncubrid.conf:cubrid_port_id = 1568\n.*\ncubrid_ha.conf:ha_port_id = 19909\n.*"
                     + "\ncubrid_broker.conf:MASTER_SHM_ID = 1568\n.*:BROKER_PORT = 10090\n.*:APPL_SERVER_SHM_ID = 10090\n.*:SESSION_TIMEOUT = 300\n"
-                    + ".*:BROKER_PORT = 13091\n.*:APPL_SERVER_SHM_ID = 13091\n.*"), "the configuration files are those of a CTP node");
+                    + ".*:BROKER_PORT = 13091\n.*:APPL_SERVER_SHM_ID = 13091\n.*") && console.contains("\ncubrid.conf:inquire_on_exit = 3\n"),
+                    "the configuration files are those of a CTP node");
             } else if (script.equals("qdr_fatal.sh")) {
                 check(noFault && "fail".equals(reply.getString("status")), "the fatal error fails the case");
                 check(result.contains(": NOK found fatal error on host " + config.getRegressionSshHost() + "("),

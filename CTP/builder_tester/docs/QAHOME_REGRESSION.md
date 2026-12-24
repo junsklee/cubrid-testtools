@@ -164,7 +164,8 @@ runner applies one table.
 | System fault again and again (`infra_max_tries`, default 4, on at least two testers when there are two) | Not tested | No row; the run says so (section 5). If it happens to a run alone: the row of the failed first run |
 
 **Pass or fail is CTP's rule**, applied to the text of the case's `.result`: any line with `NOK` fails,
-and so does a blank result.
+and so does a blank result. A result with neither `OK` nor `NOK` passes, although nothing was tested; the report
+names these cases.
 
 **Host health** is measured on the tester while the case runs, every half second:
 
@@ -289,6 +290,9 @@ fault** in the answer, and the runner sends the case elsewhere.
   and every line as `name = value`. Some cases depend on both. A tester does the same with `cubridConf` (the lines are
   in `shell_docker.conf`), once per build, in a container of its own; each case gets the files before it starts. The
   results are the same, byte for byte, as those of a deployment by CTP. When they cannot be made, that is a system fault.
+  One line more, `inquire_on_exit=3`, is not in CTP's guide, but the VMs have it: the call stacks of their crashes end in
+  `er_log` -> `abort()`, which only this value does. With it a fatal error leaves a core file and a call stack in release
+  builds too. Without it a release build exits with 1: the crash is still found, in the server's log, but without a stack.
 - **CTP's crash checks** run inside the case and after it, with an environment that names the account on
   the tester host (`regression_ssh_host`, `regression_ssh_port`, `regression_ssh_user`): section 8. When the check
   after the case does not end, or ends with another exit code than 0, that is a system fault, unless a crash is in

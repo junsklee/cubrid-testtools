@@ -50,6 +50,7 @@ public class QahomeRunnerTest {
         try {
             normal();
             images();
+            nothingChecked();
             crashes();
             budget();
             onlyFaults();
@@ -257,9 +258,11 @@ public class QahomeRunnerTest {
                         r = "";
                     }
                     break;
+                case "nocheck": r = "14:23:34----/home/shell/nocheck/cases--- time=20\n"; break;
+                case "late": r = alone ? "14:23:34----/home/shell/late/cases--- time=20\n" : n + "-1 : NOK\n"; break;
                 default: break;
             }
-            return new JSONObject().put("status", "x").put("regression", seen.put("result", r));
+            return new JSONObject().put("status", "x").put("passWithoutOk", r.contains("--- time=") ? true : null).put("regression", seen.put("result", r));
         }
 
         static JSONArray crash(String archive, String kept, String key) {
@@ -556,7 +559,7 @@ public class QahomeRunnerTest {
                 && again1.getJSONArray("tests").length() == 1 && again1.getJSONArray("workerIps").toString().equals("[\"10.0.0.2:8090\"]"),
                 "normal: its next run is on the other tester only: " + again1.getJSONArray("tests") + " " + again1.getJSONArray("workerIps"));
             String report = new String(Files.readAllBytes(new File(r.cfg.runDir(), "report.txt").toPath()), StandardCharsets.UTF_8);
-            check(report.contains("Outcome: IMPORTED") && report.contains("Not tested: 0"), "normal: the report");
+            check(report.contains("Outcome: IMPORTED") && report.contains("Not tested: 0") && !report.contains("without any check"), "normal: the report");
             check(report.contains("\nSuite: 7 results in ") && report.contains("\nAlone: 3 results in ")
                 && report.contains("\nOn 10.0.0.1:8090: 9 results, 1 system faults; least free disk 5000 MB; longest wait for the disk 30 ms\n")
                 && report.contains("\nOn 10.0.0.2:8090: 1 results, 0 system faults; ")
@@ -795,6 +798,25 @@ public class QahomeRunnerTest {
             QahomeRunner.Outcome o = r.go();
             check(o == QahomeRunner.Outcome.IMPORTED && r.report().contains("\nConfiguration: the cases ran in different test images "
                 + "(docker_test_image of the testers): 10.0.0.1:8090 de3c567712fd, 10.0.0.2:8090 e10b234d3efd\n"), "images: the report names them: " + r.report());
+        } finally {
+            r.stop();
+        }
+    }
+
+    /** A case that reports neither OK nor NOK has passed, as in CTP, and QAHome shows an ordinary OK: only the report names it. */
+    static void nothingChecked() throws Exception {
+        Run r = new Run("msg-nocheck", new Properties());
+        try {
+            r.builder.plan.clear();
+            r.builder.plan.addAll(Arrays.asList("pass", "nocheck", "late", "fail"));
+            QahomeRunner.Outcome o = r.go();
+            Map<String, String> items = r.items();
+            check(o == QahomeRunner.Outcome.IMPORTED && "OK/0/N/N".equals(items.get("nocheck")) && "OK/1/N/N".equals(items.get("late")),
+                "nothing checked: passed, as in CTP: " + o + " " + items);
+            check(r.report().contains("\nPassed without any check: 2\n  " + path("late") + "\n  " + path("nocheck") + "\nSuite: "),
+                "nothing checked: the report names the two, also the one that passed in its second run: " + r.report());
+            check(new File(r.cfg.runDir(), "report.txt").delete() && r.go() == QahomeRunner.Outcome.IMPORTED
+                && r.report().contains("\nPassed without any check: 2\n"), "nothing checked: so does a restarted runner, from its ledger: " + r.report());
         } finally {
             r.stop();
         }
