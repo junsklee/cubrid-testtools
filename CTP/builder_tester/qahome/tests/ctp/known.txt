@@ -16,7 +16,7 @@ e_left_hurts     NOK/2/N/N  OK/1/N/N   the repeat finds a file of the first run
 a_end_marker     OK/0/N/N   NOK/2/N/N  "ALL_COMPLETED" in the .result: CTP reads no further, and misses the NOK after it (SSHConnect)
 b_ctp_marker     NOK/2/N/N  OK/0/N/N   "ALL_COMPLETED" on the console: CTP goes on while the case still runs
 f_cases_inside   NOK/2/N/N  OK/0/N/N   CTP takes the last "cases" in the path for the directory's end (Test.runAll)
-f_other_dir      text       -          no directory "cases": CTP finds one in "cubrid-testcases-private-ex", and no script there
+f_other_dir      NOK/2/N/N  OK/0/N/N   no directory "cases": CTP finds one in "cubrid-testcases-private-ex", and no script there; here the case runs
 f_macro_nul      OK/0/N/N   skipped_1  grep says "Binary file matches" of a script with a NUL, and the macro does not count (Dispatch)
 f_macro_euckr_line  OK/0/N/N  skipped_1  grep says "Binary file matches" also of a line with bytes that are not UTF-8
 
