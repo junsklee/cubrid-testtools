@@ -48,6 +48,7 @@ public class ShellPlanTest {
         write(repo, "shell/_01/crlf/cases/crlf.sh", "#!/bin/bash\r\nLINUX_NOT_SUPPORTED\r\n");
         write(repo, "shell/_01/colon/cases/colon.sh", "#!/bin/bash\nLINUX_NOT_SUPPORTED: see CBRD-1\n");
         write(repo, "shell/_01/comment/cases/comment.sh", "#!/bin/bash\n# LINUX_NOT_SUPPORTED\n");
+        write(repo, "shell/_01/return/cases/return.sh", "#!/bin/bash\necho\rLINUX_NOT_SUPPORTED\n");
         write(repo, "shell/_01/listed/cases/listed.sh", "#!/bin/bash\n");
         write(repo, "shell/_01/listed2/cases/listed2.sh", "#!/bin/bash\n");
         write(repo, "shell/_25_unstable/u/cases/u.sh", "#!/bin/bash\n");
@@ -64,16 +65,16 @@ public class ShellPlanTest {
         ShellPlan plan = ShellPlan.of(repo.toFile(), first, "shell", "LINUX_NOT_SUPPORTED", "shell/config/list.conf",
             Collections.singletonList("shell/_25_unstable/"));
         check(plan.run.equals(Arrays.asList("shell/_01/a/cases/a.sh", "shell/_01/b/other/b.sh",
-            "shell/_01/colon/cases/colon.sh", "shell/_01/comment/cases/comment.sh", "shell/_01/listed2/cases/listed2.sh")),
+            "shell/_01/colon/cases/colon.sh", "shell/_01/comment/cases/comment.sh", "shell/_01/listed2/cases/listed2.sh", "shell/_01/return/cases/return.sh")),
             "cases to run, at the commit asked for: " + plan.run);
         check(sorted(plan.skippedByMacro).equals(Arrays.asList("shell/_01/crlf/cases/crlf.sh", "shell/_01/macro/cases/macro.sh")),
             "skipped by macro: " + plan.skippedByMacro);
         check(plan.skippedByList.equals(Arrays.asList("shell/_01/listed/cases/listed.sh", "shell/_25_unstable/u/cases/u.sh")),
             "skipped by list: " + plan.skippedByList);
         ShellPlan all = ShellPlan.of(repo.toFile(), first, "shell", "", "", Collections.<String>emptyList());
-        check(all.run.size() == 9 && all.skippedByMacro.isEmpty() && all.skippedByList.isEmpty(), "without rules every case");
+        check(all.run.size() == 10 && all.skippedByMacro.isEmpty() && all.skippedByList.isEmpty(), "without rules every case");
         ShellPlan none = ShellPlan.of(repo.toFile(), first, "shell", "NO_SUCH_KEY", "", Collections.<String>emptyList());
-        check(none.run.size() == 9, "a key no case has is no error");
+        check(none.run.size() == 10, "a key no case has is no error");
 
         check(refused(() -> ShellPlan.of(repo.toFile(), first, "shell", "", "shell/config/missing.conf", Collections.<String>emptyList())),
             "a missing exclusion list stops the run");
@@ -95,7 +96,7 @@ public class ShellPlanTest {
         run(repo, "git", "config", "uploadpack.allowAnySHA1InWant", "true");
         run(clone, "git", "remote", "add", "upstream", "file://" + repo.resolve("away"));
         check(ensure(clone, none) instanceof ShellPlan.Unavailable, "one remote does not have it, the other cannot be asked: " + ensure(clone, none));
-        check(ensure(clone, first) == null && ShellPlan.of(clone.toFile(), first, "shell", "", "", Collections.<String>emptyList()).run.size() == 9,
+        check(ensure(clone, first) == null && ShellPlan.of(clone.toFile(), first, "shell", "", "", Collections.<String>emptyList()).run.size() == 10,
             "a commit the clone lacks is fetched, from the remote that has it");
         Exception[] busy = new Exception[2];
         Thread asks = new Thread(() -> {
@@ -132,7 +133,7 @@ public class ShellPlanTest {
         check(p.run.contains("shell/_01/new/cases/new.sh") && p.run.contains("shell/_01/macro/cases/macro.sh")
             && p.skippedByMacro.contains("shell/_01/b/other/b.sh") && p.skippedByMacro.contains("shell/_01/crlf/cases/crlf.sh")
             && !p.run.contains("shell/_01/b/other/b.sh"), "a fix's own lines decide for its files: " + p.toJSON());
-        check(p.run.size() == 8 && p.skippedByMacro.size() == 2, "and nothing else changes: " + p.toJSON());
+        check(p.run.size() == 9 && p.skippedByMacro.size() == 2, "and nothing else changes: " + p.toJSON());
         String[][] bad = {
             {"other/x.sh", "x", "is not under shell/"},
             {"shell/_01/link/cases/link.sh", "x", "goes through the symlink shell/_01/link/cases/link.sh"},
@@ -146,7 +147,7 @@ public class ShellPlanTest {
                 check(e.getMessage().contains(b[2]), b[0] + ": " + e.getMessage());
             }
         }
-        check(fixed(repo, first, linux, "shell/_01/a/cases/a.sh", "#!/bin/bash\necho ok\n", "shell/_01/a/cases/helper.sh", "echo changed\n").run.size() == 7,
+        check(fixed(repo, first, linux, "shell/_01/a/cases/a.sh", "#!/bin/bash\necho ok\n", "shell/_01/a/cases/helper.sh", "echo changed\n").run.size() == 8,
             "one changed file is enough");
     }
 

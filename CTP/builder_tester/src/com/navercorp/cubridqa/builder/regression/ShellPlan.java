@@ -203,7 +203,8 @@ public final class ShellPlan {
 
     /**
      * CTP greps the key and splits "file:line" at every colon: with exactly two parts, a line that
-     * starts with the key (blanks do not count) skips the case. A line with a colon does not.
+     * starts with the key (blanks do not count) skips the case. A line with a colon does not. A carriage
+     * return ends a line too, and what follows it in the file's line has no file name in front.
      */
     private void skipByMacro(String found, String commit, String macro, CaseFiles files) {
         Set<String> skip = new LinkedHashSet<>();
@@ -232,13 +233,9 @@ public final class ShellPlan {
     }
 
     private static boolean skips(String path, String line, String macro) {
-        for (String text : line.split("\r")) {
-            String[] items = (path + ":" + text).split(":");
-            if (items.length == 2 && items[1].replaceAll("[ \t]", "").startsWith(macro)) {
-                return true;
-            }
-        }
-        return false;
+        int end = line.indexOf('\r');
+        String[] items = (path + ":" + (end < 0 ? line : line.substring(0, end))).split(":");
+        return items.length == 2 && items[1].replaceAll("[ \t]", "").startsWith(macro);
     }
 
     /** CTP looks for each entry, with a '/' at its end, anywhere in the case's path. */
