@@ -1,5 +1,6 @@
 import com.navercorp.cubridqa.builder.cache.BuildCache;
 import com.navercorp.cubridqa.builder.config.Config;
+import com.navercorp.cubridqa.builder.ctp.CtpProvisioner;
 import com.navercorp.cubridqa.builder.exec.RegressionExecutor;
 import com.navercorp.cubridqa.builder.git.ShellTcSync;
 import com.navercorp.cubridqa.builder.tester.TestOrchestrator;
@@ -44,7 +45,8 @@ public class TesterCheck {
             @Override public Path prepareSharedCheckout(Logger l, String r, String b, String c) { return repo; }
             @Override public Path prepareRequestWorkspace(Logger l, String r, String b, String c) { return repo; }
         };
-        RegressionExecutor ex = new RegressionExecutor(config, new BuildCache(Paths.get(config.getWorkDir())), sync, new Images(a[2]), null);
+        RegressionExecutor ex = new RegressionExecutor(config, new BuildCache(Paths.get(config.getWorkDir())), sync, new Images(a[2]),
+            config.isShellCtpFromRepo() ? new CtpProvisioner(config) : null);
         Logger log = Logger.getLogger("tester-check");
         int timeout = Integer.parseInt(a[3]);
         String expect = a[4];
@@ -108,6 +110,9 @@ public class TesterCheck {
                     + "\ncubrid_broker.conf:MASTER_SHM_ID = 1568\n.*:BROKER_PORT = 10090\n.*:APPL_SERVER_SHM_ID = 10090\n.*:SESSION_TIMEOUT = 300\n"
                     + ".*:BROKER_PORT = 13091\n.*:APPL_SERVER_SHM_ID = 13091\n.*") && console.contains("\ncubrid.conf:inquire_on_exit = 3\n"),
                     "the configuration files are those of a CTP node");
+            } else if (script.startsWith("qdr_ctp")) {
+                check(noFault && "pass".equals(reply.getString("status")), "it finds CTP as it was, and can write there: " + result.trim());
+                check(g.optString("console").contains("\nCTP on overlay\n") == config.isShellCtpFromRepo(), "one CTP for all cases: " + config.isShellCtpFromRepo());
             } else if (script.equals("qdr_fatal.sh")) {
                 check(noFault && "fail".equals(reply.getString("status")), "the fatal error fails the case");
                 check(result.contains(": NOK found fatal error on host " + config.getRegressionSshHost() + "("),
@@ -295,11 +300,17 @@ public class TesterCheck {
         check(!containers(config, "qdr_killed").isEmpty(), "the killed tester left its container");
         String[] dirs = Paths.get(config.getWorkDir()).toFile().list((d, n) -> n.startsWith("test_"));
         check(dirs.length == 1, "and a work directory");
+        check(sharedCtps(config) == (config.isShellCtpFromRepo() ? 1 : 0), "and the CTP of its cases: " + sharedCtps(config));
         check(ex.removeLeftovers(log), "the next tester looks");
         check(containers(config, "qdr_killed").isEmpty(), "the container is gone");
         dirs = Paths.get(config.getWorkDir()).toFile().list((d, n) -> n.startsWith("test_"));
         check(dirs.length == 0, "the work directory too, with root's files in it");
+        check(sharedCtps(config) == 0, "and the CTP: " + sharedCtps(config));
         end();
+    }
+
+    private static int sharedCtps(Config config) {
+        return Paths.get(config.getWorkDir()).toFile().list((d, n) -> n.startsWith("ctp_regression_")).length;
     }
 
     private static String run(String... cmd) throws Exception {

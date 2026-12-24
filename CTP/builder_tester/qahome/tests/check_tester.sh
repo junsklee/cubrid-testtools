@@ -2,8 +2,8 @@
 # Runs cases through the real RegressionExecutor (the tester side of a regression run) in real containers.
 #
 #   check_tester.sh standins IMAGE                     stand-in cases: what a case finds (configuration files, var, log, umask,
-#                                                      standard input), a fatal error, a late result and none, a hang past a
-#                                                      1-minute timeout
+#                                                      standard input), a CTP that another case has written into, a fatal error,
+#                                                      a late result and none, a hang past a 1-minute timeout
 #   check_tester.sh crash IMAGE                        two crashes with one SUMMARY (gcore of a server): the first is kept in
 #                                                      full, the second keeps its stacks and opens the first; then a tester
 #                                                      killed while a case runs, and what the next one cleans up
@@ -28,8 +28,14 @@ work=$(mktemp -d "${QDR_WORK:-/tmp}/check_tester.XXXXXX")
 # QDR_KEEP=DIR: what the crash mode archived goes there (check_analysis.sh reads it)
 trap '[ -z "$QDR_KEEP" ] || [ ! -d "$work/home/ERROR_BACKUP" ] || { mkdir -p "$QDR_KEEP"; mv "$work/home/ERROR_BACKUP" "$work"/tester_*/*.reply.json "$QDR_KEEP/"; }; rm -rf "$work"' EXIT
 mkdir -p "$work/classes" "$work/home"
-# The CTP the cases run with (a tester without a provisioner reads ~/cubrid-testtools/CTP): QDR_CTP, or this tree's
-ln -s "$(cd "${QDR_CTP:-$bt/..}/.." && pwd)" "$work/home/cubrid-testtools"
+# The CTP the cases run with: QDR_CTP, or this tree's; from a repository, as testers have it. QDR_OWN_CTP=1: as a tester with
+# shell_ctp_from_repo=false, which copies ~/cubrid-testtools/CTP for each case
+ctp=$(cd "${QDR_CTP:-$bt/..}/.." && pwd)
+ln -s "$ctp" "$work/home/cubrid-testtools"
+git init -q --bare "$work/ctp.git"
+(   cd "$ctp" && export GIT_DIR=$work/ctp.git GIT_INDEX_FILE=$work/ctp.index
+    git --work-tree=. -c core.autocrlf=false add -f CTP/bin CTP/common CTP/conf CTP/sql CTP/shell CTP/isolation
+    git update-ref refs/heads/develop "$(git -c user.name=t -c user.email=t@localhost commit-tree "$(git write-tree)" -m CTP)" )
 S=$bt/../common/sched/lib
 cp="$bt/lib/json.jar:$bt/lib/jsch-0.1.55.jar:$S/activemq-client-5.8.0.jar:$S/geronimo-jms_1.1_spec-1.1.1.jar"
 find "$bt/src" -name '*.java' ! -path '*/builder/test/*' > "$work/sources.txt"
@@ -52,12 +58,22 @@ regression_ssh_user=qa
 regression_finish_minutes=${finish:-3}
 regression_crash_minutes=${finish:-60}
 tc_checkout_mode=shared
+ctp_sql_repo=file://$work/ctp.git
+ctp_sql_ref=develop
+shell_ctp_from_repo=$([ -n "$QDR_OWN_CTP" ] && echo false || echo true)
 CONF
     nice java -Duser.home="$work/home" -cp "$work/classes:$cp" TesterCheck "$work/$port.conf" "$@"
 }
 case "$mode" in
     standins)
-        tc=$work/tc/shell/_qdr; mkdir -p "$tc/qdr_conf/cases" "$tc/qdr_fatal/cases" "$tc/qdr_sleepy/cases" "$tc/qdr_late/cases" "$tc/qdr_blank/cases"
+        tc=$work/tc/shell/_qdr; mkdir -p "$tc/qdr_conf/cases" "$tc/qdr_fatal/cases" "$tc/qdr_sleepy/cases" "$tc/qdr_late/cases" "$tc/qdr_blank/cases" "$tc"/qdr_ctp{1,2}/cases
+        # What a case does to its CTP stays with it
+        for n in 1 2; do
+            printf '%s\n' '. $init_path/init.sh' 'init test' 'echo "CTP on $(findmnt -n -o FSTYPE $CTP_HOME)"' \
+                '[ ! -e $init_path/left ] && [ -s $CTP_HOME/bin/ini.sh ] && ! grep left $init_path/init.sh && write_ok || write_nok "of another case"' \
+                'echo left > $init_path/left; echo "# left" >> $init_path/init.sh; rm $CTP_HOME/bin/ini.sh' \
+                '[ -s $init_path/left ] && [ ! -e $CTP_HOME/bin/ini.sh ] && grep left $init_path/init.sh && write_ok || write_nok "cannot write"' > "$tc/qdr_ctp$n/cases/qdr_ctp$n.sh"
+        done
         printf '%s\n' 'left=$(cd $CUBRID && ls -A var && find log -type f && ls conf | grep org)' '. $init_path/init.sh' 'init test' \
             '[ -z "$left" ] && write_ok || write_nok "left: $left"' '[ "$(umask)" = 0002 ] && write_ok || write_nok "umask $(umask)"' \
             'read -t 2 line; [ $? -gt 128 ] && write_ok || write_nok "standard input ends"' \
@@ -70,7 +86,7 @@ case "$mode" in
         # A result that is written after the case's end, by something the case left running, and one that never comes
         printf '%s\n' '. $init_path/init.sh' 'init test' '(sleep 4; write_ok) < /dev/null > /dev/null 2>&1 &' > "$tc/qdr_late/cases/qdr_late.sh"
         printf '%s\n' '. $init_path/init.sh' 'init test' 'echo "ends without a result"' > "$tc/qdr_blank/cases/qdr_blank.sh"
-        run 18990 "$work/tc" "$image" 1 standins shell/_qdr/qdr_{conf/cases/qdr_conf,fatal/cases/qdr_fatal,late/cases/qdr_late,blank/cases/qdr_blank,sleepy/cases/qdr_sleepy}.sh;;
+        run 18990 "$work/tc" "$image" 1 standins shell/_qdr/qdr_{conf/cases/qdr_conf,ctp1/cases/qdr_ctp1,ctp2/cases/qdr_ctp2,fatal/cases/qdr_fatal,late/cases/qdr_late,blank/cases/qdr_blank,sleepy/cases/qdr_sleepy}.sh;;
     crash)
         tc=$work/tc/shell/_qdr
         for n in qdr_core1 qdr_core2; do
