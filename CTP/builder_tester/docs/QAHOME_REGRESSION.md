@@ -297,6 +297,8 @@ fault** in the answer, and the runner sends the case elsewhere.
   and every line as `name = value`. Some cases depend on both. A tester does the same with `cubridConf` (the lines are
   in `shell_docker.conf`), once per build, in a container of its own; each case gets the files before it starts. The
   results are the same, byte for byte, as those of a deployment by CTP. When they cannot be made, that is a system fault.
+  A parameter that an older version does not know would keep its server from starting. `run_shell_docker.sh` gives the
+  runner a copy of the settings without it, made by CTP's `strip_unsupported_conf_params`, as `run_shell.sh` does.
   One line more, `inquire_on_exit=3`, is not in CTP's guide, but the VMs have it: the call stacks of their crashes end in
   `er_log` -> `abort()`, which only this value does. With it a fatal error leaves a core file and a call stack in release
   builds too. Without it a release build exits with 1: the crash is still found, in the server's log, but without a stack.

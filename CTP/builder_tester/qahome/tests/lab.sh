@@ -51,8 +51,8 @@ queue=QUEUE_CUBRID_QA_SHELL_LINUX
 
 die() { echo "lab.sh: $*" >&2; exit 1; }
 
-# this machine's address on Docker's bridge
-bridge() { ip -4 -o addr show docker0 2>/dev/null | awk '{sub("/.*", "", $4); print $4}'; }
+# this machine's address on Docker's bridge; nothing without Docker
+bridge() { PATH=$PATH:/usr/sbin:/sbin ip -4 -o addr show docker0 2>/dev/null | awk '{sub("/.*", "", $4); print $4}'; }
 
 # in the controller's account: nothing of this shell's environment gets in
 controller() {
@@ -341,7 +341,9 @@ case "$cmd" in
     stop) stop_all ;;
     status) for f in "$lab"/run/*.pid; do [ -f "$f" ] && { n=$(basename "$f" .pid); echo "$n: $(alive "$n" && echo "runs, pid $(cat "$f")" || echo dead)"; }; done ;;
     tc) take_cases "$1" ;;
-    cases) rm -rf "$lab/tc-src"; bash "$here/lab/cases.sh" "$lab/tc-src" "$(bridge):$counter_port" "$@"; take_cases "$lab/tc-src" ;;
+    cases) address=$(bridge)
+        [ -n "$address" ] || die "docker0 has no address: the cases could not ask the counter"
+        rm -rf "$lab/tc-src"; bash "$here/lab/cases.sh" "$lab/tc-src" "$address:$counter_port" "$@"; take_cases "$lab/tc-src" ;;
     build) new_build "$@" ;;
     conf) setconf "$@" ;;
     send) case "$1" in shell) d= ;; shell_debug) d=-debug ;; *) die "send shell|shell_debug BUILD" ;; esac

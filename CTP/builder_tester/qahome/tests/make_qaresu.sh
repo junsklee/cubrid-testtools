@@ -1,5 +1,5 @@
 #!/bin/bash
-# Creates a small local copy of QAHome's database for tests: the full schema, no rows, no users, no passwords.
+# Creates a small local copy of QAHome's database for tests: the full schema, two rows, no users, no passwords.
 #
 #   make_qaresu.sh <database name>
 #
@@ -44,10 +44,16 @@ tr -d '\r' < "$QDR_SCHEMA" | grep -v -i "add_user\|set_password\|MANUAL_USER" > 
 csql -S -u dba -l -i "$dir/ddl/01_schema.sql" "$db" > "$dir/ddl/01_schema.log" 2>&1 || true
 csql -S -u dba -l -e -i "$dir/ddl/02_later.sql" "$db" > "$dir/ddl/02_later.log" 2>&1 || true
 
+# The only rows: who looks after a category. QAHome's import of a run fails without them
+csql -S -u dba -c "insert into verify_assignee_default(id, env_os, env_bit, sce_mcat, sce_cat, assignee, charger)
+    values (1, 'linux', '64bits', 'basic', 'shell', 'lab', 'lab'), (2, 'linux', '64bits', 'basic', 'shell_debug', 'lab', 'lab')" "$db" > "$dir/ddl/03_rows.log" 2>&1
+
 mkdir -p "$dir/ddl/sp"
 "${JAVA_HOME:-/usr/lib/jvm/java-1.8.0}/bin/javac" -d "$dir/ddl/sp" "$QDR_QAHOME_SRC/src/java/QAHomepage_SP.java"
 mkdir -p "$dir/java"
 cp "$dir/ddl/sp/"*.class "$dir/java/"
+# QAHome's procedures need a server that starts its Java machine
+grep -qxF "[@$db]" "$CUBRID/conf/cubrid.conf" || printf '[@%s]\njava_stored_procedure=yes\n' "$db" >> "$CUBRID/conf/cubrid.conf"
 
 n=$(csql -S -u dba -l -c "select count(*) from db_class where is_system_class = 'NO'" "$db" | awk '/count/ { print $NF }')
 echo "created $db: $n tables and views"

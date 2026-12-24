@@ -18,6 +18,7 @@ cat > "$work/jdk/bin/java" <<'JAVA'
 # the runner: notes what it was started with, writes a report of STUB_LINES lines, ends with STUB_RC
 env | grep -E '^(MSG_ID|BUILD_|TC_PIN_|url=)' | sort > "$CTP_HOME/env"
 echo start >> "$CTP_HOME/starts"
+echo "${!#}" > "$CTP_HOME/given"
 d=$CTP_HOME/result/shell_docker/$MSG_ID
 mkdir -p "$d"
 {
@@ -42,6 +43,7 @@ ctp() {
     echo '# shell_docker' > "$ctp/common/ext/run_rerun.sh"
     printf '#!/bin/sh\necho "$4" >> "$CTP_HOME/mails"\nprintf %%s "$6" > "$CTP_HOME/mail"\n' > "$ctp/common/script/run_mail_send"
     chmod +x "$ctp/common/script/run_mail_send"
+    cp "$QDR_CTP/common/script/strip_unsupported_conf_params" "$ctp/common/script/"
     printf '%s\n' "owner_email=owner@example.com" "runner_restart_pause_seconds=0" "$@" > "$ctp/conf/shell_docker.conf"
 }
 # script [NAME=VALUE...] [-- ARG...]: runs it as start_consumer.sh does, with "sh"; its exit status in $rc
@@ -63,6 +65,20 @@ ok "$rc $(lines starts) $(lines mails)" "0 1 0" "a clean run: one start, no mail
 ok "$(grep -c '^TC_PIN_\|^url=http' "$ctp/env")" 3 "the runner gets the package and the testcase commit"
 script -- YES
 ok "$rc $(seen '^TC_PIN_COMMIT=0123$' env)" "0 1" "continue mode without the testcase commit: from the run's own note"
+
+ctp older default.cubrid.ha_enable_replication_option=yes default.cubrid.inquire_on_exit=3
+before=$(cat "$ctp/conf/shell_docker.conf")
+script BUILD_ID=11.4.0.1-abc
+given=$(cat "$ctp/given")
+ok "$rc $(grep -c 'ha_enable_replication_option' "$given") $(grep -c 'inquire_on_exit=3' "$given") $(seen 'removed ha_enable_replication_option' log)" "0 0 1 1" \
+    "a build that does not know a parameter gets settings without it, by CTP's own list"
+ok "$(cat "$ctp/conf/shell_docker.conf")" "$before" "... in a copy"
+ok "$(stat -c %a "$given")" 600 "... that nobody else can read: it has the database's password"
+script MSG_ID=msg-2 BUILD_ID=11.5.0.1-abc
+ok "$rc $(grep -c 'ha_enable_replication_option=yes' "$(cat "$ctp/given")")" "0 1" "a build that knows it keeps it"
+rm "$ctp/common/script/strip_unsupported_conf_params"
+script MSG_ID=msg-3 BUILD_ID=11.4.0.1-abc
+ok "$rc $(cat "$ctp/given")" "0 $ctp/conf/shell_docker.conf" "a CTP without that script: the settings as they are"
 
 ctp message
 printf 'MSG_ID:msg-1\nTC_PIN_BRANCH:release/11.4\nTC_PIN_COMMIT:4567\nTC_PIN_ODD:$(touch %s/odd)\n' "$ctp" > "$ctp/common/sched/result/consumerMsg.info"

@@ -682,7 +682,8 @@ Then look at the failures in QAHome as before. These cases behave differently th
 | `_06_issues/_11_1h/bug_bts_5342` | Fails on builds before 11.5.0.3643, in release: an engine bug (CBRD-29158), which shows here more often than on the VMs |
 | `_35_cherry/issue_21654_server_side_loaddb/stat_info` | Passes in release, but checks nothing: it looks at the counters of a load before there are any. The report names it (5.2) |
 | `_06_issues/_24_1h/cbrd_25369`, `_35_cherry/issue_21654_server_side_loaddb/with_dml_1`, `_01_utility/_40_broker/_enhance_b2` | Fail now and then while other cases run beside them, and pass when they run again alone |
-| `_06_issues/_12_2h/bug_bts_8576`, `_06_issues/_15_2h/bug_bts_17529`, `_06_issues/_11_2h/bug_bts_5295` | Pass, but test less: the container has no `demodb` (the first two) and no `python` (the third) |
+| `_06_issues/_11_2h/bug_bts_5295` | The console says `python: command not found`. It changes nothing: the check that needs `python` (2) looks for an error in the output, where the program never writes one, so it cannot fail on the VMs either |
+| `_06_issues/_26_2h/cbrd_26777`, `cbrd_27831` | Four checks more in debug than on the VMs: there the group may write to `$CUBRID/conf`, and these checks are left out |
 
 ---
 

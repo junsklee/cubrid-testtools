@@ -154,6 +154,20 @@ function take_pins()
     fi
 }
 
+# Where the runner reads its settings: a copy without the parameters that this build does not know, as run_shell.sh makes
+# one of its template. CTP's own script has the list of them.
+function settings_for_build()
+{
+    local copy strip=$CTP_HOME/common/script/strip_unsupported_conf_params
+    copy=$(run_dir)/shell_docker.conf
+    if [ -f "$strip" ] && (umask 077; cp -f "$conf" "$copy"); then
+        bash "$strip" "$copy" "$BUILD_ID" | tee -a "$tmplog" >&2
+        echo "$copy"
+    else
+        echo "$conf"
+    fi
+}
+
 function run_shell_docker()
 {
     local jar java logdir rc most pause heap wait_s
@@ -202,7 +216,7 @@ function run_shell_docker()
     pause=$(conf_number runner_restart_pause_seconds 60)
     restarts=0
     while true; do
-        "$java" "-Xmx$heap" '-XX:OnOutOfMemoryError=kill -9 %p' -Dfile.encoding=UTF-8 -jar "$jar" "$conf" 2>&1 | tee -a "$tmplog"
+        "$java" "-Xmx$heap" '-XX:OnOutOfMemoryError=kill -9 %p' -Dfile.encoding=UTF-8 -jar "$jar" "$(settings_for_build)" 2>&1 | tee -a "$tmplog"
         rc=${PIPESTATUS[0]}
         say "runner exit $rc"
         case $rc in

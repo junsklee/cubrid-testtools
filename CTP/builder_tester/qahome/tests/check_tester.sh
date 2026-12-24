@@ -1,8 +1,9 @@
 #!/bin/bash
 # Runs cases through the real RegressionExecutor (the tester side of a regression run) in real containers.
 #
-#   check_tester.sh standins IMAGE                     stand-in cases: what a case finds (configuration files, var, log, umask), a
-#                                                      fatal error, a hang past a 1-minute timeout
+#   check_tester.sh standins IMAGE                     stand-in cases: what a case finds (configuration files, var, log, umask,
+#                                                      standard input), a fatal error, a late result and none, a hang past a
+#                                                      1-minute timeout
 #   check_tester.sh crash IMAGE                        two crashes with one SUMMARY (gcore of a server): the first is kept in
 #                                                      full, the second keeps its stacks and opens the first; then a tester
 #                                                      killed while a case runs, and what the next one cleans up
@@ -59,6 +60,7 @@ case "$mode" in
         tc=$work/tc/shell/_qdr; mkdir -p "$tc/qdr_conf/cases" "$tc/qdr_fatal/cases" "$tc/qdr_sleepy/cases" "$tc/qdr_late/cases" "$tc/qdr_blank/cases"
         printf '%s\n' 'left=$(cd $CUBRID && ls -A var && find log -type f && ls conf | grep org)' '. $init_path/init.sh' 'init test' \
             '[ -z "$left" ] && write_ok || write_nok "left: $left"' '[ "$(umask)" = 0002 ] && write_ok || write_nok "umask $(umask)"' \
+            'read -t 2 line; [ $? -gt 128 ] && write_ok || write_nok "standard input ends"' \
             'cd $CUBRID/conf && grep -v "^#" cubrid.conf cubrid_ha.conf cubrid_broker.conf' > "$tc/qdr_conf/cases/qdr_conf.sh"
         printf '%s\n' '. $init_path/init.sh' 'init test' 'mkdir -p $CUBRID/log' \
             'echo "Time: 12/23/26 20:40:00.000 - FATAL ERROR *** file x.c, line 1 stand-in" >> $CUBRID/log/standin.err' \

@@ -73,6 +73,11 @@ public final class RegressionScript {
         // A committed or left-over .result must never count; CTP empties it before the case
         s.append("rm -f '").append(result).append("' '/workspace/").append(result).append("'\n");
         s.append("echo > '").append(result).append("'\n");
+        // CUBRID's installer makes demodb (share/scripts/setup.sh), and CTP puts it back before each case. Few cases use it: it
+        // is made for those that name it, which takes seconds and 200 MB
+        s.append("if [ -x \"$CUBRID/demo/make_cubrid_demo.sh\" ] && grep -rqsw --include='*.sh' --include='*.sql' --include='*.java' --include='*.c' demodb .; then\n");
+        s.append("  (mkdir -p \"$CUBRID/databases/demodb\" && cd \"$CUBRID/databases/demodb\" && \"$CUBRID/demo/make_cubrid_demo.sh\") < /dev/null > /dev/null 2>&1\n");
+        s.append("fi\n");
         // Before each case CTP puts its configuration files in place and empties var and log (Test.resetCUBRID_linux). The
         // .org files are not on a CTP node: change_db_parameter and its like make them at their first use in a case
         s.append("rm -f \"$CUBRID\"/conf/{cubrid,cubrid_broker,cubrid_gateway,cubrid_ha}.conf.org\n");
@@ -82,11 +87,15 @@ public final class RegressionScript {
         s.append("find \"$CUBRID/log\" -type f -delete\n");
         s.append("umask 0002\n");   // that of an account of its own, as on the nodes; root has 0022
         s.append("export -p > \"$QDR_OUT/").append(ENV_FILE).append("\"\n");
+        // CTP's case has a standard input that stays open and empty: a command that asks for something waits there until the
+        // case's time is over, and does not go on as with /dev/null. Open for reading and writing, a pipe never ends
+        s.append("{ mkfifo \"$QDR_OUT/stdin\" && exec 8<> \"$QDR_OUT/stdin\" && rm -f \"$QDR_OUT/stdin\"; } 2>/dev/null || exec 8< /dev/null\n");
         s.append("printf '@@QDR-START %s@@\\n' '").append(token).append("'\n");
         // In the foreground, as CTP runs it (a background job would ignore SIGINT); exec keeps the pid. When the case's shell is
         // killed, as after a timeout, this one says so on its stderr: not a word of the case
         s.append("{ sh -c 'echo $$ > \"$1\"; shift; exec sh \"$@\" 2>&1' regression-case \"$QDR_OUT/")
-            .append(CASE_PID_FILE).append("\" '").append(testScript).append("'; QDR_EXIT=$?; } 2>/dev/null\n");
+            .append(CASE_PID_FILE).append("\" '").append(testScript).append("' <&8 8>&-; QDR_EXIT=$?; } 2>/dev/null\n");
+        s.append("exec 8>&-\n");
         s.append("printf '\\n@@QDR-END %s %s@@\\n' '").append(token).append("' \"$QDR_EXIT\"\n");
 
         // The text so far; crash_check.sh puts the whole one there when the after-case check is through. In one step: a
