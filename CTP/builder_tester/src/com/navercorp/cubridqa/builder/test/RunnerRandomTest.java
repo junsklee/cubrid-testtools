@@ -40,13 +40,14 @@ import java.util.logging.Logger;
  */
 public class RunnerRandomTest {
     private static final String[] KINDS = {"hasty", "patient", "rerun"};
-    /** A case, its row, its row when it did not run alone, its verdict in a re-run. */
+    /** A case and its verdict in a re-run. What it has in a daily run: {@link OneRun#healthy}. */
     private static final String[][] CASES = {
-        {"pass", "OK/0/N/N", "OK/0/N/N", "PASS"},
-        {"flaky", "OK/1/N/N", "NOK/0/N/N", "FAIL"},
-        {"fail", "NOK/1/N/N", "NOK/0/N/N", "FAIL"},
-        {"slow", "OK/1/N/N", "NOK/0/Y/N", "FAIL timeout"},
-        {"core", "NOK/0/N/Y", "NOK/0/N/Y", "FAIL core file or fatal error found"},
+        {"pass", "PASS"},
+        {"flaky", "FAIL"},
+        {"stubborn", "FAIL"},
+        {"fail", "FAIL"},
+        {"slow", "FAIL timeout"},
+        {"core", "FAIL core file or fatal error found"},
     };
     private static final AtomicInteger checks = new AtomicInteger();
     /** Kept here: Java forgets the level of a logger that nobody holds. */
@@ -94,6 +95,9 @@ public class RunnerRandomTest {
         private final boolean hasty;
         /** A hasty run whose only trouble is a case that takes its tester down at every try. */
         private final boolean killer;
+        /** testcase_retry_num and alone_timeouts of a daily run. */
+        private int repeats = 2;
+        private boolean aloneTimeouts;
         /** Names of the cases: their lines of CASES. */
         private final Map<String, String[]> cases = new TreeMap<>();
         private final Map<String, Integer> executions = new TreeMap<>();
@@ -157,7 +161,14 @@ public class RunnerRandomTest {
             String msg = kind + "_" + seed;
             ledger = QahomeRunnerTest.root.toPath().resolve("state-" + msg + "/" + msg + "/run.jsonl");
             if (kind.equals("rerun")) rerun = new QahomeRerunTest.Rerun(msg, new ArrayList<>(cases.keySet()));
-            else daily = new QahomeRunnerTest.Run(msg, new Properties());
+            else {
+                repeats = rnd.nextInt(3) == 0 ? rnd.nextInt(4) : 2;
+                aloneTimeouts = rnd.nextInt(3) == 0;
+                Properties p = new Properties();
+                p.setProperty("testcase_retry_num", "" + repeats);
+                p.setProperty("alone_timeouts", aloneTimeouts ? "yes" : "no");
+                daily = new QahomeRunnerTest.Run(msg, p);
+            }
             builder = daily == null ? rerun.builder : daily.builder;
             builder.plan.clear();
             builder.plan.addAll(cases.keySet());
@@ -183,7 +194,7 @@ public class RunnerRandomTest {
                 spoiled = new double[] {0, 0.1, 0.3, 0.7}[rnd.nextInt(4)];
             }
             if (!killer && !builder.aloneHangs) timing.stuckMs = 400;
-            story.append("plan ").append(builder.plan).append(", limit ").append(timing.infraWaitMs).append(" ms, for runs alone ").append(timing.aloneBudgetMs)
+            story.append("plan ").append(builder.plan).append(", ").append(repeats).append(" repeats").append(aloneTimeouts ? ", also of timeouts" : "").append(", limit ").append(timing.infraWaitMs).append(" ms, for runs alone ").append(timing.aloneBudgetMs)
                 .append(builder.aloneHangs ? " ms, and they hang" : " ms").append(builder.coresHidden ? ", cores hidden" : "");
         }
 
@@ -326,23 +337,32 @@ public class RunnerRandomTest {
             Map<String, String> items = daily.items();
             Map<String, Object> main = daily.main();
             String comment = String.valueOf(main.get("comment"));
-            List<String> failedOnce = new ArrayList<>();
+            Map<String, List<Integer>> failedRuns = daily.failedRuns();
             int passed = 0;
             int notAlone = 0;
             int notTested = killer ? 1 : 0;
             for (Map.Entry<String, String[]> c : cases.entrySet()) {
                 String row = items.remove(c.getKey());
-                String healthy = c.getValue()[1];
-                String once = c.getValue()[2];
-                check(healthy.equals(row) || hasty && !killer && (row == null || once.equals(row)), c.getKey() + " has the row " + row + "; the comment: " + comment);
-                check((row == null) == comment.contains("/" + c.getKey() + ".sh: "), c.getKey() + " has the row " + row + ", and the comment says: " + comment);
-                if (row == null) notTested++;
-                else if (!healthy.equals(once)) failedOnce.add(c.getKey());
-                if (row != null && row.startsWith("OK")) passed++;
-                if (row != null && !row.equals(healthy)) notAlone++;
+                List<Integer> failed = failedRuns.remove(c.getKey());
+                String has = c.getKey() + " has the row " + row + " and in shell_retry_log " + failed + "; the comment: " + comment;
+                check((row == null) == comment.contains("/" + c.getKey() + ".sh: "), has);
+                if (row == null) {
+                    check(hasty && !killer && failed == null, has);
+                    notTested++;
+                    continue;
+                }
+                if (row.startsWith("OK")) passed++;
+                int retry = Integer.parseInt(row.split("/")[1]);
+                // recorded from a run that is in shell_retry_log too, for it was to run again
+                boolean givenUp = failed != null && failed.size() == retry + 1;
+                List<Integer> before = new ArrayList<>();
+                for (int i = 0; i < (givenUp ? retry + 1 : retry); i++) before.add(i);
+                check(before.isEmpty() ? failed == null : before.equals(failed), has);
+                check(givenUp ? hasty && !killer && givenUp(c.getValue()[0], row, retry) : healthy(c.getValue()[0]).contains(row), has);
+                if (givenUp) notAlone++;
             }
             check(items.toString().equals("{l1=SKIP2, m1=SKIP1}"), "besides the plan's cases there are the two skipped ones: " + items);
-            check(daily.retryLog().equals(failedOnce), "first failures: " + daily.retryLog() + " instead of " + failedOnce);
+            check(failedRuns.isEmpty(), "failed runs of other cases: " + failedRuns);
             check(sum(" failed case(s) were not run alone: ", comment) == notAlone && sum(" case(s) could not be tested ", comment) == notTested,
                 notAlone + " not run alone, " + notTested + " not tested, and the comment says: " + comment);
             check(builder.coresHidden == comment.contains(": core files are not found there"), "cores hidden: " + builder.coresHidden + ", and the comment says: " + comment);
@@ -355,6 +375,28 @@ public class RunnerRandomTest {
                 "one run and one import: " + daily.db.table("shell_main") + ", " + imports);
         }
 
+        /**
+         * The rows a case may have when nothing keeps it from running again. One that passes in its third run does so in what
+         * the runner takes for the second when the result of a run before was lost.
+         */
+        private List<String> healthy(String kind) {
+            switch (kind) {
+                case "pass": return Arrays.asList("OK/0/N/N");
+                case "flaky": return Arrays.asList(repeats > 0 ? "OK/1/N/N" : "NOK/0/N/N");
+                case "stubborn": return repeats > 1 ? Arrays.asList("OK/2/N/N", "OK/1/N/N") : repeats > 0 ? Arrays.asList("NOK/1/N/N", "OK/1/N/N") : Arrays.asList("NOK/0/N/N");
+                case "fail": return Arrays.asList("NOK/" + repeats + "/N/N");
+                case "slow": return Arrays.asList(aloneTimeouts ? "OK/1/N/N" : "NOK/0/Y/N");
+                default: return Arrays.asList("NOK/0/N/Y");
+            }
+        }
+
+        /** Whether a case that did not get all its runs may have this row. */
+        private boolean givenUp(String kind, String row, int retry) {
+            if (kind.equals("slow")) return aloneTimeouts && row.equals("NOK/0/Y/N");
+            return row.equals("NOK/" + retry + "/N/N") && retry < repeats
+                && (kind.equals("fail") || kind.equals("stubborn") && retry < 2 || kind.equals("flaky") && retry == 0);
+        }
+
         /** The comment's lines "N words", one for each reason: N in all. */
         private static int sum(String words, String comment) {
             int sum = 0;
@@ -364,7 +406,7 @@ public class RunnerRandomTest {
 
         private void verdicts() throws IOException {
             Map<String, String> expected = new TreeMap<>();
-            for (Map.Entry<String, String[]> c : cases.entrySet()) expected.put(c.getKey(), c.getValue()[3]);
+            for (Map.Entry<String, String[]> c : cases.entrySet()) expected.put(c.getKey(), c.getValue()[1]);
             check(rerun.verdicts().equals(expected), "verdicts " + rerun.verdicts() + " instead of " + expected);
             for (String c : cases.keySet()) check(rerun.result(c, "worker.txt").contains("console of " + c), "the files of " + c);
         }

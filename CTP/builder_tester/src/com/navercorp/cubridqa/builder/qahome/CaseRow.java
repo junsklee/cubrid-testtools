@@ -24,7 +24,7 @@ public final class CaseRow {
     /** Text for {@code shell_last_pass}. */
     final String lastPassCont;
     final Skip skip;
-    /** 0 for a case's first run, 1 for its run alone. */
+    /** Which run of the case it is: 0 the one in the suite, 1 and more those alone. */
     final int retryCount;
     final long endTime;
 

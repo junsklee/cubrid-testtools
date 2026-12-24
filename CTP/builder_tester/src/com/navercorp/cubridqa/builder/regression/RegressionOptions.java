@@ -101,7 +101,7 @@ public final class RegressionOptions {
         require(ctpCommit.isEmpty() || ctpCommit.matches("[0-9a-f]{40}"), "ctpCommit must be 40 hex digits");
         maxPerTester = intIn(o, "maxPerTester", 0, 0, 1000);
         testerMaxTests = intIn(o, "testerMaxTests", 0, 0, 1000);
-        caseTimeoutMinutes = intIn(o, "caseTimeoutMinutes", 90, 1, 24 * 60);
+        caseTimeoutMinutes = intIn(o, "caseTimeoutMinutes", 60, 1, 24 * 60);
         String scratch = o.optString("scratch", "disk");
         require("disk".equals(scratch) || "tester".equals(scratch), "scratch must be disk or tester");
         scratchOnDisk = "disk".equals(scratch);

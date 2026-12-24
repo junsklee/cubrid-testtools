@@ -105,7 +105,7 @@ public final class WriterVsCtp {
                 ResultText text = new ResultText(r.file(), r.result, r.console, r.timedOut, r.when);
                 CaseRow row = CaseRow.ran(r.file(), ENV, 1000 + n, text, r.timedOut, r.retry, System.currentTimeMillis());
                 if (r.again) {
-                    w.recordFirstFailure(row);
+                    w.recordFailedRun(row);
                 } else {
                     w.record(row, true);
                 }

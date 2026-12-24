@@ -51,7 +51,7 @@ public class RunnerE2E {
     static {
         for (String c : new String[]{"c1", "c2", "c3", "c4"}) EXPECTED.put(c, "OK/0/N/N");
         EXPECTED.put("flaky", "OK/1/N/N");
-        EXPECTED.put("fail", "NOK/1/N/N");
+        EXPECTED.put("fail", "NOK/2/N/N");
         EXPECTED.put("core", "NOK/0/N/Y");
         EXPECTED.put("fault", "OK/0/N/N");
         EXPECTED.put("mac", "skipped 1");
@@ -233,7 +233,7 @@ public class RunnerE2E {
             }
         }
         Collections.sort(retry);
-        check(retry.toString().equals("[fail.sh, flaky.sh]"), what + ": first failures in shell_retry_log: " + retry);
+        check(retry.toString().equals("[fail.sh, fail.sh, flaky.sh]"), what + ": failed runs in shell_retry_log: " + retry);
         try (Connection c = db(); PreparedStatement st = c.prepareStatement(
             "select total_scenario, executed_scenario, skipped_macro, skipped_temp, success_num, fail_num, test_error from shell_main where main_id=?")) {
             st.setInt(1, main);

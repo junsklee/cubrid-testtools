@@ -227,7 +227,7 @@ public class RunnerClientTest {
         check(c.buildType().equals("debug") && c.testers.size() == 2, "config: shell_debug is a debug build; two testers");
         check(c.runDir().getPath().equals("/home/qa/CTP/result/shell_docker/261223-193000-012-000001"), "config: the run's directory " + c.runDir());
         check(c.infraMaxTries == 4 && c.aloneBudgetMinutes == 240 && c.infraWaitMinutes == 120 && c.aloneMaxPerTester == 1
-            && c.aloneTimeouts && c.extraExcludes.equals(Collections.singletonList("shell/_25_unstable")), "config: the defaults of section 4");
+            && c.repeats == 2 && !c.aloneTimeouts && c.extraExcludes.equals(Collections.singletonList("shell/_25_unstable")), "config: the defaults of section 4");
         check(!c.toString().contains("secret-pwd"), "config: no password in its text");
 
         JSONObject r = c.request("s1", Arrays.asList("shell/a/cases/a.sh"), c.testers, false);

@@ -106,8 +106,8 @@ public final class QahomeWriter {
     private long lastEnd;
     /** Cases with a row in shell_items, and whether they passed. */
     private final Map<String, Boolean> recorded = new HashMap<>();
-    /** Cases with a row in shell_retry_log. */
-    private final Set<String> firstFailures = new HashSet<>();
+    /** The rows of shell_retry_log, by case and retry_count. */
+    private final Set<String> failedRuns = new HashSet<>();
     private boolean core;
     /** The database may hold more than this object knows: read before writing. */
     private boolean unsure = true;
@@ -177,22 +177,22 @@ public final class QahomeWriter {
         }
     }
 
-    /** The first run of a case that will run once more. */
-    public synchronized void recordFirstFailure(CaseRow row) throws SQLException {
+    /** A failed run of a case that runs again. */
+    public synchronized void recordFailedRun(CaseRow row) throws SQLException {
         try (Transaction t = new Transaction()) {
             readIfUnsure(t.conn);
-            if (firstFailures.contains(inRetryLog(row.caseFile))) {
+            if (failedRuns.contains(inRetryLog(row.caseFile, row.retryCount))) {
                 return;
             }
             insertCase(t.conn, "shell_retry_log", mainId, row);
             t.commit();
-            firstFailures.add(inRetryLog(row.caseFile));
+            failedRuns.add(inRetryLog(row.caseFile, row.retryCount));
         }
     }
 
     /** shell_retry_log.case_file is shorter than the longest case path, and CUBRID cuts silently. */
-    private static String inRetryLog(String caseFile) {
-        return caseFile.length() <= 200 ? caseFile : caseFile.substring(0, 200);
+    private static String inRetryLog(String caseFile, int retryCount) {
+        return retryCount + " " + (caseFile.length() <= 200 ? caseFile : caseFile.substring(0, 200));
     }
 
     /** The final result of a case. Does nothing when the case has one. */
@@ -317,7 +317,7 @@ public final class QahomeWriter {
             return;
         }
         recorded.clear();
-        firstFailures.clear();
+        failedRuns.clear();
         core = false;
         try (PreparedStatement st = conn.prepareStatement("select executed_scenario, end_time from shell_main where main_id=?")) {
             st.setInt(1, mainId);
@@ -340,11 +340,11 @@ public final class QahomeWriter {
                 }
             }
         }
-        try (PreparedStatement st = conn.prepareStatement("select case_file from shell_retry_log where main_id=?")) {
+        try (PreparedStatement st = conn.prepareStatement("select case_file, retry_count from shell_retry_log where main_id=?")) {
             st.setInt(1, mainId);
             try (ResultSet rs = st.executeQuery()) {
                 while (rs.next()) {
-                    firstFailures.add(rs.getString(1));
+                    failedRuns.add(inRetryLog(rs.getString(1), rs.getInt(2)));
                 }
             }
         }

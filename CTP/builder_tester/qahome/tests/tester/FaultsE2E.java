@@ -31,7 +31,7 @@ public class FaultsE2E extends LabClient {
     static {
         for (String c : new String[] {"nap3_1", "nap3_2", "nap3_3", "nap3_4", "nap3_5"}) HEALTHY.put(c, "OK/0/N/N");
         HEALTHY.put("flaky", "OK/1/N/N");
-        HEALTHY.put("wrong", "NOK/1/N/N");
+        HEALTHY.put("wrong", "NOK/2/N/N");
         ALL.put("container", FaultsE2E::container);
         ALL.put("dockerrun", FaultsE2E::dockerRun);
         ALL.put("tester", FaultsE2E::tester);
@@ -375,8 +375,8 @@ public class FaultsE2E extends LabClient {
             String g = got.get(e.getKey());
             if (g == null) missing.add(e.getKey());
             else if (!e.getValue().startsWith("skipped")) tested++;
-            // a failure whose second run was not possible is recorded from its first run
-            asExpected &= g == null || g.equals(e.getValue()) || (HEALTHY.get(e.getKey()).contains("/1/") && g.equals("NOK/0/N/N"));
+            // a failed case that could not run again as often as it should is recorded from its last run
+            asExpected &= g == null || g.equals(e.getValue()) || (HEALTHY.get(e.getKey()).matches("N?OK/[12]/.*") && g.matches("NOK/[01]/N/N"));
         }
         check(asExpected, "what was tested has its verdict, nothing else: " + got);
         check(!missing.isEmpty() && tested >= 2 && imports(r.main) == 1, tested + " tested and imported, " + missing + " not");
@@ -456,7 +456,7 @@ public class FaultsE2E extends LabClient {
             }
             check(numbers(main).startsWith(expected.size() + "/" + run + "/0/" + (expected.size() - run) + "/" + ok + "/" + (run - ok) + "/N 100"), what + ": shell_main's numbers: " + numbers(main));
             check(count("select count(*) from shell_main where msg_id='" + msg + "'") == 1 && imports(main) == 1, what + ": one shell_main, imported once");
-            check(retried(main).toString().equals(forgot ? "[wrong]" : "[flaky, wrong]"), what + ": shell_retry_log has the first failures only: " + retried(main));
+            check(retried(main).toString().equals(forgot ? "[wrong, wrong]" : "[flaky, wrong, wrong]"), what + ": shell_retry_log has the failed runs: " + retried(main));
             check(report().contains("Outcome: IMPORTED (exit 0)") && report().contains("Not tested: 0") && !report().contains("Accounting"), what + ": the report: " + line("Outcome") + ", " + line("Not tested"));
         }
 

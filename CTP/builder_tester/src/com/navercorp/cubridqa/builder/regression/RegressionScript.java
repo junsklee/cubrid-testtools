@@ -111,6 +111,12 @@ public final class RegressionScript {
         s.append("  bash \"$QDR_OUT/").append(CaseCrashes.SCRIPT).append("\" do_check_more_errors \"$TESTCASE_DIR\"\n");
         s.append(") > \"$QDR_OUT/").append(FINAL_CHECK_FILE).append("\" 2>&1\n");
         s.append("echo $? > \"$QDR_OUT/").append(FINAL_CHECK_EXIT_FILE).append("\"\n");
+        // CTP reads a blank .result up to six times, a second apart (Test.collectGeneralResult): something that the case left
+        // running may still write it
+        s.append("for i in 1 2 3 4 5; do grep -q '[^[:space:]]' '").append(result).append("' 2>/dev/null && break; sleep 1; done\n");
+        s.append("[ \"$i\" = 1 ] || ! grep -q '[^[:space:]]' '").append(result).append("' 2>/dev/null || { cat '").append(result)
+            .append("' > \"$QDR_OUT/").append(RESULT_FILE).append(".new\" && mv -f \"$QDR_OUT/").append(RESULT_FILE).append(".new\" \"$QDR_OUT/")
+            .append(RESULT_FILE).append("\"; }\n");
         s.append("[ ! -f \"$QDR_OUT/").append(RerunCase.SCRIPT).append("\" ] || bash \"$QDR_OUT/").append(RerunCase.SCRIPT)
             .append("\" after\n");
         // The container's own counters: cgroup v2, then v1

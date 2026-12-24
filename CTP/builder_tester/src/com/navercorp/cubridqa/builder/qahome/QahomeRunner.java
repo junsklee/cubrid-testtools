@@ -63,11 +63,11 @@ public final class QahomeRunner extends BuilderRun {
     private int gaps;
     /** Restarts that may write what is missing; then the run is imported as it is. */
     private static final int GAP_STARTS = 2;
-    /** Failed cases that did not run alone, by the reason. */
+    /** Failed cases that did not get all their runs alone, by the reason. */
     private final Map<String, Integer> notAlone = new LinkedHashMap<>();
     /** Rows decided before this start, written once the writer is ready. */
     private final Map<String, Judge.Decision> replayedRows = new LinkedHashMap<>();
-    private final Map<String, Judge.Decision> replayedFirst = new LinkedHashMap<>();
+    private final List<Judge.Decision> replayedFailedRuns = new ArrayList<>();
     private final List<String> accountingProblems = new ArrayList<>();
 
     public QahomeRunner(RunnerConfig cfg, BuilderClient builder, QahomeWriter.Connections db, WriteQueue.Probe probe,
@@ -220,7 +220,7 @@ public final class QahomeRunner extends BuilderRun {
             return "no case plan of " + cfg.tcCommit + ": " + problem[0];
         }
         apply(new JSONObject().put("e", "plan").put("tcCommit", cfg.tcCommit).put("ctpCommit", plan.optString("ctpCommit"))
-            .put("run", plan.getJSONArray("run")).put("macro", plan.optJSONArray("skippedByMacro")).put("list", plan.optJSONArray("skippedByList")));
+            .put("rules", rules().toJson()).put("run", plan.getJSONArray("run")).put("macro", plan.optJSONArray("skippedByMacro")).put("list", plan.optJSONArray("skippedByList")));
         log("plan: " + state.plannedCount() + " cases to run, " + state.skippedByMacro().size() + " skipped by macro, "
             + state.skippedByList().size() + " by the list" + (state.ctpCommit().isEmpty() ? "" : "; CTP " + state.ctpCommit()));
         return null;
@@ -483,8 +483,8 @@ public final class QahomeRunner extends BuilderRun {
             case RECORD:
                 if (live) write(d); else replayedRows.put(d.test, d);
                 break;
-            case FIRST_FAILURE:
-                if (live) writeFirst(d); else replayedFirst.put(d.test, d);
+            case FAILED_RUN:
+                if (live) writeFailedRun(d); else replayedFailedRuns.add(d);
                 break;
             case NOT_TESTED:
                 if (live) log("not tested: " + d.test + ": " + d.reason);
@@ -504,8 +504,8 @@ public final class QahomeRunner extends BuilderRun {
             writer.record(row(d), !(failures >= 3 && last instanceof QahomeWriter.LastPassException)));
     }
 
-    private void writeFirst(Judge.Decision d) {
-        queue.add("first run of " + d.test, (failures, last) -> writer.recordFirstFailure(row(d)));
+    private void writeFailedRun(Judge.Decision d) {
+        queue.add("failed run " + (d.retryCount + 1) + " of " + d.test, (failures, last) -> writer.recordFailedRun(row(d)));
     }
 
     /** The row of a decision, from the ledger: a queue of rows with their texts could take all memory. */
@@ -518,11 +518,11 @@ public final class QahomeRunner extends BuilderRun {
     }
 
     /**
-     * Rows decided before a restart that the database does not have. All first failures are offered: a case that has its
-     * row may lack its first failure still, and the writer passes over those that are there.
+     * Rows decided before a restart that the database does not have. All failed runs are offered: a case that has its
+     * row may lack one of them still, and the writer passes over those that are there.
      */
     private void writeReplayed() throws InterruptedException {
-        if (replayedRows.isEmpty() && replayedFirst.isEmpty()) return;
+        if (replayedRows.isEmpty() && replayedFailedRuns.isEmpty()) return;
         Set<String> have = null;
         String problem = null;
         try {
@@ -531,7 +531,7 @@ public final class QahomeRunner extends BuilderRun {
             problem = e.getMessage();
         }
         int n = 0;
-        for (Judge.Decision d : replayedFirst.values()) writeFirst(d);
+        for (Judge.Decision d : replayedFailedRuns) writeFailedRun(d);
         for (Judge.Decision d : replayedRows.values()) {
             if (have == null || !have.contains(Judge.CASE_FILE_PREFIX + d.test)) {
                 write(d);
@@ -540,7 +540,7 @@ public final class QahomeRunner extends BuilderRun {
         }
         log("after the restart: " + n + " decided row(s) to write" + (problem == null ? "" : " (the database could not say which it has: " + problem + ")"));
         replayedRows.clear();
-        replayedFirst.clear();
+        replayedFailedRuns.clear();
     }
 
     // ------------------------------------------------------------------ plumbing

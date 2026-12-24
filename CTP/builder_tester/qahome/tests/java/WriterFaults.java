@@ -133,7 +133,7 @@ public final class WriterFaults {
             add(q, w, row("a", "a-1 : OK", 0));
             add(q, w, row("b", "b-1 : OK", 0));
             CaseRow first = row("c", "c-1 : NOK", 0);
-            q.add("first c", (n, e) -> w.recordFirstFailure(first));
+            q.add("first c", (n, e) -> w.recordFailedRun(first));
             add(q, w, row("d", "d-1 : NOK\n : NOK found core file x", 0));
             add(q, w, row("c", "c-1 : OK", 1));
             q.add("comment", (n, e) -> w.comment("one case is missing"));

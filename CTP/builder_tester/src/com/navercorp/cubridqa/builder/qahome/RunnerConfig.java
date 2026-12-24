@@ -39,7 +39,7 @@ public final class RunnerConfig {
         "builder_url", "testers", "runner_jar", "state_dir", "state_keep_days", "runner_restarts", "runner_restart_pause_seconds",
         "runner_heap", "feedback_db_host", "feedback_db_port", "feedback_db_name", "feedback_db_user", "feedback_db_pwd",
         "feedback_notice_qahome_url", "owner_email", "qahome_os", "qahome_version", "exclude_macro", "exclude_file",
-        "extra_excludes", "infra_max_tries", "alone_timeouts", "alone_budget_minutes", "infra_wait_minutes", "import_min_percent",
+        "extra_excludes", "infra_max_tries", "testcase_retry_num", "alone_timeouts", "alone_budget_minutes", "infra_wait_minutes", "import_min_percent",
         "tester_wait_minutes", "max_per_tester", "alone_max_per_tester", "alone_tester_max_tests", "rerun_max_per_tester",
         "case_timeout_minutes", "scratch", "lease_minutes", "crash_full_archives", "core_exclude_file")));
 
@@ -62,6 +62,8 @@ public final class RunnerConfig {
     public final String excludeFile;
     public final List<String> extraExcludes;
     public final int infraMaxTries;
+    /** How often a failed case runs again, alone, until it passes. CTP's own name for it. */
+    public final int repeats;
     public final boolean aloneTimeouts;
     public final int aloneBudgetMinutes;
     public final int infraWaitMinutes;
@@ -127,7 +129,8 @@ public final class RunnerConfig {
         }
         extraExcludes = Collections.unmodifiableList(extra);
         infraMaxTries = num(p, "infra_max_tries", 4, 1, 20);
-        aloneTimeouts = yes(p, "alone_timeouts", true);
+        repeats = num(p, "testcase_retry_num", 2, 0, 10);
+        aloneTimeouts = yes(p, "alone_timeouts", false);
         aloneBudgetMinutes = num(p, "alone_budget_minutes", 240, 0, 24 * 60);
         infraWaitMinutes = num(p, "infra_wait_minutes", 120, 1, 24 * 60);
         importMinPercent = num(p, "import_min_percent", 50, 0, 100);
@@ -137,7 +140,7 @@ public final class RunnerConfig {
         rerunMaxPerTester = num(p, "rerun_max_per_tester", 4, 1, 1000);
         testerWaitMinutes = num(p, "tester_wait_minutes", 10, 0, 24 * 60);
         stateKeepDays = num(p, "state_keep_days", 14, 1, 3650);
-        caseTimeoutMinutes = num(p, "case_timeout_minutes", 90, 1, 24 * 60);
+        caseTimeoutMinutes = num(p, "case_timeout_minutes", 60, 1, 24 * 60);
         scratch = check("scratch", get(p, "scratch", "disk"), "disk|tester");
         leaseMinutes = num(p, "lease_minutes", 30, 1, 24 * 60);
         crashFullArchives = num(p, "crash_full_archives", 3, 1, 1000);
@@ -287,7 +290,7 @@ public final class RunnerConfig {
     }
 
     public Judge.Rules rules() {
-        return new Judge.Rules(infraMaxTries, aloneTimeouts);
+        return new Judge.Rules(infraMaxTries, repeats, aloneTimeouts);
     }
 
     /** CUBRID cuts a value that is too long for its column without a word, and the run's row would not be found again. */

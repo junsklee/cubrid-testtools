@@ -67,8 +67,10 @@ new `regression` object behaves exactly as before.
    journal. Every result is judged (section 4) and recorded at once, so QAHome shows progress live.
 8. **Again, until nothing is open.** Cases that a system fault hit are submitted again, only to testers
    where they have not met one yet while there are such testers.
-9. **Alone.** When the suite is through, failed cases run once more, `alone_max_per_tester` (1) at a time
-   per tester, and at most `alone_tester_max_tests` (4) tests of anybody run on that tester meanwhile.
+9. **Alone.** When the suite is through, failed cases run again, up to `testcase_retry_num` (2) times until they
+   pass, `alone_max_per_tester` (1) at a time per tester, and at most `alone_tester_max_tests` (4) tests of anybody
+   run on that tester meanwhile. The plan keeps this rule, so a setting changed between two starts of a run does not
+   change its rows.
 10. **Accounting.** Planned = passed + failed + not tested, counted in the database, not in memory. When rows
     are missing, the run stops and its next start writes them; an import now would be for good. Only when two
     starts did not help it is imported with the gap, and says so (section 10).
@@ -126,7 +128,7 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
   a result for it. Requests that were cut short do not count.
 - **Budget.** `alone_budget_minutes` counts the time that alone requests run, also over restarts, and with it the
   time a case waits at its tester for a slow disk. When it is up,
-  the alone request is cancelled, again and again until the Builder answers; its cases are recorded from their first run (`shell_retry_log` keeps that run
+  the alone request is cancelled, again and again until the Builder answers; its cases are recorded from their last run (`shell_retry_log` keeps that run
   as well, D16).
 - **An answer nobody can read** is no answer: the runner asks again. An entry of the journal that makes no sense
   is a system fault of its case.
@@ -155,17 +157,22 @@ runner applies one table.
 |---|---|---|
 | `.result` without `NOK` and not blank | Passed | `OK` row |
 | `NOK` or blank result, no core, healthy host | Failed once | `shell_retry_log` row, then alone |
-| The same when run alone | Failed | `NOK` row, `retry_count` 1 |
-| Passed when run alone | Passed | `OK` row, `retry_count` 1 |
-| Case timeout | Failed once, `is_timeout=Y` | As a failure: once more alone |
+| The same when run alone | Failed twice | A second `shell_retry_log` row, then alone once more |
+| The same in the third run | Failed | `NOK` row, `retry_count` 2 |
+| Passed when run alone | Passed | `OK` row, `retry_count` 1 or 2 |
+| Case timeout, in the suite or alone | Failed, `is_timeout=Y` | `NOK` row at once, as with CTP. With `alone_timeouts=yes` a timeout in the suite runs once more alone |
 | Core file or fatal error, healthy host | Crash | `NOK` row, `has_core=Y`. Never run again |
 | Anything while the host was not healthy | System fault | Run again; a crash archive is kept and named in the report |
 | No result: container killed, `docker run` failed, tester or Builder gone, image or checkout failed | System fault | Run again, on a tester where the case met no fault yet |
-| System fault again and again (`infra_max_tries`, default 4, on at least two testers when there are two) | Not tested | No row; the run says so (section 5). If it happens to a run alone: the row of the failed first run |
+| System fault again and again (`infra_max_tries`, default 4, on at least two testers when there are two) | Not tested | No row; the run says so (section 5). If it happens to a run alone: the row of the failed run before |
 
 **Pass or fail is CTP's rule**, applied to the text of the case's `.result`: any line with `NOK` fails,
-and so does a blank result. A result with neither `OK` nor `NOK` passes, although nothing was tested; the report
-names these cases.
+and so does a blank result. Nothing else does, a line like `x-1 : FAIL` neither. A result with neither `OK` nor `NOK`
+passes, although nothing was tested; the report names these cases.
+
+**How often a failure runs again is CTP's rule too** (`Dispatch.complete`), with the value of the daily runs on the VMs, 2:
+of their 187 runs from September to December 2026, 436 cases passed only in the third run. A crash or a timeout never
+runs again. The time limit of a case is the VMs' as well, 60 minutes.
 
 **Host health** is measured on the tester while the case runs, every half second:
 
@@ -180,8 +187,8 @@ full disk makes the server abort, and that is not a product failure. The archive
 report names it.
 
 **Many failures.** Alone re-runs have a time budget (`alone_budget_minutes`, default 240). A broken
-build fails hundreds of cases; what is left when the budget ends is recorded from its first run, as CTP
-does today without a retry, and the report says how many.
+build fails hundreds of cases; what is left when the budget ends is recorded from its last run, as CTP
+does without a retry, and the report says how many.
 
 ## 5. Cases that could not be tested
 
@@ -220,7 +227,7 @@ A request carries an object `regression`:
     "run": "261223-193000-012-000001", "key": "s1",
     "packageUrl": "http://.../CUBRID-11.5.0.3390-d0cfb4d-Linux.x86_64-debug.tar.gz",
     "maxPerTester": 12, "testerMaxTests": 0,
-    "caseTimeoutMinutes": 90,
+    "caseTimeoutMinutes": 60,
     "scratch": "disk",
     "leaseMinutes": 30,
     "crashFullArchives": 3, "coreExcludes": "",
@@ -504,7 +511,7 @@ That script asks the same runner jar (`rerun CONF DIR`), which works as in secti
 | | Daily run | Re-run |
 |---|---|---|
 | Testcases | The run's pinned commit | The same, or the commit QAHome pinned for the pull request or the fix. Exactly this commit runs |
-| Runs of a case | A failure runs once more alone | One. `PASS` or `FAIL` comes from the first run on a healthy tester |
+| Runs of a case | A failure runs again alone, up to twice | One. `PASS` or `FAIL` comes from the first run on a healthy tester |
 | Load | As many as the testers take | `rerun_max_per_tester` (4) at once on a tester, and at most `alone_tester_max_tests` of anybody |
 | Excluded cases | By macro and by list | By macro only: a case of the list is not in the run's failures |
 | System faults | "Not tested", no row | `ERROR` with the reason, never `FAIL` |

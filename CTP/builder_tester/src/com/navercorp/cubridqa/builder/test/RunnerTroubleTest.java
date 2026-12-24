@@ -465,11 +465,11 @@ public class RunnerTroubleTest {
                 List<QahomeRunner.Outcome> all = new ArrayList<>();
                 for (int i = 0; i < starts; i++) all.add(r.go());
                 check(all.toString().equals(starts == 1 ? "[STOPPED]" : "[STOPPED, STOPPED, IMPORTED]") && r.items().equals(healthy(r)), what + ": " + all + " " + r.items());
-                check(r.report().contains("write given up: first run of " + QahomeRunnerTest.path("flaky")), what + ": the report: " + r.report());
-                check(starts == 1 || String.valueOf(r.main().get("comment")).startsWith("ACCOUNTING: write given up: first run of "), what + ": the comment: " + r.main().get("comment"));
+                check(r.report().contains("write given up: failed run 1 of " + QahomeRunnerTest.path("flaky")), what + ": the report: " + r.report());
+                check(starts == 1 || String.valueOf(r.main().get("comment")).startsWith("ACCOUNTING: write given up: failed run 1 of "), what + ": the comment: " + r.main().get("comment"));
                 r.db.refuse = null;
                 whole(r, r.go(), what + ", the next start");
-                check(r.retryLog().toString().equals("[fail, flaky, slow]"), what + ", the next start: it is there: " + r.retryLog());
+                check(r.retryLog().toString().equals("[fail, fail, flaky]"), what + ", the next start: it is there: " + r.retryLog());
             } finally {
                 r.stop();
             }

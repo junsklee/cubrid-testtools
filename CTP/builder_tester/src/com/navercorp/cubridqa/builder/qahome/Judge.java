@@ -19,7 +19,7 @@ import java.util.Set;
 public final class Judge {
     /** The repository directory CTP puts in front of every case_file. */
     public static final String CASE_FILE_PREFIX = "cubrid-testcases-private-ex/";
-    /** How the reason of a decision about a case that failed once and did not run alone starts. */
+    /** How the reason of a decision about a failed case that did not get all its runs alone starts. */
     static final String NOT_RUN_ALONE = "not run alone: ";
 
     /** Where a case is in the run. */
@@ -28,8 +28,8 @@ public final class Judge {
     public enum Action {
         /** The case's final row (shell_items); the case is done. */
         RECORD,
-        /** A failed first run: its row goes to shell_retry_log, the case runs once more alone. */
-        FIRST_FAILURE,
+        /** A failed run that is not the case's last: its row goes to shell_retry_log, the case runs again, alone. */
+        FAILED_RUN,
         /** A system fault: the result says nothing; the case is submitted again in the same phase. */
         AGAIN,
         /** Faults again and again: no row; named in shell_main.comment and the report. */
@@ -42,24 +42,25 @@ public final class Judge {
     public static final class Rules {
         /** System faults of one case before it is "not tested" (infra_max_tries). */
         public final int infraMaxTries;
-        /** Whether a timeout runs once more alone, like a failure (D8, alone_timeouts). */
+        /** How often a failed case runs again, alone, until it passes (testcase_retry_num, as in CTP); 0 in a re-run. */
+        public final int repeats;
+        /** Whether a timeout in the suite runs once more alone. CTP never repeats one (D8, alone_timeouts). */
         public final boolean aloneTimeouts;
-        /** Whether a failure runs once more alone; not in a re-run, where every case runs once. */
-        public final boolean aloneFailures;
 
-        public Rules(int infraMaxTries, boolean aloneTimeouts) {
-            this(infraMaxTries, aloneTimeouts, true);
-        }
-
-        private Rules(int infraMaxTries, boolean aloneTimeouts, boolean aloneFailures) {
+        public Rules(int infraMaxTries, int repeats, boolean aloneTimeouts) {
             this.infraMaxTries = Math.max(1, infraMaxTries);
+            this.repeats = Math.max(0, repeats);
             this.aloneTimeouts = aloneTimeouts;
-            this.aloneFailures = aloneFailures;
         }
 
         /** The first result of a case counts, whatever it is. */
         public static Rules once(int infraMaxTries) {
-            return new Rules(infraMaxTries, false, false);
+            return new Rules(infraMaxTries, 0, false);
+        }
+
+        /** What the plan of a run keeps: which rows a run has must not change with the settings between two starts. */
+        public JSONObject toJson() {
+            return new JSONObject().put("repeats", repeats).put("aloneTimeouts", aloneTimeouts);
         }
     }
 
@@ -74,8 +75,10 @@ public final class Judge {
         int inVain;
         final Set<String> faultNodes = new LinkedHashSet<>();
         String lastFault;
-        /** Where the ledger has the failed first run, until the run alone has its result; -1: no such run. */
-        long firstFailureAt = -1;
+        /** Failed runs of the case that went to shell_retry_log: the retry_count of its next run. */
+        int failedRuns;
+        /** Where the ledger has the last of them; -1: there is none. */
+        long lastFailureAt = -1;
 
         public CaseState(String test) {
             this.test = test;
@@ -84,7 +87,7 @@ public final class Judge {
         public Phase phase() { return phase; }
         public int faults() { return faults; }
         public String lastFault() { return lastFault; }
-        public long firstFailureAt() { return firstFailureAt; }
+        public long lastFailureAt() { return lastFailureAt; }
         public boolean open() { return phase == Phase.SUITE || phase == Phase.ALONE; }
     }
 
@@ -96,7 +99,7 @@ public final class Judge {
         public final Action action;
         /** The case, or null for an entry of no case of the plan. */
         public final String test;
-        /** RECORD and FIRST_FAILURE: the ledger position of the entry event with the result, and the row's retry_count. */
+        /** RECORD and FAILED_RUN: the ledger position of the entry event with the result, and the row's retry_count. */
         public final long at;
         public final int retryCount;
         public final String reason;
@@ -123,6 +126,12 @@ public final class Judge {
 
     public Judge(Rules rules) {
         this.rules = rules;
+    }
+
+    /** The judge of a run whose plan has these rules. Runs begun before a plan had any repeated a failure once at most. */
+    Judge forPlan(JSONObject kept) {
+        return new Judge(kept == null ? new Rules(rules.infraMaxTries, Math.min(1, rules.repeats), rules.aloneTimeouts)
+            : new Rules(rules.infraMaxTries, kept.getInt("repeats"), kept.getBoolean("aloneTimeouts")));
     }
 
     /**
@@ -153,8 +162,8 @@ public final class Judge {
         }
         boolean timedOut = timedOut(seen);
         ResultText text = text(s.test, entry, seen);
-        boolean alone = s.phase == Phase.ALONE;
-        int retry = alone ? 1 : 0;
+        int retry = s.failedRuns;
+        boolean alone = retry > 0;
         if (text.passed()) {
             s.phase = Phase.DONE;
             return new Decision(Action.RECORD, s.test, at, retry, alone ? "passed alone" : "passed");
@@ -164,17 +173,18 @@ public final class Judge {
             s.phase = Phase.DONE;
             return new Decision(Action.RECORD, s.test, at, retry, "crash");
         }
-        if (alone || !(timedOut ? rules.aloneTimeouts : rules.aloneFailures)) {
+        if (!(timedOut ? rules.aloneTimeouts && !alone : retry < rules.repeats)) {
             s.phase = Phase.DONE;
-            return new Decision(Action.RECORD, s.test, at, retry, alone ? "failed alone too" : timedOut ? "timed out" : "failed");
+            return new Decision(Action.RECORD, s.test, at, retry, (timedOut ? "timed out" : "failed") + (alone ? " alone too" : ""));
         }
         s.phase = Phase.ALONE;
-        s.firstFailureAt = at;
-        s.faults = 0;   // the run alone gets the same number of tries
+        s.failedRuns++;
+        s.lastFailureAt = at;
+        s.faults = 0;   // the next run gets the same number of tries
         s.faultNodes.clear();
         s.unplaced = 0;
         s.inVain = 0;
-        return new Decision(Action.FIRST_FAILURE, s.test, at, retry, timedOut ? "timed out in the suite" : "failed in the suite");
+        return new Decision(Action.FAILED_RUN, s.test, at, retry, (timedOut ? "timed out " : "failed ") + (alone ? "alone" : "in the suite"));
     }
 
     /** "4 system faults on 2 testers": the same reason everywhere may well be the product (it takes all memory, say). */
@@ -201,21 +211,21 @@ public final class Judge {
 
     /**
      * The case waits to run alone and will not (the time for alone runs is up, or nothing can run any more): it is
-     * recorded from its first run, as CTP records a case it does not retry. Null when it is not waiting for that.
+     * recorded from its last run, as CTP records a case it does not retry. Null when it is not waiting for that.
      */
     public Decision notAlone(CaseState s, String why) {
-        if (s.phase != Phase.ALONE || s.firstFailureAt < 0) {
+        if (s.phase != Phase.ALONE || s.failedRuns == 0) {
             return null;
         }
         s.phase = Phase.DONE;
-        return new Decision(Action.RECORD, s.test, s.firstFailureAt, 0, NOT_RUN_ALONE + why);
+        return new Decision(Action.RECORD, s.test, s.lastFailureAt, s.failedRuns - 1, NOT_RUN_ALONE + why);
     }
 
-    /** No more tries for the case: recorded from its failed first run when it has one, else "not tested". */
+    /** No more tries for the case: recorded from its last failed run when it has one, else "not tested". */
     private Decision givenUp(CaseState s, String why) {
-        Decision first = notAlone(s, why);
-        if (first != null) {
-            return first;
+        Decision failed = notAlone(s, why);
+        if (failed != null) {
+            return failed;
         }
         s.phase = Phase.NOT_TESTED;
         return new Decision(Action.NOT_TESTED, s.test, why);

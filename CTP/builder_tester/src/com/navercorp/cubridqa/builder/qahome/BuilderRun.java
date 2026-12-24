@@ -340,7 +340,7 @@ abstract class BuilderRun {
         for (int i = 0; i < p.entries.size(); i++) {
             for (Judge.Decision d : apply(used(phase, new JSONObject().put("e", "entry").put("taskId", task).put("n", p.numbers.get(i))
                     .put("testers", Math.max(mostTesters, seenUsable.size())).put("entry", readable(p.entries.get(i)))))) {
-                if (d.action == Judge.Action.RECORD || d.action == Judge.Action.FIRST_FAILURE) {
+                if (d.action == Judge.Action.RECORD || d.action == Judge.Action.FAILED_RUN) {
                     patience.result(phase);
                     gave.add(task);
                     trouble = null;
@@ -402,7 +402,7 @@ abstract class BuilderRun {
         }
     }
 
-    /** The time for alone runs: cases still waiting are recorded from their first run. */
+    /** The time for alone runs: cases still waiting are recorded from their last run. */
     private void budget() throws IOException {
         JSONObject over = new JSONObject().put("e", "budget")
             .put("reason", "the time for alone runs (" + minutes(timing.aloneBudgetMs) + ") was up");
@@ -568,7 +568,7 @@ abstract class BuilderRun {
      */
     private void giveUp(Judge.Phase phase) throws IOException {
         String reason = "no result for " + minutes(patience.lostMs(phase)) + (trouble == null ? "" : " (" + trouble + ")");
-        log("giving up the open cases " + (phase == Judge.Phase.ALONE ? "that failed once" : "of the suite") + ": " + reason);
+        log("giving up the open cases " + (phase == Judge.Phase.ALONE ? "that failed" : "of the suite") + ": " + reason);
         JSONArray cancelled = new JSONArray();   // the Builder may have the others still
         for (String task : state.following().keySet()) {
             if (state.phaseOfRequest(task) == phase && cancel(task)) cancelled.put(task);

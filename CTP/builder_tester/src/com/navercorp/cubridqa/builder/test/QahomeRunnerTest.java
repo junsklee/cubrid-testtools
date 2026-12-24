@@ -49,6 +49,7 @@ public class QahomeRunnerTest {
         root = scratch("qahome_runner_test");
         try {
             normal();
+            repeats();
             images();
             nothingChecked();
             crashes();
@@ -226,6 +227,8 @@ public class QahomeRunnerTest {
             }
         }
 
+        private final Map<String, Integer> aloneRuns = new java.util.concurrent.ConcurrentHashMap<>();
+
         JSONObject result(String n, boolean alone, String host) {
             JSONObject seen = new JSONObject().put("caseRan", true).put("console", "console of " + n).put("timedOut", false)
                 .put("image", "cubrid-test:d0cfb4d_store_release_" + (newerImage && host.equals("10.0.0.2") ? "e10b234d3efd" : "de3c567712fd"))
@@ -244,6 +247,7 @@ public class QahomeRunnerTest {
             switch (n.replaceAll("_\\d+$", "")) {   // flaky_01, flaky_02, ...
                 case "flaky": r = alone ? r : n + "-1 : NOK\n"; break;
                 case "fail": r = n + "-1 : NOK\n"; break;
+                case "stubborn": r = alone && aloneRuns.merge(n, 1, Integer::sum) >= 2 ? r : n + "-1 : NOK\n"; break;   // passes in its third run
                 case "core":
                     r = n + "-1 : OK\n : NOK found core file on host 10.0.0.1(AUTO_x.tar.gz)\n";
                     seen.put("crashes", crash("AUTO_x_20261223_120000", "full", "Core dumped in qexec_execute at query_executor.c:1"));
@@ -502,6 +506,16 @@ public class QahomeRunnerTest {
             return out;
         }
 
+        /** The retry_count of every row of shell_retry_log, by case and in order. */
+        Map<String, List<Integer>> failedRuns() {
+            Map<String, List<Integer>> out = new TreeMap<>();
+            for (Map<String, Object> r : db.table("shell_retry_log")) {
+                out.computeIfAbsent(name(String.valueOf(r.get("case_file"))), k -> new ArrayList<>()).add(Integer.parseInt(String.valueOf(r.get("retry_count"))));
+            }
+            out.values().forEach(Collections::sort);
+            return out;
+        }
+
         Map<String, Object> main() {
             List<Map<String, Object>> m = db.table("shell_main");
             return m.isEmpty() ? null : m.get(0);
@@ -516,10 +530,10 @@ public class QahomeRunnerTest {
     static {
         EXPECTED.put("pass", "OK/0/N/N");
         EXPECTED.put("flaky", "OK/1/N/N");
-        EXPECTED.put("fail", "NOK/1/N/N");
+        EXPECTED.put("fail", "NOK/2/N/N");
         EXPECTED.put("core", "NOK/0/N/Y");
         EXPECTED.put("fault1", "OK/0/N/N");
-        EXPECTED.put("slow", "OK/1/N/N");
+        EXPECTED.put("slow", "NOK/0/Y/N");
     }
 
     static Map<String, String> withSkipped(Map<String, String> m) {
@@ -542,7 +556,7 @@ public class QahomeRunnerTest {
             for (Map.Entry<String, String> e : items.entrySet()) if (e.getKey().equals("m1") || e.getKey().equals("l1")) skippedRows.put(e.getKey(), e.getValue());
             check(skippedRows.size() == 2, "normal: the two skipped cases have rows: " + items);
             check(items.equals(withSkipped(EXPECTED)), "normal: the rows of section 4's table: " + items);
-            check(r.retryLog().equals(Arrays.asList("fail", "flaky", "slow")), "normal: first failures in shell_retry_log: " + r.retryLog());
+            check(r.retryLog().equals(Arrays.asList("fail", "fail", "flaky")), "normal: every failed run but the last in shell_retry_log: " + r.retryLog());
             check(r.imports.get() == 1 && r.db.table("verify_main").size() == 1, "normal: one import");
             Map<String, Object> m = r.main();
             check(m.get("comment") == null || String.valueOf(m.get("comment")).isEmpty(), "normal: no comment: " + m.get("comment"));
@@ -595,7 +609,7 @@ public class QahomeRunnerTest {
                 String what = "crash before event " + n + (died ? "" : " (ran through)");
                 check(o == QahomeRunner.Outcome.IMPORTED, what + ": imported after the restart: " + o + "\n" + r.log());
                 check(r.items().equals(withSkipped(EXPECTED)), what + ": the same rows, none twice: " + r.items());
-                check(r.retryLog().equals(Arrays.asList("fail", "flaky", "slow")), what + ": the same first failures: " + r.retryLog());
+                check(r.retryLog().equals(Arrays.asList("fail", "fail", "flaky")), what + ": the same failed runs: " + r.retryLog());
                 check(r.imports.get() == 1 && r.db.table("verify_main").size() == 1, what + ": one import");
                 check(r.db.table("shell_main").size() == 1, what + ": one shell_main");
                 executionsMax = Math.max(executionsMax, r.builder.executions.get());
@@ -616,10 +630,10 @@ public class QahomeRunnerTest {
             QahomeRunner.Outcome o = r.go();
             check(o == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "lost answers: the same rows: " + o + " " + r.items());
             check(r.builder.executions.get() == 10, "lost answers: every case ran as often as without: " + r.builder.executions.get());
-            check(r.builder.requests.size() == 3, "lost answers: three requests: " + r.builder.requests.keySet());
+            check(r.builder.requests.size() == 4, "lost answers: four requests: " + r.builder.requests.keySet());
             List<String> keys = new ArrayList<>();
             for (JSONObject b : r.builder.bodies) keys.add(b.getJSONObject("regression").getString("key"));
-            check(keys.equals(Arrays.asList("s1", "s2", "s3", "s3", "s3", "s4", "s5")), "lost answers: a refused key is spent, a lost one is sent again: " + keys);
+            check(keys.equals(Arrays.asList("s1", "s2", "s3", "s3", "s3", "s4", "s5", "s6")), "lost answers: a refused key is spent, a lost one is sent again: " + keys);
         } finally {
             r.stop();
         }
@@ -672,7 +686,7 @@ public class QahomeRunnerTest {
             expected.put("slow", "NOK/0/Y/N");
             check(o == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(expected)), "alone runs fail: recorded from the suite: " + r.items());
             String comment = String.valueOf(r.main().get("comment"));
-            check(comment.startsWith("3 failed case(s) were not run alone: no result for"), "alone runs fail: the comment says so: " + comment);
+            check(comment.startsWith("2 failed case(s) were not run alone: no result for"), "alone runs fail: the comment says so: " + comment);
         } finally {
             r.stop();
         }
@@ -693,7 +707,7 @@ public class QahomeRunnerTest {
                     alone.add(b.getJSONObject("regression").optInt("testerMaxTests") + "/" + b.getJSONArray("tests").length());
                 }
             }
-            check(o == QahomeRunner.Outcome.IMPORTED && alone.equals(Arrays.asList("4/3")) && first > 4 && first < n - 3,
+            check(o == QahomeRunner.Outcome.IMPORTED && alone.equals(Arrays.asList("4/2", "4/1")) && first > 4 && first < n - 3,
                 "a leftover of the suite: the failed cases run meanwhile, at low load: " + alone + " request " + first + " of " + n);
         } finally {
             r.stop();
@@ -781,12 +795,41 @@ public class QahomeRunnerTest {
             expected.put("fail", "NOK/0/N/N");
             expected.put("slow", "NOK/0/Y/N");
             check(r.items().equals(withSkipped(expected)), "budget 0: failures recorded from their first run: " + r.items());
-            check(r.retryLog().equals(Arrays.asList("fail", "flaky", "slow")), "budget 0: the first runs stay in shell_retry_log (D16)");
-            check(String.valueOf(r.main().get("comment")).contains("3 failed case(s) were not run alone"), "budget 0: the comment says so: "
+            check(r.retryLog().equals(Arrays.asList("fail", "flaky")), "budget 0: the first runs stay in shell_retry_log (D16)");
+            check(String.valueOf(r.main().get("comment")).contains("2 failed case(s) were not run alone"), "budget 0: the comment says so: "
                 + r.main().get("comment"));
             check(!cancelled || r.builder.removed.size() == 1, "budget out: the alone request is cancelled: " + r.builder.removed);
         } finally {
             r.stop();
+        }
+    }
+
+    /** A failed case runs again up to testcase_retry_num times, as with CTP; a timeout only with alone_timeouts=yes, and once. */
+    static void repeats() throws Exception {
+        String[][] all = {
+            {"2", "no", "OK/2/N/N", "NOK/2/N/N", "NOK/0/Y/N", "{fail=[0, 1], stubborn=[0, 1]}"},
+            {"1", "yes", "NOK/1/N/N", "NOK/1/N/N", "OK/1/N/N", "{fail=[0], slow=[0], stubborn=[0]}"},
+            {"0", "no", "NOK/0/N/N", "NOK/0/N/N", "NOK/0/Y/N", "{}"}};
+        for (String[] a : all) {
+            String what = "testcase_retry_num=" + a[0] + ", alone_timeouts=" + a[1] + ": ";
+            Properties p = new Properties();
+            p.setProperty("testcase_retry_num", a[0]);
+            p.setProperty("alone_timeouts", a[1]);
+            Run r = new Run("msg-repeats-" + a[0], p);
+            try {
+                r.builder.plan.clear();
+                r.builder.plan.addAll(Arrays.asList("pass", "stubborn", "fail", "slow"));
+                QahomeRunner.Outcome o = r.go();
+                Map<String, String> expected = new TreeMap<>();
+                expected.put("pass", "OK/0/N/N");
+                expected.put("stubborn", a[2]);
+                expected.put("fail", a[3]);
+                expected.put("slow", a[4]);
+                check(o == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(expected)), what + r.items());
+                check(r.failedRuns().toString().equals(a[5]), what + "shell_retry_log: " + r.failedRuns());
+            } finally {
+                r.stop();
+            }
         }
     }
 

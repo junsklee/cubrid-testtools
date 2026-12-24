@@ -39,6 +39,9 @@ public class ShellVerdictTest {
         is(ShellVerdict.FAIL, "a-1 : OK\n: NOK found fatal error on host 172.17.0.2(/root/ERROR_BACKUP/x)\n");
         is(ShellVerdict.FAIL, "a-1 : OK\na-2 NOK\n");
         is(ShellVerdict.PASS, "a-1 : OK broker_start_fail\n");
+        // only "NOK" counts, as in CTP: these two pass there
+        is(ShellVerdict.PASS_WITHOUT_OK, "a-1 : FAIL\n");
+        is(ShellVerdict.PASS, "a-1 : OK\na-2 : nok\n");
         is(ShellVerdict.BLANK, " \n\n");
         is(ShellVerdict.BLANK, null);
         is(ShellVerdict.PASS_WITHOUT_OK, "07:12:17----/x/cases--- time=19\n");

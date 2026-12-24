@@ -25,12 +25,13 @@ public class EndToEnd extends LabClient {
     /** OK/retry_count/is_timeout/has_core of the small cases; all others pass at once. */
     static final Map<String, String> KNOWN = new HashMap<>();
     static {
-        KNOWN.put("wrong", "NOK/1/N/N");
+        KNOWN.put("wrong", "NOK/2/N/N");
         KNOWN.put("flaky", "OK/1/N/N");
-        KNOWN.put("flaky2", "NOK/1/N/N");
-        KNOWN.put("silent", "NOK/1/N/N");
+        KNOWN.put("flaky2", "OK/2/N/N");
+        KNOWN.put("flaky3", "NOK/2/N/N");
+        KNOWN.put("silent", "NOK/2/N/N");
         KNOWN.put("mute", "OK/0/N/N");
-        KNOWN.put("hang", "NOK/1/Y/N");
+        KNOWN.put("hang", "NOK/0/Y/N");
         KNOWN.put("fatal", "NOK/0/N/Y");
         KNOWN.put("crash", "NOK/0/N/Y");
         KNOWN.put("macro", "skipped 1");
@@ -84,12 +85,12 @@ public class EndToEnd extends LabClient {
         }
         check(got.keySet().equals(expected.keySet()), got.size() + " rows, one for each case of the scope: " + got);
         int skipped1 = 0, skipped2 = 0, ok = 0;
-        List<String> twice = new ArrayList<>();
+        List<String> again = new ArrayList<>();   // a case once for each failed run that was followed by another
         for (Map.Entry<String, String> e : expected.entrySet()) {
             if (e.getValue().equals("skipped 1")) skipped1++;
             else if (e.getValue().equals("skipped 2")) skipped2++;
             else if (e.getValue().startsWith("OK")) ok++;
-            if (e.getValue().matches("N?OK/1/.*")) twice.add(e.getKey());
+            for (int i = 0; i < repeats(e.getValue()); i++) again.add(e.getKey());
         }
         int run = expected.size() - skipped1 - skipped2;
         String numbers = expected.size() + "/" + run + "/" + skipped1 + "/" + skipped2 + "/" + ok + "/" + (run - ok) + "/Y 100";
@@ -100,16 +101,16 @@ public class EndToEnd extends LabClient {
         check(comment.contains("tester 127.0.0.1:18191: ") && comment.replaceAll("(?m)^tester 127\\.0\\.0\\.1:1819([12]): core files are not found there \\(.*\\): "
                 + "crashes only through FATAL ERROR lines; QAHome may not find its crash archives \\(127\\.0\\.0\\.\\1 is a loopback address; .*\\)$", "").trim().isEmpty(),
             "shell_main's comment says that this machine hides core files and the lab's links lead nowhere, and nothing else: " + comment);
-        check(retried(main).equals(twice), "first failures in shell_retry_log: " + retried(main));
+        check(retried(main).equals(again), "failed runs in shell_retry_log: " + retried(main));
         check(imports(main) == 1, "imported once");
         String verify = one("select id from verify_main where src_tb='shell_main' and src_id=?", String.valueOf(main));
         check(count("select count(*) from verify_item where main_id=" + verify) == run - ok, "QAHome has " + (run - ok) + " failures to verify");
 
-        // every case ran once, those that failed without a crash once more, alone
+        // every case ran once, those that failed without a crash or a timeout up to twice more, alone
         Map<String, Integer> asked = asked();
         for (String c : KNOWN.keySet()) {
             if (!expected.containsKey(c)) continue;
-            int n = KNOWN.get(c).startsWith("skipped") ? 0 : twice.contains(c) ? 2 : 1;
+            int n = KNOWN.get(c).startsWith("skipped") ? 0 : 1 + repeats(KNOWN.get(c));
             check(asked.getOrDefault(c, 0) == n, c + " ran " + asked.getOrDefault(c, 0) + " time(s)");
         }
         String report = report(msg);
@@ -122,6 +123,11 @@ public class EndToEnd extends LabClient {
                 && !line.contains("kernel.core_pattern")) odd.add(line);
         }
         check(odd.isEmpty(), "nothing in the report needs a look but this machine's core_pattern: " + odd);
+    }
+
+    /** The retry_count of "OK/retry_count/is_timeout/has_core". */
+    static int repeats(String outcome) {
+        return outcome.startsWith("skipped") ? 0 : Integer.parseInt(outcome.split("/")[1]);
     }
 
     static String text(String name) throws Exception {
@@ -207,7 +213,7 @@ public class EndToEnd extends LabClient {
         String verify = one("select id from verify_main where src_tb='shell_main' and src_id=?", String.valueOf(main));
         Map<String, String> items = new TreeMap<>();
         for (String[] r : rows("select sce_id, id from verify_item where main_id=" + verify)) items.put(caseName(r[0]), r[1]);
-        JSONObject asked = json(http("POST", "rerun.nhn?m=requestRerun", "scope=SELECTED&verifyItemIds=" + items.get("flaky2") + "," + items.get("wrong")));
+        JSONObject asked = json(http("POST", "rerun.nhn?m=requestRerun", "scope=SELECTED&verifyItemIds=" + items.get("flaky3") + "," + items.get("wrong")));
         check(asked.optBoolean("success") && asked.optInt("count") == 2, "the button takes two failed cases: " + asked);
         int batch = asked.getInt("batchId");
         // the page of an AI fix writes such a request: the case once more with another answer file
@@ -217,9 +223,9 @@ public class EndToEnd extends LabClient {
         for (int b : new int[] {batch, fixBatch}) {
             waitFor("request " + b, 180, () -> one("select status from verify_rerun_batch where id=?", String.valueOf(b)).matches("DONE|ERROR|CANCELLED"));
         }
-        batchEnded(batch, "[flaky2 PASS, wrong FAIL]", commit);
+        batchEnded(batch, "[flaky3 PASS, wrong FAIL]", commit);
         batchEnded(fixBatch, "[wrong PASS]", commit);
-        check(one("select verify_status from verify_item where id=?", items.get("flaky2")).equals("1"), "the pass verifies the open failure of flaky2");
+        check(one("select verify_status from verify_item where id=?", items.get("flaky3")).equals("1"), "the pass verifies the open failure of flaky3");
         check(one("select verify_status from verify_item where id=?", items.get("wrong")).equals("0"), "wrong stays open");
         JSONObject cells = json(http("GET", "rerun.nhn?m=rerunStatus&verifyMainId=" + verify, null)).getJSONObject("items");
         String log = http("GET", field(cells.getJSONObject(items.get("wrong")).getString("html"), "href=\"([^\"]+case\\.log)\""), null);
@@ -227,8 +233,8 @@ public class EndToEnd extends LabClient {
             check(log.contains(part), "the log behind the Rerun column has: " + part);
         }
         Map<String, Integer> n = asked();
-        check(n.get("flaky2") == 3 && n.get("wrong") == 4, "each request ran its case once: " + n);
-        check(imports(main) == 1 && outcomes(main).get("flaky2").equals(KNOWN.get("flaky2")), "the daily run's rows are as they were");
+        check(n.get("flaky3") == 4 && n.get("wrong") == 5, "each request ran its case once: " + n);
+        check(imports(main) == 1 && outcomes(main).get("flaky3").equals(KNOWN.get("flaky3")), "the daily run's rows are as they were");
         waitFor("no container of the lab", 30, () -> containers().isEmpty());
     }
 

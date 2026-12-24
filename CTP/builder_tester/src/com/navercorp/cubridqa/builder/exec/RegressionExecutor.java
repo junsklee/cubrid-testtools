@@ -572,7 +572,7 @@ public final class RegressionExecutor {
         RegressionHealth health = new RegressionHealth(watched, HEALTH_INTERVAL_MS, RegressionHealth::vmstatOomKills, disk);
         RegressionConsole console = new RegressionConsole(token, CONSOLE_MAX_BYTES);
         a.console = console;
-        int timeoutMinutes = opts.optInt("caseTimeoutMinutes", 90);
+        int timeoutMinutes = opts.optInt("caseTimeoutMinutes", 60);
         long finishMs = TimeUnit.MINUTES.toMillis(config.getRegressionFinishMinutes());
         long crashMs = Math.max(finishMs, TimeUnit.MINUTES.toMillis(config.getRegressionCrashMinutes()));
         CaseCrashes caseCrashes = new CaseCrashes(crashes, runId, opts.optInt("crashFullArchives", 3), request.getTestPath(), out, log);

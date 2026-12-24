@@ -113,6 +113,10 @@ public class TesterCheck {
                 check(result.contains(": NOK found fatal error on host " + config.getRegressionSshHost() + "("),
                     "CTP's check names the tester's account");
                 check("full".equals(g.getJSONArray("crashes").getJSONObject(0).getString("kept")), "its archive is kept: " + g.opt("crashes"));
+            } else if (script.equals("qdr_late.sh")) {
+                check(noFault && "pass".equals(reply.getString("status")) && result.contains(" : OK"), "a result that comes seconds after the case's end counts: " + result.trim());
+            } else if (script.equals("qdr_blank.sh")) {
+                check(noFault && "fail".equals(reply.getString("status")) && result.trim().isEmpty(), "no result is a failure: [" + result.trim() + "]");
             } else if (script.equals("qdr_sleepy.sh")) {
                 check(noFault && g.optBoolean("timedOut") && "fail".equals(reply.getString("status")), "a timeout, no fault");
                 check(g.optString("console").contains("now hanging") && !g.optString("console").contains("never printed")

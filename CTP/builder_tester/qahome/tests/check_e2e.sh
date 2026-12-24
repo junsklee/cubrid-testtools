@@ -21,7 +21,7 @@ cleanup() { set +e; bash "$here/lab.sh" stop; [ -n "$QDR_KEEP" ] && echo "kept: 
 trap cleanup EXIT
 bash "$here/lab.sh" make
 bash "$here/lab.sh" start
-bash "$here/lab.sh" cases plain wrong flaky flaky2 silent mute fatal crash hang nap2 macro listed unstable -- "$QDR_TC_REPO" "$QDR_TC_COMMIT" \
+bash "$here/lab.sh" cases plain wrong flaky flaky2 flaky3 silent mute fatal crash hang nap2 macro listed unstable -- "$QDR_TC_REPO" "$QDR_TC_COMMIT" \
     shell/_06_issues/_12_2h/bug_bts_9280 shell/_01_utility/_40_broker/broker shell/_06_issues/_24_2h/cbrd_25616 shell/_06_issues/_24_2h/cbrd_25547
 bash "$here/lab.sh" build "$QDR_BUILD" "$QDR_ENGINE" "$QDR_PACKAGES"
 bash "$here/lab.sh" builder start

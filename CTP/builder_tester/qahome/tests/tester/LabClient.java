@@ -218,7 +218,7 @@ class LabClient {
         return got;
     }
 
-    /** The cases with a first attempt in shell_retry_log, one name per attempt. */
+    /** The cases with failed runs in shell_retry_log, one name per run. */
     static List<String> retried(int main) throws Exception {
         List<String> l = new ArrayList<>();
         for (String[] r : rows("select case_file from shell_retry_log where main_id=" + main)) l.add(caseName(r[0]));

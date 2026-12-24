@@ -8,7 +8,8 @@
 #   plain     passes when its directory, TEST_BIG_SPACE and CUBRID's port are those of a regression node
 #   wrong     fails always: a comparison with another answer, Korean text in it
 #   flaky     fails the first time, passes the second time
-#   flaky2    fails twice
+#   flaky2    fails twice, passes the third time
+#   flaky3    fails three times, passes the fourth time
 #   silent    ends without a word: its .result stays blank, which fails
 #   mute      compares nothing either, but calls "finish", whose line in the .result is enough to pass (as under CTP)
 #   fatal     passes, but the server's log has a new FATAL ERROR
@@ -44,6 +45,7 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
             printf 'a line\n한글 정답\nthe end\n' > shell/_qdr/wrong/cases/wrong.answer ;;
         flaky) small flaky 'if [ "$n" -gt 1 ]; then write_ok; else write_nok "run $n of flaky"; fi' ;;
         flaky2) small flaky2 'if [ "$n" -gt 2 ]; then write_ok; else write_nok "run $n of flaky2"; fi' ;;
+        flaky3) small flaky3 'if [ "$n" -gt 3 ]; then write_ok; else write_nok "run $n of flaky3"; fi' ;;
         silent) small silent 'echo "nothing is compared"' 'exit 0' ;;
         mute) small mute 'echo "nothing is compared"' ;;
         fatal) small fatal 'mkdir -p $CUBRID/log' 'echo "Time: 12/24/26 01:02:03.000 - FATAL ERROR *** file x.c, line 1 the lab" >> $CUBRID/log/fatal.err' 'write_ok' ;;

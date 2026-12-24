@@ -54,7 +54,7 @@ public class SizeE2E extends RunnerE2E {
 
     private static String expected(String path) {
         int n = lot(path);
-        return n < 20 ? "NOK/1/N/N" : n < 35 ? "OK/1/N/N" : n < 40 ? "NOK/0/N/Y" : "OK/0/N/N";
+        return n < 20 ? "NOK/2/N/N" : n < 35 ? "OK/1/N/N" : n < 40 ? "NOK/0/N/Y" : "OK/0/N/N";
     }
 
     /** 1 KB to 20 KB, for one case in 50 300 KB, for one in 500 3 MB. */
@@ -200,10 +200,11 @@ public class SizeE2E extends RunnerE2E {
                 while (rs.next()) tries.merge(rs.getString(1).replaceFirst("^cubrid-testcases-private-ex/", ""), 1, Integer::sum);
             }
         }
-        int retried = kinds.getOrDefault("NOK/1/N/N", 0) + kinds.getOrDefault("OK/1/N/N", 0);
-        check(tries.size() == retried && tries.values().stream().allMatch(n -> n == 1), "shell_retry_log has each first failure once: " + tries.size() + " of " + retried);
+        int retried = kinds.getOrDefault("NOK/2/N/N", 0) + kinds.getOrDefault("OK/1/N/N", 0);
+        check(tries.size() == retried && tries.entrySet().stream().allMatch(t -> t.getValue() == (expected(t.getKey()).equals("NOK/2/N/N") ? 2 : 1)),
+            "shell_retry_log has each failed run but the last once: " + tries.size() + " cases of " + retried);
         int ran = kinds.values().stream().mapToInt(Integer::intValue).sum();
-        int failed = kinds.getOrDefault("NOK/1/N/N", 0) + kinds.getOrDefault("NOK/0/N/Y", 0);
+        int failed = kinds.getOrDefault("NOK/2/N/N", 0) + kinds.getOrDefault("NOK/0/N/Y", 0);
         try (Connection c = db(); PreparedStatement st = c.prepareStatement(
             "select total_scenario, executed_scenario, skipped_macro, skipped_temp, success_num, fail_num, test_error from shell_main where main_id=?")) {
             st.setInt(1, main);

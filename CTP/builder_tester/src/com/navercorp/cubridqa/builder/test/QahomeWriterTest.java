@@ -69,7 +69,7 @@ public class QahomeWriterTest {
         main = db.table("shell_main").get(0);
         check(eq(main, "success_num", 1, "fail_num", 0, "test_error", "N", "elapse_time", 60_000L)
                 && (Float) main.get("success_rate") == 100f, "counters move with each case");
-        w.recordFirstFailure(row("b", "b : NOK", 0));
+        w.recordFailedRun(row("b", "b : NOK", 0));
         check(db.table("shell_items").size() == 4 && db.table("shell_retry_log").size() == 1,
                 "a first failure goes to the retry log only");
         w.record(row("b", "b : OK", 1), true);
@@ -127,7 +127,7 @@ public class QahomeWriterTest {
                 && writer(db).create(1, Collections.<String>emptyList(), Collections.<String>emptyList()) == id
                 && db.table("shell_main").size() == 1, "creating a run again finds it");
         for (int i = 0; i < 2; i++) {
-            w.recordFirstFailure(row("a", "a : NOK", 0));
+            w.recordFailedRun(row("a", "a : NOK", 0));
             w.record(row("a", "a : NOK", 1), true);
         }
         check(db.table("shell_items").size() == 1 && db.table("shell_retry_log").size() == 1
@@ -151,7 +151,7 @@ public class QahomeWriterTest {
                 db.breakAt(step, after);
                 again(() -> w.create(3, Collections.singletonList(path("m")), Collections.<String>emptyList()));
                 again(() -> w.record(row("a", "a : OK", 0), true));
-                again(() -> w.recordFirstFailure(row("b", "b : NOK", 0)));
+                again(() -> w.recordFailedRun(row("b", "b : NOK", 0)));
                 again(() -> w.record(row("b", "b : OK", 1), true));
                 again(() -> w.record(row("c", "c : NOK found core file", 0), true));
                 if (step == 0) {
@@ -239,7 +239,7 @@ public class QahomeWriterTest {
         QahomeWriter w = writer(db);
         w.create(1, Collections.<String>emptyList(), Collections.<String>emptyList());
         db.insert("shell_retry_log", "main_id", w.mainId(), "case_file", path(name).substring(0, 200));
-        w.recordFirstFailure(row(name, "a : NOK", 0));
+        w.recordFailedRun(row(name, "a : NOK", 0));
         check(db.table("shell_retry_log").size() == 1, "a cut name is recognised as the same case");
     }
 

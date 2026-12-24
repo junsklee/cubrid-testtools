@@ -33,7 +33,7 @@ This text describes the state after the switch from the regression VMs. Messages
 | Request | A list of cases that the runner gives to the Builder, like `req_20261224_121439_d742`. A run makes several, one after the other |
 | System fault | A case ended without a result that can be trusted, because of a machine: disk full, container killed, tester gone. It is not a failure. The case runs again, on another tester if there is one |
 | Not tested | A case that met a system fault at least four times, or that no tester could run for two hours. It has no row in QAHome, and the run's test rate stays under 100% |
-| Alone | A failed case runs once more, with little else on the tester. The second result counts |
+| Alone | A failed case runs again, with little else on the tester, until it passes, but not more than twice. The last result counts |
 
 ---
 
@@ -214,15 +214,16 @@ A test rate under 100% **and** no failure page: the run is still going on, or it
 
 ### 1.11 Many more failures than usual
 
-A failure is only recorded when the machine was healthy while the case ran, and when the case failed a second time,
-alone. So first think of the build.
+A failure is only recorded when the machine was healthy while the case ran, and when the case failed twice more,
+alone. (Crashes and timeouts are recorded at once, as on the VMs.) So first think of the build.
 
 1. Compare with the other category and the build before. Do the same cases fail? Do they fail with the same text? Until
    a case has passed once in Docker, **Show Pass Log** shows its last pass on a VM. Other paths there
    (`/home/shell/CUBRID`, in Docker `/root/CUBRID`) mean nothing.
 2. Read the report. Which of these are there?
-   - `Not run alone: N failed case(s): ...`: these N count from their first run, so some may be wrong. It happens when
-     hundreds of cases fail (the time for second runs is 4 hours) or when no tester was left.
+   - `Not run alone: N failed case(s): ...`: these N did not get both of their further runs and count from the last one they
+     had, so some may be wrong. It happens when hundreds of cases fail (the time for runs alone is 4 hours) or when no
+     tester was left.
    - `Disk of ...: slow at` many looks, or many `System fault` lines: the tester had a bad day.
 3. Press **Rerun** in QAHome for five of them. They pass: the case is unsteady, or the tester makes it fail. Keep the
    case name, the build and both texts for the developers of builder-tester.
@@ -231,13 +232,13 @@ alone. So first think of the build.
 ### 1.12 The run does not move, or takes too long
 
 While cases are open, `runtime.log` gets a `progress:` line every 5 minutes. `SUITE` cases wait for their first run,
-`ALONE` cases for their second one, `DONE` cases have their end.
+`ALONE` cases for their second or third one, `DONE` cases have their end.
 
 | You see | It means | Do this |
 |---|---|---|
 | `DONE` grows | It works | Wait. The usual times are in 4.1 |
 | `the request waits for others in the Builder's queue` | A developer's full suite is first, because only one big request runs at a time. Small requests do not hold the run up, nor the run them | Wait. The Builder's page shows which requests run and how far they are, but not whose they are: if it takes too long, ask the developers. After 24 hours the run gives up its open cases; no mail comes before |
-| `in flight N`, `DONE` stays the same | A few long cases are left | Wait. A case ends after 90 minutes at the latest |
+| `in flight N`, `DONE` stays the same | A few long cases are left | Wait. A case ends after 60 minutes at the latest |
 | `DONE` grows slowly, and a tester runs fewer cases than it may | Its disk is slow, and it holds back new cases until fewer than 4 run: `[DiskProbe]` in its log (5.8) | Wait. In every run: `regression_disk_slow_ms` in its settings (1000 in `qahome/conf`; without the line 200, too low for cases on the disk) |
 | `ALONE=N` goes down slowly | Failed cases run one at a time on each tester | Wait. It ends after 4 hours at the latest; time in which they wait for a slow disk counts, too |
 | `writes waiting N (...)`, N grows | QAHome's database does not take the rows | 7.4 |
@@ -642,8 +643,8 @@ left out by their `LINUX_NOT_SUPPORTED` line and 97 by the exclusion list; the r
 | `shell` | 2 h 36 min | 4 hours |
 
 The longest cases start first, so `DONE` grows slowly at the beginning: about 200 after half an hour, 650 to 700 after an
-hour, 1,450 after an hour and a half, 2,100 to 2,500 after two hours. Each failed case is run a second time at the end,
-alone, which adds its own time.
+hour, 1,450 after an hour and a half, 2,100 to 2,500 after two hours. Each failed case runs again at the end, alone, once
+or twice, which adds its own time.
 
 ### 4.2 Is it healthy right now?
 
@@ -678,7 +679,7 @@ Then look at the failures in QAHome as before. These cases behave differently th
 
 | Case | On func45 |
 |---|---|
-| `_06_issues/_11_1h/bug_bts_5342` | Fails in most release runs. It wants the server to keep at most 3 log archives while it inserts; here the inserts are faster than the removal |
+| `_06_issues/_11_1h/bug_bts_5342` | Fails on builds before 11.5.0.3643, in release: an engine bug (CBRD-29158), which shows here more often than on the VMs |
 | `_35_cherry/issue_21654_server_side_loaddb/stat_info` | Passes in release, but checks nothing: it looks at the counters of a load before there are any. The report names it (5.2) |
 | `_06_issues/_24_1h/cbrd_25369`, `_35_cherry/issue_21654_server_side_loaddb/with_dml_1`, `_01_utility/_40_broker/_enhance_b2` | Fail now and then while other cases run beside them, and pass when they run again alone |
 | `_06_issues/_12_2h/bug_bts_8576`, `_06_issues/_15_2h/bug_bts_17529`, `_06_issues/_11_2h/bug_bts_5295` | Pass, but test less: the container has no `demodb` (the first two) and no `python` (the third) |
@@ -724,13 +725,13 @@ mail (`... (cut here: the whole report is ...)`).
 | `Planned: ...`, `Phases: ...` | Cases to run and what became of them | |
 | `CTP: ...` | The commit of CTP in the containers, the same for the whole run | |
 | `Not tested: N` *(N above 0)*, then one line for each case | No row in QAHome, with the reason | 1.10 |
-| `Not run alone: N failed case(s): ...` * | These failures count from their first run, because the time was up or no tester was left | 1.11 |
+| `Not run alone: N failed case(s): ...` * | These failures count from the last run they had, not from their third, because the time was up or no tester was left | 1.11 |
 | `Crashes found: N, K different`, then for each SUMMARY `Nx ...`, `full: ...`, `case: ...` | All crashes of the run. `full:` names the archives with a core file, on which tester | Look at them in QAHome |
 | `Crash on a tester that was not healthy, not in QAHome: ...` * | A case crashed while, for example, the disk was full. It ran again. The archive is kept | Usually the machine's fault. Look at the archive (6.8) if the same SUMMARY comes again |
 | `Crash without an archive: ...` * | The crash is in QAHome, its files are not | The reason stands there. Disk full: 6.9 |
 | `Passed without any check: N`, then one line for each case | The case's result has neither `OK` nor `NOK`. CTP counts that as passed, so QAHome shows an ordinary OK, but the case tested nothing | Read the case. Usually it looks for something that is already over on a fast machine. `stat_info` does this in every release run on func45 |
 | `Suite: N results in ..., N cases at once on average` | The first runs. On average at once: far below the limit means that the tester waited for memory, the disk or developers' tests | |
-| `Alone: ...` | The second runs of failed cases | |
+| `Alone: ...` | The further runs of failed cases | |
 | `On <tester>: N results, N system faults, N case(s) stopped for memory and run again; least free disk N MB; longest wait for the disk N ms` | What each tester did. Stopped for memory: more than 1 in 100 means too many cases at once | 6.6 |
 | `System fault, Nx: ...` or `System fault, Nx, the first: ...` | Reasons of system faults, the most frequent first. Reasons that differ only in their numbers are one line | 5.5 |
 | `System faults: N more reasons` | The list was cut | |
@@ -788,8 +789,8 @@ mail (`... (cut here: the whole report is ...)`).
 | `the Builder did not take N cases: ...` | One tester of the request does not answer: the runner leaves it out at once and sends the cases to the others. Or the Builder has a problem of its own: the text says which | 7.2, 7.1 |
 | `the Builder does not answer: ...`, `the Builder does not give the results of ...` | | 7.1 |
 | `the disk of every tester is slow: ...`, `the disks are slow still: ...`, `fast enough again: ...` | Failed cases wait for a faster disk, 30 minutes at most | |
-| `the time for alone runs (240 min) is up` | The rest of the failures counts from the first run | 1.11 |
-| `giving up the open cases of the suite: no result for N min (...)`, `giving up the open cases that failed once: no result for N min (...)` | For two hours none of them got a result, or the request waited for 24 hours in the Builder's queue. The first kind is not tested, the second counts from its first run. The brackets have the last trouble | 1.10, and section 7 |
+| `the time for alone runs (240 min) is up` | The rest of the failures counts from the last run it had | 1.11 |
+| `giving up the open cases of the suite: no result for N min (...)`, `giving up the open cases that failed: no result for N min (...)` | For two hours none of them got a result, or the request waited for 24 hours in the Builder's queue. The first kind is not tested, the second counts from its first run. The brackets have the last trouble | 1.10, and section 7 |
 | `write failed (N): row of ...` | One row could not be written; it is tried again | Many: 7.4 |
 | `written after N failures: ...` | It is written now | |
 | `set aside, the database refuses it: ...` | Also in the report as `Write given up` | 5.2 |
@@ -1001,7 +1002,7 @@ Change the line `testers=` in `~/CTP/conf/shell_docker.conf` on the controller. 
 | func45, only the regression | `max_per_tester` in `~/CTP/conf/shell_docker.conf`. It holds for every tester; one with a lower limit of its own keeps that | The next request |
 | New tester | `max_concurrent_tests`, `max_concurrent_tests_heavy_queue`, `max_concurrent_tests_post_heavy` in `~/bt_settings/tester.conf`, all three the same | A restart of the tester |
 | func45, for everybody | The same three in its `conf/tester.conf` | A restart. Talk to the developers first |
-| Second runs of failed cases | `alone_max_per_tester`, `alone_tester_max_tests` in `shell_docker.conf` | The next request. More at once makes these results less sure |
+| Further runs of failed cases | `testcase_retry_num` (how often), `alone_max_per_tester`, `alone_tester_max_tests` in `shell_docker.conf` | The next request. More at once makes these results less sure |
 
 Memory sets the number, not the cores: count 1 GB for each case and leave 5 GB (new tester) or 11 GB (func45) free. Go
 up in steps of 2. Go back when the report shows more than 1 in 100 cases `stopped for memory`, or when more failed cases

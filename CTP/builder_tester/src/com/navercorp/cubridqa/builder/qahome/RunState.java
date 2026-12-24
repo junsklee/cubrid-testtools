@@ -14,7 +14,7 @@ import java.util.Map;
  * read. It changes only through {@link #apply} of ledger events, in the same way when the runner works
  * and when a restarted runner replays its ledger, so both reach the same state and decisions.
  *
- * <p>Events: {@code plan} (the case plan); {@code submit} (cases about to be sent to the Builder, under a key),
+ * <p>Events: {@code plan} (the case plan, and the rules for failed cases); {@code submit} (cases about to be sent to the Builder, under a key),
  * then {@code request} (the Builder took them: its request id) or {@code refused}; {@code entry} (an entry of a
  * request's journal, with the number of usable testers at that time); {@code ended} (a request is over: its cases
  * without a result are open again); {@code budget} (the time for alone runs is up); {@code giveup} (the open cases of
@@ -37,7 +37,7 @@ public final class RunState {
         }
     }
 
-    private final Judge judge;
+    private Judge judge;
     private final Map<String, Judge.CaseState> cases = new LinkedHashMap<>();
     private final List<String> skippedByMacro = new ArrayList<>();
     private final List<String> skippedByList = new ArrayList<>();
@@ -70,6 +70,7 @@ public final class RunState {
                     throw new IllegalStateException("the run has a plan already");
                 }
                 tcCommit = event.getString("tcCommit");
+                judge = judge.forPlan(event.optJSONObject("rules"));
                 ctpCommit = event.optString("ctpCommit");
                 for (String t : strings(event.getJSONArray("run"))) cases.put(t, new Judge.CaseState(t));
                 skippedByMacro.addAll(strings(event.optJSONArray("macro")));

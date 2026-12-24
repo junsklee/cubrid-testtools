@@ -24,7 +24,7 @@ import java.util.Random;
  */
 public class RunnerCoreTest {
     private static int checks;
-    private static final Judge JUDGE = new Judge(new Judge.Rules(4, true));
+    private static final Judge JUDGE = new Judge(new Judge.Rules(4, 2, true));
 
     public static void main(String[] args) throws Exception {
         table();
@@ -83,16 +83,30 @@ public class RunnerCoreTest {
 
         s = new Judge.CaseState(T);
         d = judge(s, ran("bug_1-1 : NOK\n", false), 2);
-        check(d.action == Judge.Action.FIRST_FAILURE && !row(d).passed() && row(d).retryCount() == 0, "failed once: retry log row " + d);
+        check(d.action == Judge.Action.FAILED_RUN && !row(d).passed() && row(d).retryCount() == 0, "failed once: retry log row " + d);
         check(row(d).resultCont().contains("CONSOLE OUTPUT") && row(d).resultCont().contains("the console"), "a failure keeps its console");
-        check(s.phase() == Judge.Phase.ALONE && s.firstFailureAt() == d.at, "then alone");
+        check(s.phase() == Judge.Phase.ALONE && s.lastFailureAt() == d.at, "then alone");
         d = judge(s, ran("bug_1-1 : OK\n", false), 2);
         check(d.action == Judge.Action.RECORD && row(d).passed() && row(d).retryCount() == 1, "passed alone: OK row, retry_count 1 (U1)");
 
+        for (String last : new String[] {"OK", "NOK"}) {
+            s = new Judge.CaseState(T);
+            judge(s, ran("bug_1-1 : NOK\n", false), 2);
+            d = judge(s, ran("bug_1-1 : NOK\n", false), 2);
+            check(d.action == Judge.Action.FAILED_RUN && !row(d).passed() && row(d).retryCount() == 1 && s.phase() == Judge.Phase.ALONE
+                && s.lastFailureAt() == d.at, "failed alone too: a second retry log row, and a second run alone, as CTP with testcase_retry_num=2 " + d);
+            d = judge(s, ran("bug_1-1 : " + last + "\n", false), 2);
+            check(d.action == Judge.Action.RECORD && row(d).passed() == last.equals("OK") && row(d).retryCount() == 2 && s.phase() == Judge.Phase.DONE,
+                "the third run counts, whatever it says: " + d);
+        }
         s = new Judge.CaseState(T);
         judge(s, ran("bug_1-1 : NOK\n", false), 2);
-        d = judge(s, ran("bug_1-1 : NOK\n", false), 2);
-        check(d.action == Judge.Action.RECORD && !row(d).passed() && row(d).retryCount() == 1, "failed alone too: NOK row, retry_count 1");
+        d = judge(s, ran("bug_1-1 : OK\n: NOK found core file on host 192.168.2.154(/home/qa/ERROR_BACKUP/AUTO_x)\n", false), 2);
+        check(d.action == Judge.Action.RECORD && row(d).core() && row(d).retryCount() == 1, "a crash alone: recorded at once");
+        s = new Judge.CaseState(T);
+        judge(s, ran("bug_1-1 : NOK\n", false), 2);
+        d = judge(s, ran("", true), 2);
+        check(d.action == Judge.Action.RECORD && row(d).timedOut() && row(d).retryCount() == 1, "a timeout alone: recorded at once " + d);
 
         s = new Judge.CaseState(T);
         d = judge(s, ran("bug_1-1 : OK\n: NOK found core file on host 192.168.2.154(/home/qa/ERROR_BACKUP/AUTO_x)\n", false), 2);
@@ -100,15 +114,18 @@ public class RunnerCoreTest {
 
         s = new Judge.CaseState(T);
         d = judge(s, ran("", false), 2);
-        check(d.action == Judge.Action.FIRST_FAILURE && row(d).resultCont().contains("NOK blank result"), "a blank result fails, as CTP");
+        check(d.action == Judge.Action.FAILED_RUN && row(d).resultCont().contains("NOK blank result"), "a blank result fails, as CTP");
 
         s = new Judge.CaseState(T);
         d = judge(s, ran("bug_1-1 : OK\n", true), 2);
-        check(d.action == Judge.Action.FIRST_FAILURE && row(d).timedOut() && row(d).resultCont().startsWith(" : NOK timeout"),
+        check(d.action == Judge.Action.FAILED_RUN && row(d).timedOut() && row(d).resultCont().startsWith(" : NOK timeout"),
             "a timeout fails with CTP's line and runs alone (D8)");
-        Judge noAlone = new Judge(new Judge.Rules(4, false));
+        Judge noAlone = new Judge(new Judge.Rules(4, 2, false));
         s = new Judge.CaseState(T);
-        check(judge(noAlone, s, ran("", true), 2).action == Judge.Action.RECORD, "alone_timeouts=no: recorded at once, as CTP");
+        d = judge(noAlone, s, ran("", true), 2);
+        check(d.action == Judge.Action.RECORD && row(d).timedOut() && row(d).retryCount() == 0, "alone_timeouts=no: recorded at once, as CTP");
+        Judge never = new Judge(new Judge.Rules(4, 0, false));
+        check(judge(never, new Judge.CaseState(T), ran("x : NOK\n", false), 2).action == Judge.Action.RECORD, "testcase_retry_num=0: no repeat");
         for (JSONObject entry : new JSONObject[] {ran("x : NOK\n", false), ran("x : OK\n", false), ran("", true)}) {
             Judge once = new Judge(Judge.Rules.once(4));
             s = new Judge.CaseState(T);
@@ -121,6 +138,11 @@ public class RunnerCoreTest {
         d = JUDGE.notAlone(s, "the time was up");
         check(d != null && d.action == Judge.Action.RECORD && d.at == first.at && d.retryCount == 0 && s.phase() == Judge.Phase.DONE
             && d.reason.equals("not run alone: the time was up"), "the time for alone runs is up: recorded from the first run");
+        s = new Judge.CaseState(T);
+        judge(s, ran("bug_1-1 : NOK\n", false), 2);
+        Judge.Decision second = judge(s, ran("bug_1-2 : NOK\n", false), 2);
+        d = JUDGE.notAlone(s, "the time was up");
+        check(d.action == Judge.Action.RECORD && d.at == second.at && d.retryCount == 1, "after two failed runs: recorded from the second " + d);
         check(JUDGE.notAlone(new Judge.CaseState(T), "") == null, "only cases waiting to run alone");
     }
 
@@ -166,7 +188,7 @@ public class RunnerCoreTest {
         s = new Judge.CaseState(T);
         for (int i = 1; i <= 3; i++) judge(s, fault("a:8090", "x"), 1);
         Judge.Decision first = judge(s, ran("x : NOK\n", false), 1);
-        check(first.action == Judge.Action.FIRST_FAILURE && s.faults() == 0, "the run alone has its own tries");
+        check(first.action == Judge.Action.FAILED_RUN && s.faults() == 0, "the run alone has its own tries");
         for (int i = 1; i <= 3; i++) {
             check(judge(s, fault("a:8090", "disk full"), 1).action == Judge.Action.AGAIN, "fault " + i + " alone: again");
         }
@@ -243,6 +265,7 @@ public class RunnerCoreTest {
             int task = 0;
             try (RunLedger l = RunLedger.open(f, (e, at) -> { })) {
                 JSONObject plan = new JSONObject().put("e", "plan").put("tcCommit", "abc").put("run", new JSONArray(tests))
+                    .put("rules", round % 3 == 0 ? null : new Judge.Rules(4, round % 3, round % 2 == 0).toJson())   // null: an old run's ledger
                     .put("macro", new JSONArray().put("shell/_x/m/cases/m.sh")).put("list", new JSONArray());
                 live.apply(plan, l.append(plan));
                 for (int step = 0; step < 12 && !live.finished(); step++) {
@@ -296,6 +319,18 @@ public class RunnerCoreTest {
             if (!same) check(false, "round " + round + ": the replay differs: " + live.phases() + " vs " + again.phases());
         }
         check(true, "30 random runs: the replay reaches the same decisions and state");
+        // what the plan says holds, whatever the settings say when the run goes on; an old run repeats a failure once
+        for (Object[] c : new Object[][] {{new Judge.Rules(4, 2, false).toJson(), 2}, {new Judge.Rules(4, 0, false).toJson(), 0}, {null, 1}}) {
+            RunState st = new RunState(new Judge(new Judge.Rules(4, 5, true)));
+            st.apply(new JSONObject().put("e", "plan").put("tcCommit", "abc").put("run", new JSONArray(Arrays.asList(T))).put("rules", c[0]), 0);
+            int failedRuns = 0;
+            for (int n = 1; !st.finished(); n++) {
+                List<Judge.Decision> d = st.apply(new JSONObject().put("e", "entry").put("taskId", "r").put("n", n).put("testers", 1)
+                    .put("entry", ran("x : NOK\n", false).put("test", T)), n);
+                if (d.get(0).action == Judge.Action.FAILED_RUN) failedRuns++;
+            }
+            check(failedRuns == (int) c[1], "repeats of the plan " + c[0] + ": " + failedRuns);
+        }
 
         // A request that ends without results gives its cases back, without counting a try
         String other = "shell/_x/b/cases/b.sh";

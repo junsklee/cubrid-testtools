@@ -56,7 +56,7 @@ CONF
 }
 case "$mode" in
     standins)
-        tc=$work/tc/shell/_qdr; mkdir -p "$tc/qdr_conf/cases" "$tc/qdr_fatal/cases" "$tc/qdr_sleepy/cases"
+        tc=$work/tc/shell/_qdr; mkdir -p "$tc/qdr_conf/cases" "$tc/qdr_fatal/cases" "$tc/qdr_sleepy/cases" "$tc/qdr_late/cases" "$tc/qdr_blank/cases"
         printf '%s\n' 'left=$(cd $CUBRID && ls -A var && find log -type f && ls conf | grep org)' '. $init_path/init.sh' 'init test' \
             '[ -z "$left" ] && write_ok || write_nok "left: $left"' '[ "$(umask)" = 0002 ] && write_ok || write_nok "umask $(umask)"' \
             'cd $CUBRID/conf && grep -v "^#" cubrid.conf cubrid_ha.conf cubrid_broker.conf' > "$tc/qdr_conf/cases/qdr_conf.sh"
@@ -65,7 +65,10 @@ case "$mode" in
             'echo "the case passes; CTP'"'"'s check finds the fatal error"' 'write_ok' > "$tc/qdr_fatal/cases/qdr_fatal.sh"
         printf '%s\n' '. $init_path/init.sh' 'init test' 'cubrid_createdb qdrdb >/dev/null 2>&1' 'cubrid server start qdrdb' \
             'echo "server started, now hanging"' 'sleep 600' 'echo "never printed"' 'write_ok' > "$tc/qdr_sleepy/cases/qdr_sleepy.sh"
-        run 18990 "$work/tc" "$image" 1 standins shell/_qdr/qdr_conf/cases/qdr_conf.sh shell/_qdr/qdr_fatal/cases/qdr_fatal.sh shell/_qdr/qdr_sleepy/cases/qdr_sleepy.sh;;
+        # A result that is written after the case's end, by something the case left running, and one that never comes
+        printf '%s\n' '. $init_path/init.sh' 'init test' '(sleep 4; write_ok) < /dev/null > /dev/null 2>&1 &' > "$tc/qdr_late/cases/qdr_late.sh"
+        printf '%s\n' '. $init_path/init.sh' 'init test' 'echo "ends without a result"' > "$tc/qdr_blank/cases/qdr_blank.sh"
+        run 18990 "$work/tc" "$image" 1 standins shell/_qdr/qdr_{conf/cases/qdr_conf,fatal/cases/qdr_fatal,late/cases/qdr_late,blank/cases/qdr_blank,sleepy/cases/qdr_sleepy}.sh;;
     crash)
         tc=$work/tc/shell/_qdr
         for n in qdr_core1 qdr_core2; do
