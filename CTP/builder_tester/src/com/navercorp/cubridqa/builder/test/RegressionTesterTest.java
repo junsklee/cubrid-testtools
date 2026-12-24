@@ -377,15 +377,21 @@ public class RegressionTesterTest {
         TestOrchestrator.QueueToken devLong = new TestOrchestrator.QueueToken("3", "dev", false, false, 60_000);
         TestOrchestrator.QueueToken devShort = new TestOrchestrator.QueueToken("4", "dev2", false, false, 500);
         TestOrchestrator.QueueToken alone = new TestOrchestrator.QueueToken("5", "alone", true, true, 1_800_000);
-        check(TestOrchestrator.head(Arrays.asList(shortCase, devLong, longCase, devShort), t -> false) == longCase, "the longest first");
+        check(TestOrchestrator.head(Arrays.asList(shortCase, longCase), t -> false) == longCase, "the longest first");
+        check(TestOrchestrator.head(Arrays.asList(shortCase, devShort, longCase), t -> false) == devShort, "the shortest test of a developer before the longest case of a suite");
+        check(TestOrchestrator.head(Arrays.asList(devShort, longCase, devLong), t -> false) == devLong, "the longest of theirs first");
+        java.util.concurrent.PriorityBlockingQueue<TestOrchestrator.QueueToken> q =
+            new java.util.concurrent.PriorityBlockingQueue<>(Arrays.asList(shortCase, devShort, longCase, alone, devLong));
+        check(q.poll() == alone && q.poll() == devLong && q.poll() == devShort && q.poll() == longCase && q.poll() == shortCase, "the same order in the queue itself");
         check(TestOrchestrator.head(Arrays.asList(shortCase, devShort, longCase, devLong), t -> true) == devLong,
             "a slow disk: the longest of the others does not wait behind regression cases");
         check(TestOrchestrator.head(Arrays.asList(shortCase, longCase), t -> true) == null, "only regression cases: they wait");
         check(TestOrchestrator.head(Arrays.asList(shortCase, devLong), t -> { throw new IllegalStateException(); }) == devLong,
             "the disk is asked only when it is a regression case's turn");
         check(TestOrchestrator.head(Arrays.asList(shortCase, alone, devLong), t -> false) == alone, "a case that runs alone, on a fast disk");
-        check(TestOrchestrator.head(Arrays.asList(shortCase, alone, longCase, devLong), t -> t == alone) == longCase,
+        check(TestOrchestrator.head(Arrays.asList(shortCase, alone, longCase), t -> t == alone) == longCase,
             "a slow disk with few tests: it waits, the cases of a suite do not");
+        check(TestOrchestrator.head(Arrays.asList(shortCase, alone, longCase, devLong), t -> t == alone) == devLong, "nor does a developer's test");
         check(TestOrchestrator.head(Arrays.asList(shortCase, alone, longCase, devLong), t -> true) == devLong, "with many: neither starts");
         check(TestOrchestrator.head(Collections.<TestOrchestrator.QueueToken>emptyList(), t -> true) == null, "nothing waits");
     }

@@ -1177,6 +1177,9 @@ public class TestOrchestrator {
 
         @Override
         public int compareTo(QueueToken other) {
+            // A regression suite has hours; whoever sent one case waits for it. A suite with as many cases as the node
+            // takes always has a long one waiting here, and by duration alone everything else came after that.
+            if (yields() != other.yields()) return yields() ? 1 : -1;
             // Descending duration (Longest Processing Time First - LPT)
             // This prioritizes elephants over mice
             int cmp = Long.compare(other.durationMs, this.durationMs);
@@ -1184,11 +1187,17 @@ public class TestOrchestrator {
             // Ascending timestamp (FIFO for ties)
             return Long.compare(this.timestamp, other.timestamp);
         }
+
+        /** A case of a suite lets the others go first. One that runs alone does not: its time is limited. */
+        private boolean yields() {
+            return regression && !alone;
+        }
     }
 
     /**
-     * The waiting test whose turn it is. While a slow disk holds the regression cases back, or those of them that run
-     * alone, the others do not wait behind them; null when nothing else waits then.
+     * The waiting test whose turn it is: the longest, but the cases of a regression suite after all others. While a slow
+     * disk holds the regression cases back, or those of them that run alone, the others do not wait behind them; null
+     * when nothing else waits then.
      */
     public static QueueToken head(java.util.Collection<QueueToken> waiting, java.util.function.Predicate<QueueToken> diskHolds) {
         QueueToken head = null;
