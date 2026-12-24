@@ -33,7 +33,29 @@ public final class RegressionScript {
     /** How many core files the case left, written before the after-case check looks into them. */
     public static final String CORES_FILE = "cores.found";
 
+    private static final String CTP = "/workspace/CTP";
+
     private RegressionScript() {}
+
+    /**
+     * What comes before {@link #body} when the container's CTP is the one of all cases, read-only ({@link SharedCtp}): what this
+     * case writes there stays with it. Its layer is on the same disk as the case's databases.
+     */
+    public static String ownCtp() {
+        StringBuilder s = new StringBuilder();
+        s.append("# ---- one CTP for all cases, and a layer of its own for this one\n");
+        s.append("own_ctp() {\n");
+        s.append("  local d=\"$TEST_RUNTIME_DIR/ctp\"\n");
+        s.append("  mkdir -p \"$d/upper\" \"$d/work\" || return 1\n");
+        s.append("  local o=\"lowerdir=").append(CTP).append(",upperdir=$d/upper,workdir=$d/work\"\n");
+        s.append("  { [ \"$BT_OVERLAY_VOLATILE\" = 1 ] && mount -t overlay overlay -o \"volatile,$o\" ").append(CTP).append("; } && return 0\n");
+        s.append("  mount -t overlay overlay -o \"$o\" ").append(CTP).append(" && return 0\n");
+        s.append("  cp -a ").append(CTP).append(" \"$d/copy\" && mount --bind \"$d/copy\" ").append(CTP).append("\n");
+        s.append("}\n");
+        s.append("if ! OWN_CTP_ERROR=$(own_ctp 2>&1); then echo \"regression: the case cannot get a CTP of its own: $OWN_CTP_ERROR\"; exit 3; fi\n");
+        s.append("trap '{ umount ").append(CTP).append(" || umount -l ").append(CTP).append("; } > /dev/null 2>&1; cleanup_runtime' EXIT\n");
+        return s.toString();
+    }
 
     /**
      * The run part of the script.
@@ -145,7 +167,8 @@ public final class RegressionScript {
         s.append("  done\n");
         s.append("} > \"$QDR_OUT/").append(COUNTERS_FILE).append("\" 2>/dev/null\n");
         s.append("if [ \"$CHOWN_AFTER_CLEANUP\" != \"1\" ] && [ -n \"$HOST_UID\" ] && [ -n \"$HOST_GID\" ]; then\n");
-        s.append("  chown -R \"$HOST_UID:$HOST_GID\" /workspace 2>/dev/null || true\n");
+        // not with -R: that would copy every file of CTP into the case's layer
+        s.append("  find /workspace \\( ! -user \"$HOST_UID\" -o ! -group \"$HOST_GID\" \\) -exec chown -h \"$HOST_UID:$HOST_GID\" {} + 2>/dev/null || true\n");
         s.append("elif [ -n \"$HOST_UID\" ] && [ -n \"$HOST_GID\" ]; then\n");
         s.append("  chown -R \"$HOST_UID:$HOST_GID\" \"$QDR_OUT\" 2>/dev/null || true\n");
         s.append("fi\n");

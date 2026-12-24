@@ -22,6 +22,8 @@ import java.util.logging.Logger;
 public final class CaseCrashes {
     /** A resource of this package; it runs CTP's crash functions. */
     static final String SCRIPT = "crash_check.sh";
+    /** CTP's shell library. */
+    public static final String UTILS = "shell_utils.sh";
 
     private static final class Crash {
         String file;
@@ -47,18 +49,42 @@ public final class CaseCrashes {
         this.log = log;
     }
 
+    /** {@link #redirect} and {@link #install(Path, String, int, String, String, String)} for a CTP that is the case's own. */
+    public static void install(Path initPath, Path out, String outInside, String sshHost, int sshPort, String sshUser,
+                               String home, String coreExcludes) throws IOException {
+        install(out, sshHost, sshPort, sshUser, home, coreExcludes);
+        redirect(initPath, out.resolve(UTILS), outInside);
+    }
+
     /**
-     * Puts the crash check beside the case's other files, and sends every call of CTP's crash functions in the
-     * case to it.
+     * Sends every call of CTP's crash functions in a case to the crash check.
      *
-     * @param initPath      shell/init_path of the case's own copy of CTP
-     * @param out           the container's {@code outInside}, on the host
+     * @param initPath      shell/init_path of a copy of CTP
+     * @param original      where its own shell_utils.sh goes; the crash check needs that in {@code out}
      * @param outInside     RegressionScript.OUT
+     */
+    public static void redirect(Path initPath, Path original, String outInside) throws IOException {
+        Path utils = initPath.resolve(UTILS);
+        String call = "bash " + outInside + "/" + SCRIPT;
+        byte[] added = ("\n# Added by builder-tester: a crash found inside a case is archived on the tester's host, as one found after it\n"
+            + "function do_check_more_errors {\n"
+            + "    SKIP_CHECK_FATAL_ERROR=\"$SKIP_CHECK_FATAL_ERROR\" " + call + " do_check_more_errors \"$@\"\n"
+            + "}\n"
+            + "function do_save_snapshot_by_type {\n"
+            + "    " + call + " do_save_snapshot_by_type \"$@\"\n"
+            + "}\n").getBytes(StandardCharsets.UTF_8);
+        Files.copy(utils, original, StandardCopyOption.REPLACE_EXISTING);
+        Files.write(utils, added, StandardOpenOption.APPEND);
+    }
+
+    /**
+     * Puts the crash check beside the case's other files.
+     *
+     * @param out           the container's RegressionScript.OUT, on the host
      * @param home          the home of the account QAHome logs in to: {@code ~} in CTP's text
      * @param coreExcludes  the text of CTP_CORE_EXCLUDE_FILE; empty: none
      */
-    public static void install(Path initPath, Path out, String outInside, String sshHost, int sshPort, String sshUser,
-                               String home, String coreExcludes) throws IOException {
+    public static void install(Path out, String sshHost, int sshPort, String sshUser, String home, String coreExcludes) throws IOException {
         if (!home.matches("/[^\\s'\"\\\\$`]+")) {
             throw new IOException("not a usable home directory: " + home);
         }
@@ -79,16 +105,6 @@ public final class CaseCrashes {
         if (coreExcludes != null && !coreExcludes.isEmpty()) {
             Files.write(out.resolve("core_excludes"), coreExcludes.getBytes(StandardCharsets.UTF_8));
         }
-        Path utils = initPath.resolve("shell_utils.sh");
-        Files.copy(utils, out.resolve("shell_utils.sh"), StandardCopyOption.REPLACE_EXISTING);
-        String call = "bash " + outInside + "/" + SCRIPT;
-        Files.write(utils, ("\n# Added by builder-tester: a crash found inside a case is archived on the tester's host, as one found after it\n"
-            + "function do_check_more_errors {\n"
-            + "    SKIP_CHECK_FATAL_ERROR=\"$SKIP_CHECK_FATAL_ERROR\" " + call + " do_check_more_errors \"$@\"\n"
-            + "}\n"
-            + "function do_save_snapshot_by_type {\n"
-            + "    " + call + " do_save_snapshot_by_type \"$@\"\n"
-            + "}\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
     }
 
     /** Answers new questions and takes finished archives over. Returns whether there was a new question. */

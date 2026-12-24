@@ -48,6 +48,7 @@ public class RegressionTesterTest {
         Path root = Files.createTempDirectory("regression_tester_test");
         try {
             script(root);
+            ownCtp(root.resolve("own_ctp"));
             for (String mode : new String[] {"full", "stacks", "renamed", "inside"}) crash(root.resolve(mode), mode);
             containerGone(root.resolve("gone"));
             checkEnds(root.resolve("ends"));
@@ -535,6 +536,43 @@ public class RegressionTesterTest {
         check(RegressionScript.body("a,b=c@d~e%f:g#h^i+j-k.sh", TOKEN, null).contains(" 'a,b=c@d~e%f:g#h^i+j-k.sh' "), "a name with all that CTP can run");
         check(RegressionScript.timeoutScript().contains("cubrid service stop") && !RegressionScript.timeoutScript().contains("\\.sh"),
             "the timeout ends CUBRID as CTP does, but not by killing every .sh");
+    }
+
+    /** The case's own layer above the CTP of all cases, with stand-ins for mount and umount. */
+    static void ownCtp(Path root) throws Exception {
+        Path ws = root.resolve("workspace");
+        Path bin = root.resolve("bin");
+        for (Path d : new Path[] {ws.resolve("CTP/bin"), ws.resolve("runtime/x"), bin}) Files.createDirectories(d);
+        write(ws.resolve("CTP/bin/f"), "ctp\n");
+        String log = root.resolve("log").toString();
+        script(bin.resolve("mount"), "echo \"mount $*\" >> " + log + "\ncase \"$*\" in $FAILS) echo no such mount >&2; exit 1;; esac\n");
+        script(bin.resolve("umount"), "echo \"umount $*\" >> " + log + "\n[ \"$1\" = -l ] || [ -z \"$BUSY\" ]\n");
+        write(root.resolve("run.sh"), "PATH=" + bin + ":$PATH TEST_RUNTIME_DIR=" + ws + "/runtime/x\ncleanup_runtime() { echo clean >> " + log + "; }\n"
+            + "trap cleanup_runtime EXIT\n" + RegressionScript.ownCtp().replace("/workspace", ws.toString()) + "echo case\nexit 5\n");
+        String d = ws + "/runtime/x/ctp";
+        String at = " " + ws + "/CTP\n";
+        String overlay = "mount -t overlay overlay -o lowerdir=" + ws + "/CTP,upperdir=" + d + "/upper,workdir=" + d + "/work" + at;
+        String quick = overlay.replace("-o ", "-o volatile,");
+        String bind = "mount --bind " + d + "/copy" + at;
+        String end = "umount" + at + "clean\n";
+        String[][] runs = {   // shell_overlay_volatile, mounts that fail, busy at the end, what is called, what the script prints
+            {"", "", "", overlay + end, "case\n"},
+            {"1", "", "", quick + end, "case\n"},
+            {"1", "*volatile*", "", quick + overlay + end, "case\n"},
+            {"", "*overlay*", "1", overlay + bind + "umount" + at + "umount -l" + at + "clean\n", "case\n"},
+            {"", "*", "", overlay + bind + "clean\n", "regression: the case cannot get a CTP of its own: no such mount\nno such mount\n"}};
+        for (String[] r : runs) {
+            SafeIo.deleteDirectory(new java.io.File(d));
+            Files.deleteIfExists(root.resolve("log"));
+            ProcessBuilder pb = new ProcessBuilder("bash", root.resolve("run.sh").toString()).redirectErrorStream(true).redirectOutput(root.resolve("out").toFile());
+            pb.environment().put("BT_OVERLAY_VOLATILE", r[0]);
+            pb.environment().put("FAILS", r[1]);
+            pb.environment().put("BUSY", r[2]);
+            int exit = pb.start().waitFor();
+            check(text(root.resolve("log")).equals(r[3]) && text(root.resolve("out")).equals(r[4]) && exit == (r[1].equals("*") ? 3 : 5),
+                "own CTP, " + String.join("|", r[0], r[1], r[2]) + ": exit " + exit + "\n" + text(root.resolve("log")) + text(root.resolve("out")));
+            check(r[3].contains("--bind") == Files.exists(java.nio.file.Paths.get(d, "copy/bin/f")), "a copy only when there is no overlay");
+        }
     }
 
     static String text(Path file) throws Exception {

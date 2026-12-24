@@ -8,6 +8,7 @@ import com.navercorp.cubridqa.builder.exec.DockerCtl;
 import com.navercorp.cubridqa.builder.exec.MemoryEviction;
 import com.navercorp.cubridqa.builder.exec.RegressionExecutor;
 import com.navercorp.cubridqa.builder.git.ShellTcSync;
+import com.navercorp.cubridqa.builder.regression.SharedCtp;
 import com.navercorp.cubridqa.builder.tester.SafeIo;
 import com.navercorp.cubridqa.builder.tester.TestOrchestrator;
 import com.navercorp.cubridqa.builder.tester.TestRequest;
@@ -66,7 +67,7 @@ public class RegressionExecutorTest {
     /**
      * Directories, a configuration and the docker of a tester.
      *
-     * @param container what a container does, in bash: $W is its /workspace, say START, say END 0 and say DONE print the
+     * @param container what a container does, in bash: $W is its /workspace, $C the CTP it shares with others, say START, say END 0 and say DONE print the
      *                  markers of its script (DONE after a good check), until FILE waits for a file, phase NAME says where it is
      */
     private static void stage(Path dir, String container) throws Exception {
@@ -90,6 +91,7 @@ public class RegressionExecutorTest {
             + "  S=$(printf '%s\\n' \"$@\" | sed -n 's|:/scratch$||p')\n"   // ShellScratch: root removes what the case's root left
             + "  if [ -n \"$S\" ]; then ls -A $S/.. >> beside; [ -f stuck ] || { chmod -R u+w \"$S\"; find \"$S\" -mindepth 1 -delete; }; exit; fi\n"
             + "  W=$(printf '%s\\n' \"$@\" | sed -n 's|:/workspace$||p'); T=$(sed -n \"s/^printf '@@QDR-START.* '\\(.*\\)'$/\\1/p\" $W/run_test.sh)\n"
+            + "  C=$(printf '%s\\n' \"$@\" | sed -n 's|:/workspace/CTP:ro$||p')\n"
             + "  printf '%s\\n' \"$@\" | grep -A 1 -x -- --name | tail -n 1 > name\n"
             + "  say() { [ $1 != DONE ] || echo 0 > $W/regression/final_check.exit; printf '\\n@@QDR-%s@@\\n' \"$1 $T${2:+ $2}\"; }\n"
             + "  until_() { while [ ! -f $1 ]; do sleep 0.05; done; }\n"
@@ -307,9 +309,14 @@ public class RegressionExecutorTest {
         check(!seen.optString("image").isEmpty(), "the answer names the image of the build: " + seen);
     }
 
-    /** The run names its CTP commit; a commit the tester's own configuration pins would judge its cases by other rules. */
+    /**
+     * The run names its CTP commit; a commit the tester's own configuration pins would judge its cases by other rules. All cases
+     * have it from one directory, in which their calls of the crash functions go to the crash check.
+     */
     private static void ctpOfTheRun(Path dir) throws Exception {
-        stage(dir, "cp $W/CTP/shell/init_path/version .; say START; echo 'x-1 : OK' > $W/regression/result; say END 0; say DONE\n");
+        stage(dir, "cp $C/shell/init_path/version .; echo $C >> shared; cp $W/regression/shell_utils.sh ctps; cp $C/shell/init_path/shell_utils.sh changed\n"
+            + "say START; [ -d $W/CTP ] && [ -z \"$(ls -A $W/CTP)\" ] && echo 'x-1 : OK' > $W/regression/result; say END 0; say DONE\n");
+        for (String other : new String[] {"18990_0123", "18991_0123"}) Files.createDirectories(dir.resolve("work/ctp_regression_" + other + "/a/CTP"));
         Path repo = Files.createDirectories(dir.resolve("ctp-repo"));
         String[] commits = new String[2];
         for (int i = 0; i < 2; i++) {
@@ -323,6 +330,33 @@ public class RegressionExecutorTest {
         write(dir.resolve("run-ctp"), commits[1]);
         check(run("ctp", dir) == 0, "the answer");
         check(text(dir.resolve("version")).equals("1\n"), "the run's CTP is in the container: " + text(dir.resolve("version")));
+        String[] shared = text(dir.resolve("shared")).split("\n");
+        check(shared.length == 2 && shared[0].equals(shared[1]) && Files.exists(new File(shared[0]).toPath().resolve("shell/init_path/version")),
+            "one directory for both cases, and it stays: " + String.join(" ", shared));
+        check(text(dir.resolve("ctps")).equals("true\n"), "the crash check has CTP's own functions: " + text(dir.resolve("ctps")));
+        String changed = text(dir.resolve("changed"));
+        check(changed.startsWith("true\n") && changed.split("bash /workspace/regression/crash_check.sh ", -1).length == 3, "the case has those that call it: " + changed);
+        check(caseDirectories(dir).isEmpty(), "nothing else stays");
+        check(!Files.exists(dir.resolve("work/ctp_regression_18990_0123")) && Files.exists(dir.resolve("work/ctp_regression_18991_0123/a")),
+            "what an earlier process of this tester left goes, another tester's does not");
+    }
+
+    /** The directory is made again when somebody has emptied the work directory, and goes when no case asked for it in two days. */
+    private static void sharedCtp(SharedCtp shared, String commit) throws Exception {
+        SharedCtp.Dir d = shared.of(commit, LOG);
+        Path utils = d.ctp.resolve("shell/init_path/shell_utils.sh");
+        for (Path lost : new Path[] {d.shellUtils, utils, d.ctp.getParent()}) {
+            SafeIo.deleteDirectory(lost.toFile());
+            check(shared.of(commit, LOG).ctp.equals(d.ctp) && text(d.shellUtils).equals("true\n") && text(utils).split("crash_check.sh", -1).length == 3,
+                "whole again after " + lost.getFileName() + " was gone");
+        }
+        long day = 86_400_000L;
+        shared.sweep(System.currentTimeMillis() + day);
+        check(Files.exists(utils), "a case may still have it");
+        shared.sweep(System.currentTimeMillis() + 3 * day);
+        check(!Files.exists(d.ctp.getParent()), "nobody has it any more");
+        check(Files.exists(shared.of(commit, LOG).shellUtils) && Files.exists(utils), "and it comes back");
+        check(shared.of(null, LOG).ctp.getParent().getParent().equals(d.ctp.getParent().getParent()), "without a commit: the head of the tester's branch");
     }
 
     // ------------------------------------------------------------------ docker fails
@@ -463,10 +497,15 @@ public class RegressionExecutorTest {
                 Config config = new Config(dir.resolve("tester.conf").toString());
                 CtpProvisioner ctp = new CtpProvisioner(config);
                 RegressionExecutor e = new RegressionExecutor(config, new BuildCache(dir.resolve("work")), cases(config, dir), new Images(() -> { }), ctp);
-                e.execute(new TestRequest(request().put("ctpSqlBaseSha", text(dir.resolve("run-ctp")))),
-                    Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
-                String others = ctp.preparePayload(text(dir.resolve("run-ctp")), LOG).baseSha;
+                check(e.removeLeftovers(LOG), "Docker answers");
+                String commit = text(dir.resolve("run-ctp"));
+                for (int i = 0; i < 2; i++) {
+                    TestResult answer = e.execute(new TestRequest(request().put("ctpSqlBaseSha", commit)), Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
+                    check(answer.getStatus().equals("pass"), "case " + i + ": " + TestOrchestrator.convertToJSONObject(answer));
+                }
+                String others = ctp.preparePayload(commit, LOG).baseSha;
                 check(others.equals(config.getCtpSqlPin()), "other requests keep to the pin: " + others);
+                sharedCtp(new SharedCtp(ctp, dir.resolve("work"), 18990, "p"), commit);
                 break;
             }
             case "case": {

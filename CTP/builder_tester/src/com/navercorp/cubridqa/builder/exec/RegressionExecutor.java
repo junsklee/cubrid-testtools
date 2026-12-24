@@ -15,6 +15,7 @@ import com.navercorp.cubridqa.builder.regression.RegressionConsole;
 import com.navercorp.cubridqa.builder.regression.RegressionHealth;
 import com.navercorp.cubridqa.builder.regression.RegressionScript;
 import com.navercorp.cubridqa.builder.regression.RerunCase;
+import com.navercorp.cubridqa.builder.regression.SharedCtp;
 import com.navercorp.cubridqa.builder.tester.CancelledRequests;
 import com.navercorp.cubridqa.builder.tester.SafeIo;
 import com.navercorp.cubridqa.builder.tester.TestRequest;
@@ -87,6 +88,8 @@ public final class RegressionExecutor {
     private final String instance;
     private final String process = Long.toHexString(RANDOM.nextLong() | Long.MIN_VALUE);
     private final CrashStore crashes;
+    /** null when cases take CTP from this machine's own installation, which can change at any time: then each has a copy. */
+    private final SharedCtp sharedCtp;
     private final CubridConf cubridConf = new CubridConf();
     /** null with regression_disk_probe_seconds=0. */
     private final DiskProbe disk;
@@ -145,6 +148,8 @@ public final class RegressionExecutor {
         this.crashes = new CrashStore(Paths.get(config.getRegressionErrorBackupDir()), String.valueOf(config.getTesterPort()),
             config.getRegressionCrashKeepDays(), config.getRegressionCrashDiskFreeMinGb() * 1024 * MB,
             Logger.getLogger(CrashStore.class.getName()));
+        this.sharedCtp = ctpProvisioner == null || !config.isShellCtpFromRepo() ? null
+            : new SharedCtp(ctpProvisioner, Paths.get(config.getWorkDir()), config.getTesterPort(), process);
         this.disk = config.getRegressionDiskProbeSeconds() == 0 ? null
             : new DiskProbe(Paths.get(config.getWorkDir(), ".disk_probe_" + config.getTesterPort()), config.getRegressionDiskProbeSeconds() * 1000L,
                 config.getRegressionDiskSlowMs(), config.getRegressionDiskStallMs(), config.getRegressionDiskSlowMinCases(),
@@ -169,6 +174,7 @@ public final class RegressionExecutor {
                     address = Address.of(config);
                     removeStuck(log);
                     clean = clean || removeLeftovers(log);
+                    if (sharedCtp != null) sharedCtp.sweep(System.currentTimeMillis());
                     crashes.sweep();
                 } catch (RuntimeException e) {
                     log.log(Level.WARNING, "Cleaning up crash archives failed", e);
@@ -237,6 +243,7 @@ public final class RegressionExecutor {
             Thread.currentThread().interrupt();
             return false;
         }
+        if (sharedCtp != null) sharedCtp.removeLeftovers();
         List<String> cases = new ArrayList<>();
         boolean all = true;
         for (Path attempt : list(Paths.get(config.getWorkDir()), "test_*")) {
@@ -484,22 +491,28 @@ public final class RegressionExecutor {
         a.image = image;
 
         // CTP and the case's checkout. Another CTP than the run's could change the verdict: no fallback here
+        Path ctp = dockerWorkDir.resolve("CTP");
         try {
-            Path ctp = dockerWorkDir.resolve("CTP");
-            EnvScriptFactory.stageCtpResources(ctpProvisioner != null && config.isShellCtpFromRepo()
-                ? ctpProvisioner.payloadOf(request.getCtpSqlBaseSha(), log).ctpDir
-                : EnvScriptFactory.shellCtpSource(config, null, request, log), ctp, log);
-            CaseCrashes.install(ctp.resolve("shell/init_path"), out, RegressionScript.OUT, a.sshHost, a.sshPort, a.sshUser,
-                crashes.home().toString(), opts.optString("coreExcludes", ""));
+            CaseCrashes.install(out, a.sshHost, a.sshPort, a.sshUser, crashes.home().toString(), opts.optString("coreExcludes", ""));
+            Path ctpUtils = out.resolve(CaseCrashes.UTILS);
+            if (sharedCtp == null) {
+                EnvScriptFactory.stageCtpResources(EnvScriptFactory.shellCtpSource(config, null, request, log), ctp, log);
+                CaseCrashes.redirect(ctp.resolve("shell/init_path"), ctpUtils, RegressionScript.OUT);
+            } else {
+                Files.createDirectory(ctp);   // where the container has it; Docker would make it root's
+                SharedCtp.Dir dir = sharedCtp.of(request.getCtpSqlBaseSha(), log);
+                Files.copy(dir.shellUtils, ctpUtils);
+                ctp = dir.ctp;
+            }
         } catch (IOException e) {
             a.fault = "no CTP for the case: " + (e.getMessage() != null ? e.getMessage() : e.toString());
             return TestStatus.ENVIRONMENT_ERROR.getValue();
         }
         JSONObject settings = opts.optJSONObject(CubridConf.FIELD);
         if (settings != null && settings.length() > 0) {
+            Path ctpDir = ctp;
             try {
-                cubridConf.install(settings, image + " " + request.getCtpSqlBaseSha(), out,
-                    text -> inImage(image, dockerWorkDir.resolve("CTP"), text, log));
+                cubridConf.install(settings, image + " " + request.getCtpSqlBaseSha(), out, text -> inImage(image, ctpDir, text, log));
             } catch (IOException e) {
                 a.fault = "CUBRID's configuration files could not be made: " + e.getMessage();
                 return TestStatus.ENVIRONMENT_ERROR.getValue();
@@ -536,6 +549,7 @@ public final class RegressionExecutor {
         }
         String script = EnvScriptFactory.optimizedSetup(request.getTestName(), request.getExpectedBuildVersion(), relativeDir,
                 "/workspace/CTP", RegressionScript.TESTCASE_MOUNT, false, requestId, shared)
+            .append(sharedCtp == null ? "" : RegressionScript.ownCtp())
             .append(RegressionScript.body(request.getTestScript(), token, caseEnv))
             .toString();
         Path scriptPath = dockerWorkDir.resolve("run_test.sh");
@@ -572,6 +586,9 @@ public final class RegressionExecutor {
             cmd.addAll(Arrays.asList("-v", scratch + ":/workspace/runtime"));
         }
         cmd.addAll(Arrays.asList("-v", dockerWorkDir + ":/workspace"));
+        if (sharedCtp != null) {
+            cmd.addAll(Arrays.asList("-v", ctp + ":/workspace/CTP:ro"));
+        }
         EnvScriptFactory.addTestcaseVolumes(cmd, repo, RegressionScript.TESTCASE_MOUNT, shared);
         cmd.addAll(Arrays.asList("-e", "CTP_HOME=/workspace/CTP", "-e", "init_path=/workspace/CTP/shell/init_path",
             "-e", "HOST_UID=" + OptimizedDockerExecutor.getHostUid(), "-e", "HOST_GID=" + OptimizedDockerExecutor.getHostGid()));
