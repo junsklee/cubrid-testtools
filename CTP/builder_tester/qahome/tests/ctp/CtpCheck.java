@@ -245,6 +245,7 @@ public final class CtpCheck {
             .replaceAll("\\b0x[0-9a-f]{8,16}\\b", "0x<address>")
             .replaceAll("\\bpid \\d+", "pid <pid>")
             .replaceAll("\\d\\d:\\d\\d:\\d\\d", "<time>")
+            .replaceAll("\\b1[789]\\d{8}\\b", "<seconds>")   // what date +%s prints
             .replaceAll("time=\\d+", "time=<seconds>")
             .replaceAll("\\d{4}-\\d\\d-\\d\\d", "<day>");
     }
