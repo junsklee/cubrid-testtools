@@ -19,7 +19,10 @@ if [ -f "$archive" ]; then
     tar xzf "$archive" -C "$tmp"
     dir=$tmp/$(basename "$archive" .tar.gz)
 fi
-[ -n "$core" ] || core=$(cd "$dir" && find . -name 'core*' -type f -path '*/core*' ! -path './init_path/*' -printf '%f\n' | head -n 1)
+# a real core first: CTP's check archives every file called core*, a database's as well
+all=$(cd "$dir" && find . -name 'core*' -type f ! -path './init_path/*' | sort)
+[ -n "$core" ] || core=$(cd "$dir" && while IFS= read -r f; do case "$(file -b "$f")" in *"core file"*) echo "${f##*/}"; break;; esac; done <<< "$all")
+[ -n "$core" ] || { core=${all%%$'\n'*}; core=${core##*/}; }
 file=$(cd "$dir" && find . -name "$core" -type f | head -n 1)
 [ -n "$file" ] || { echo "no core file $core in $archive" >&2; exit 1; }
 case "$(file -b "$dir/$file")" in

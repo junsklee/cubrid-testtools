@@ -340,7 +340,14 @@ cat CTP/builder_tester/qahome/conf/tester_func45_add.conf >> CTP/builder_tester/
 grep -E '^[a-z]' CTP/builder_tester/conf/tester.conf | cut -d= -f1 | sort | uniq -d      # good: nothing
 ```
 
-A key that this prints is there twice, and the last one counts: delete the other line.
+A key that this prints is there twice, and the last one counts: delete the other line. Also only the first time, the test image
+by its content instead of a name that moves (3.3 says why):
+
+```
+I=$(docker image inspect --format '{{index .RepoDigests 0}}' cubridci/cubridci:test_rl8.10); echo "$I"     # good: cubridci/cubridci@sha256:...
+sed -i "s|^docker_test_image=.*|docker_test_image=$I|" CTP/builder_tester/conf/tester.conf CTP/builder_tester/conf/builder.conf
+grep ^docker_test_image= CTP/builder_tester/conf/tester.conf CTP/builder_tester/conf/builder.conf        # good: two lines with sha256
+```
 
 **Step 3. Compile.** The programs that run keep the old code until they are started again.
 
@@ -407,7 +414,7 @@ firewalld. The tester runs as the same account that QAHome logs in to.
 
 ```
 docker info --format '{{.DockerRootDir}}'                                       # good: a directory on the big disk
-docker pull <func45's test image, see below>
+docker pull <func45's test image, see below> && docker tag <the same> cubridci/cubridci:test_rl8.10
 GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/CUBRID/cubrid-testcases-private-ex refs/heads/develop    # good: one line
 git clone https://github.com/CUBRID/cubrid-testcases-private-ex ~/cubrid-testcases-private-ex
 git clone <repository of func45's code> ~/builder-tester && git -C ~/builder-tester checkout <commit of the Builder>
@@ -419,16 +426,16 @@ mkdir -p ~/bt_settings && cp ~/builder-tester/CTP/builder_tester/qahome/conf/tes
 for QAHome's analysis. Leave it alone.)
 
 **The same test image everywhere.** `cubridci/cubridci:test_rl8.10` is a name that moves: each start of a tester pulls the
-newest image with it. Testers started on different days would run the cases in different systems. So every tester gets the
+newest image with it. Testers started on different days would run the cases in different systems. So every tester names the
 image by its content. As `jun2` on func45:
 
 ```
-docker image inspect --format '{{index .RepoDigests 0}}' cubridci/cubridci:test_rl8.10
+grep ^docker_test_image= ~/cubrid-testtools/CTP/builder_tester/conf/tester.conf      # good: cubridci/cubridci@sha256:...
 ```
 
-That prints `cubridci/cubridci@sha256:...`. Use it in the `docker pull` above and set `docker_test_image=` to it, here and in
-func45's `conf/tester.conf` (for developers' tests there, too). For a newer image: set the new one on all testers, and start
-them again. When the images differ all the same, the run's report says so (5.2).
+Use it in the line `docker pull` above and set `docker_test_image=` to it. (The `docker tag` is for `core_gdb.sh`, 6.8.) For a
+newer image: set the new one on all testers, developers' tests on func45 get it as well, and start them again. When the images
+differ all the same, the run's report says so (5.2).
 
 In `~/bt_settings/tester.conf` set `regression_ssh_host=<address of this machine>`, the one QAHome's web server reaches.
 Without it the crash links name what the machine's own name stands for, often `127.0.0.1`. Leave the line
