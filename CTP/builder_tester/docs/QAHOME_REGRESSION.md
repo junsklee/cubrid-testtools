@@ -289,7 +289,8 @@ fault** in the answer, and the runner sends the case elsewhere.
   re-run with a fix needs that mode.
 - **The case as CTP runs it** (`RegressionScript`, after CTP's `Test.runTestCase_linux`): `caseEnv`,
   `ulimit -c`, `JAVA_HOME_64BITS`, `TEST_BIG_SPACE` emptied, `.result` emptied, `$CUBRID/var` and the files in
-  `$CUBRID/log` removed, `umask 0002`, then `sh <case>.sh 2>&1` in the foreground between a start and an end marker
+  `$CUBRID/log` removed, `umask 0002`, then `sh <case>.sh 2>&1` in the foreground, in a session of its own as sshd
+  gives it one (`kill 0` in a case ends the case, not the container's script), between a start and an end marker
   with a random token, so the console text is exactly what CTP would have read and nothing a case prints can fake a
   marker.
 - **CUBRID's configuration files** (`CubridConf`). CTP's deployment writes the controller's `default.cubrid.*`,
@@ -460,7 +461,7 @@ The plan uses CTP's rules (`Dispatch`), at the testcase commit of the run:
 1. Every `<name>/<directory>/<name>.sh` under `shell/`; the directory is `cases` in all of them today. Symbolic links
    do not count.
 2. Minus cases with a line that starts with `LINUX_NOT_SUPPORTED` (`skipped_macro`). Blanks before it do not matter; a
-   line with a colon does not count.
+   line with a colon does not count, nor what follows a carriage return.
 3. Minus the entries of `shell/config/daily_regression_test_excluded_list_linux.conf` (`skipped_temp`). An entry is
    looked for anywhere in the case's path, with a `/` at its end.
 4. Minus `shell/_25_unstable/`, treated as one more entry of that list.
@@ -551,8 +552,9 @@ The scripts are in `qahome/tests`; each says what it needs in its first lines.
 | `check_runner.sh size` | The same with every case of the testcases, 80 at once, a third of a second each, up to 3 MB of output; Builder and runner killed on the way; every row, the memory, the time of QAHome's pages | The same, a clone of the testcases |
 | `check_rerun.sh` | Section 11, from the queue: a daily run, then QAHome's button, a pull request and a fix, the runner killed, a cancel; QAHome's page, logs and its own log reader. CTP's real consumer and producer, a real Builder, fake testers | The same, CTP `develop` |
 | `check_e2e.sh` | The whole chain with real testers, for either category: the message, CTP's consumer, the build's package in containers, 13 small cases with one known outcome each and 4 real ones, rows, texts, a crash and its archive, QAHome's import, pages and rerun button (a pass, a failure, a fix) | The same, Docker, a build's packages, a clone of the testcases |
+| `check_ctp.sh` | About 200 small cases (results of every kind, ways to end, timeouts, core files, repeats, exclusions) through CTP's own `ctp.sh shell` and through the whole chain; every column of the rows is compared. What must differ stands in `ctp/known.txt` with its reason; anything else, and a known difference that is gone, is an error | Docker, a build's packages, CTP `develop`, a local CUBRID |
 | `check_faults.sh` | Every line of section 10 in runs of their own, with real testers: whatever is killed, stopped, full, slow or away, every case ends with the row it has on a healthy system, once | The same |
-| `lab.sh` | The laboratory of the last three: a broker and build store on local ports, a CTP tree with `apply.sh`, local testcase repositories, stand-ins for upload and mail. It refuses testers and Builders that are not on this machine | The same |
+| `lab.sh` | The laboratory of the last four: a broker and build store on local ports, a CTP tree with `apply.sh`, local testcase repositories, stand-ins for upload and mail. It refuses testers and Builders that are not on this machine | The same |
 
 ## 13. Machines
 

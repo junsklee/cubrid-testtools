@@ -249,7 +249,7 @@ public final class CtpCheck {
             whole.put(file.substring(0, Math.min(200, file.length())), name(c.last));
         }
         for (Map<String, Object> r : Db.rows("select * from shell_retry_log where main_id=?", main)) {
-            if (all.computeIfAbsent(whole.getOrDefault(text(r, "case_file"), text(r, "case_file")), x -> new Case()).failed.put(text(r, "retry_count"), r) != null) {
+            if (all.computeIfAbsent(whole.computeIfAbsent(text(r, "case_file"), x -> name(r)), x -> new Case()).failed.put(text(r, "retry_count"), r) != null) {
                 throw new IllegalStateException("two rows of " + r.get("case_file") + " with retry_count " + r.get("retry_count") + " in run " + main);
             }
         }

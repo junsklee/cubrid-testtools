@@ -1,2 +1,28 @@
 # Differences between CTP's rows and ours that check_ctp.sh expects: NAME, CTP's outcome, our outcome, why.
 # Outcome: test_result/retry_count/is_timeout/has_core, "skipped_1", "no_row"; "text -" when only the text differs.
+# At testcases e027a9fb none of these things is in a real case.
+
+# What a run leaves behind. CTP repeats a case in the same directory of the same account, and its reset of $CUBRID puts back the
+# configuration, databases, var and log only. Here every run has a container of its own.
+a_directory      text       -          the repeats find the directory in the place of the .result
+b_rm_dir         text       -          the repeats of CTP do not find the script
+b_rm_case        text       -          the repeats of CTP do not find the script
+b_mv_dir         text       -          the repeats of CTP do not find the script
+b_damage2        NOK/2/N/N  OK/0/N/N   b_damage1 removed a directory of $CUBRID and left files in $HOME and /tmp
+e_left_helps     OK/1/N/N   NOK/2/N/N  the repeat finds a file of the first run
+e_left_hurts     NOK/2/N/N  OK/1/N/N   the repeat finds a file of the first run
+
+# CTP's own faults
+a_end_marker     OK/0/N/N   NOK/2/N/N  "ALL_COMPLETED" in the .result: CTP reads no further, and misses the NOK after it (SSHConnect)
+b_ctp_marker     NOK/2/N/N  OK/0/N/N   "ALL_COMPLETED" on the console: CTP goes on while the case still runs
+f_cases_inside   NOK/2/N/N  OK/0/N/N   CTP takes the last "cases" in the path for the directory's end (Test.runAll)
+f_other_dir      text       -          no directory "cases": CTP finds one in "cubrid-testcases-private-ex", and no script there
+f_macro_nul      OK/0/N/N   skipped_1  grep says "Binary file matches" of a script with a NUL, and the macro does not count (Dispatch)
+f_macro_euckr_line  OK/0/N/N  skipped_1  grep says "Binary file matches" also of a line with bytes that are not UTF-8
+
+# What the container is
+a_unreadable     NOK/2/N/N  OK/0/N/N   the case runs as root here, and root can read a file without permissions
+b_state          text       -          the limit of a core file is 10 GB, not none
+a_huge           text       -          a .result keeps 4 MB on its way to the runner: the number in "THE CONTENT LENGTH IS" is that of the rest
+a_huge_ok        text       -          a .result keeps 4 MB on its way to the runner, and so does shell_last_pass
+b_console_huge   text       -          the console keeps 4 MB on its way to the runner: the number in "THE CONTENT LENGTH IS"
