@@ -20,6 +20,9 @@ f_other_dir      text       -          no directory "cases": CTP finds one in "c
 f_macro_nul      OK/0/N/N   skipped_1  grep says "Binary file matches" of a script with a NUL, and the macro does not count (Dispatch)
 f_macro_euckr_line  OK/0/N/N  skipped_1  grep says "Binary file matches" also of a line with bytes that are not UTF-8
 
+# CTP's clock
+c_core_late      NOK/0/Y/Y  NOK/0/N/Y  the case ends in time: CTP's clock goes on while it looks at the core after it (Test.runAll, TestMonitor)
+
 # What the container is
 a_unreadable     NOK/2/N/N  OK/0/N/N   the case runs as root here, and root can read a file without permissions
 b_state          text       -          the limit of a core file is 10 GB, not none
