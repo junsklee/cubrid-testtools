@@ -51,6 +51,7 @@ public class RegressionExecutorTest {
             ctpOfTheRun(root.resolve("ctp"));
             noDocker(root.resolve("nodocker"));
             clientGone(root.resolve("client"));
+            filesInRam(root.resolve("ram"));
             unreadable(root.resolve("unreadable"));
             dockerHangs(root.resolve("hangs"));
             notRemoved(root.resolve("notremoved"));
@@ -108,6 +109,7 @@ public class RegressionExecutorTest {
 
     private static int run(String step, Path dir, String path) throws Exception {
         ProcessBuilder pb = new ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-ea", "-Duser.home=" + dir.resolve("home"),
+            "-Dshell.scratch.sys.block=" + dir.resolve("sys"),
             "-cp", System.getProperty("java.class.path"), RegressionExecutorTest.class.getName(), step, dir.toString());
         pb.environment().put("PATH", path);
         File out = dir.resolve(step + ".out").toFile();
@@ -388,6 +390,35 @@ public class RegressionExecutorTest {
         }
     }
 
+    /** Which cases have their files on the RAM device, and one that refuses writes while a case runs. */
+    private static void filesInRam(Path dir) throws Exception {
+        stage(dir, "say START; echo 'x-1 : OK' > $W/regression/result; [ ! -f refuse ] || echo '0 4 0 0' > $(cat refuse); say END 0; say DONE\n");
+        Path scratch = Files.createDirectories(dir.resolve("scratch"));
+        write(dir.resolve("tester.conf"), text(dir.resolve("tester.conf")) + "shell_scratch_dir=" + scratch + "\nshell_scratch_max_case_write_mb=4096\n");
+        Path io = Files.createDirectories(dir.resolve("sys").resolve(Files.getFileStore(dir).name().substring("/dev/".length()))).resolve("io_stat");
+        write(io, "0 0 0 0\n");
+        String[][] cases = {{"100", "false", "true"}, {"5000", "false", "false"}, {"-1", "false", "false"}, {"100", "true", "false"}};
+        for (String[] c : cases) {
+            write(dir.resolve("writes"), c[0]);
+            write(dir.resolve("alone"), c[1]);
+            Files.deleteIfExists(dir.resolve("docker.log"));
+            check(ramAnswer(dir).getJSONObject("health").getBoolean("scratch") == Boolean.parseBoolean(c[2])
+                && text(dir.resolve("docker.log")).contains(scratch + "/") == Boolean.parseBoolean(c[2]), "writes " + c[0] + " MiB, alone " + c[1]);
+        }
+        write(dir.resolve("alone"), "false");
+        write(dir.resolve("refuse"), io.toString());
+        String fault = ramAnswer(dir).getString("fault");
+        check(fault.equals("the RAM device under the case's files refused 4 write(s) while it ran"), "a system fault: " + fault);
+        JSONObject again = ramAnswer(dir);
+        check(again.getString("fault").isEmpty() && !again.getJSONObject("health").getBoolean("scratch"), "it runs again on the disk, and counts");
+        check(scratch.toFile().list().length == 0, "nothing is left on the device");
+    }
+
+    private static JSONObject ramAnswer(Path dir) throws Exception {
+        check(run("case", dir) == 0, "the answer");
+        return new JSONObject(text(dir.resolve("answer"))).getJSONObject("regression");
+    }
+
     /** A result that cannot be read is no blank one. */
     private static void unreadable(Path dir) throws Exception {
         stage(dir, "say START; mkdir $W/regression/result; say END 0; say DONE\n");
@@ -511,6 +542,10 @@ public class RegressionExecutorTest {
             case "case": {
                 JSONObject r = request();
                 r.getJSONObject("regression").put("scratch", "tester");
+                if (Files.exists(dir.resolve("writes"))) {
+                    r.put("observedWriteMb", Long.parseLong(text(dir.resolve("writes"))));
+                    r.getJSONObject("regression").put("alone", Boolean.parseBoolean(text(dir.resolve("alone"))));
+                }
                 TestResult answer = executor(dir, () -> { }).execute(new TestRequest(r), Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
                 write(dir.resolve("answer"), TestOrchestrator.convertToJSONObject(answer).toString());
                 for (Thread t : Thread.getAllStackTraces().keySet()) {

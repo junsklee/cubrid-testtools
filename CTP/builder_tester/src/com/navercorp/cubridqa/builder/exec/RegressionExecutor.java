@@ -561,11 +561,15 @@ public final class RegressionExecutor {
         if (safeName.length() > 80) safeName = safeName.substring(safeName.length() - 80);
         String container = config.getRegressionContainerPrefix() + "_" + safeName + "_" + Long.toString(System.nanoTime(), 36);
         a.container = container;
-        boolean scratchOnTester = "tester".equals(opts.optString("scratch", "disk"));
+        Path scratchRoot = Paths.get(config.getShellScratchDir().trim());
+        long refusedBefore = ShellScratch.refusedWrites(scratchRoot);
+        boolean scratchOnTester = "tester".equals(opts.optString("scratch", "disk")) && ShellScratch.fitsRegression(scratchRoot,
+            opts.optBoolean("alone"), request.getObservedWriteMb(), config.getShellScratchMaxCaseWriteMb(), log);
         Path scratch = scratchOnTester
             ? ShellScratch.create(config.getShellScratchDir(), dockerWorkDir.getFileName().toString(),
                 config.getShellScratchMaxUsedPercent(), log)
             : null;
+        a.scratch = scratch != null;
         own(workDir, request.getTestPath(), image, scratch);
         List<String> cmd = new ArrayList<>(Arrays.asList("docker", "run", "--rm"));
         OptimizedDockerExecutor.addRuntimeLimits(config, request, cmd, log, false);
@@ -713,6 +717,7 @@ public final class RegressionExecutor {
         a.diskFreeMinMb = health.diskFreeMinMb();
         a.diskFreeMinPath = health.diskFreeMinPath();
         a.diskSyncMaxMs = health.diskSyncMaxMs();
+        a.refusedWrites = scratch == null ? 0 : Math.max(0, ShellScratch.refusedWrites(scratchRoot) - Math.max(0, refusedBefore));
         // The host's count includes kills in the container's memory cgroup
         a.oomKills = Math.max(health.hostOomKills(), counters[0]);
         a.pidsLimitHits = counters[1];

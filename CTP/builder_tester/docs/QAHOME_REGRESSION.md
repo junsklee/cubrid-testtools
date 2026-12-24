@@ -274,6 +274,13 @@ fault** in the answer, and the runner sends the case elsewhere.
   process. **No CPU or memory limit from predictions** (D14): CTP gives a case none, and a 512 MB limit had the
   kernel kill `cub_server` in two of three real cases. `regression_memory_limit_mb` sets one explicitly.
   `scratch: disk` keeps the case's scratch layer in the work directory.
+- **Files in RAM** (`scratch: tester`): the layer goes to the tester's `shell_scratch_dir`, a file system on a compressed RAM
+  device. `ShellScratch.fitsRegression` keeps these on the disk: a case that writes more than `shell_scratch_max_case_write_mb`
+  by the tester's observations of other requests (a regression case hides its writes), a case nobody knows, a failed case that
+  runs again alone, and every case once the device has refused a write. A device at its memory limit does that while its file
+  system shows free space, and neither the program nor its `sync` hears of it: on func45's kernel 8,226 writes were lost with
+  exit code 0. The kernel counts them (`io_stat`). A case that ran meanwhile is a system fault, a crash too, and runs again on
+  the disk. The device is used again once it was made anew.
 - **What is left behind.** A tester that starts, once it has its port, removes the containers and work directories
   that an earlier process of the same instance left (instances share Docker, so only its own). Its log names their
   cases: after a crash of the host, what ran then. Whose a directory is stands in a file beside the case's files, written
@@ -568,7 +575,7 @@ The scripts are in `qahome/tests`; each says what it needs in its first lines.
 
 ## 13. Machines
 
-Everything stays on the disk; no RAM disk (`scratch=disk`). Skipping a case's own disk syncs
+Everything stays on the disk; no RAM disk (`scratch=disk`), except in comparisons with `scratch=tester` (section 4). Skipping a case's own disk syncs
 (`shell_overlay_volatile`) counts as disk.
 
 | | func45 (shared) | New tester |

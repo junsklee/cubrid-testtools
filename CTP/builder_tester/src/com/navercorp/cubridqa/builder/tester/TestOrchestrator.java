@@ -366,6 +366,8 @@ public class TestOrchestrator {
             requestWithAttempt.remove("observedPeakMemMb"); // only the tester sets it, from its own stats
             double observedPeak = observedPeakMemMb(testKey);
             if (observedPeak > 0) requestWithAttempt.put("observedPeakMemMb", observedPeak);
+            requestWithAttempt.remove("observedWriteMb"); // only the tester sets it, from its own stats
+            if (regressionCase) requestWithAttempt.put("observedWriteMb", observedWriteMb(testKey));
             requestWithAttempt.remove("caseTimeoutMinutes"); // only the tester sets it, from its own stats
             int caseTimeout = caseTimeoutMinutes(testKey);
             if (caseTimeout > 0) requestWithAttempt.put("caseTimeoutMinutes", caseTimeout);
@@ -762,6 +764,16 @@ public class TestOrchestrator {
         } catch (RuntimeException e) {
             return -1;
         }
+    }
+
+    /**
+     * What a regression case writes by the tester's observations (MiB), or -1. From the runs of other requests, for a
+     * regression case hides its writes (ShellScratch.hidesWrites) and its own series knows no real rate.
+     */
+    private long observedWriteMb(String testKey) {
+        com.navercorp.cubridqa.builder.tester.stats.TestStats stats = testStatsStore == null ? null : testStatsStore.getStats(testKey);
+        return stats == null ? -1
+            : com.navercorp.cubridqa.builder.exec.ShellScratch.predictedWriteMb((long) (stats.getAvgIoMbPerSecMean() * 1024 * 1024), (long) stats.getDurationEwmaMs());
     }
 
     /** Per-case shell timeout from the tester's longest observed time (shell_case_timeout_factor), or -1. */

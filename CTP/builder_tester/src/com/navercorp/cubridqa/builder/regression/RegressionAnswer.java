@@ -47,6 +47,9 @@ public final class RegressionAnswer {
     /** The longest wait for a small synced write while the case ran, and from when on such a wait is a stall (0: never). */
     public long diskSyncMaxMs;
     public long diskStallMs;
+    /** The case had its files on the tester's shell_scratch_dir, and how many writes the RAM device under it refused meanwhile. */
+    public boolean scratch;
+    public long refusedWrites;
     /** The case passed. */
     public boolean passed;
     public long oomKills;
@@ -123,6 +126,10 @@ public final class RegressionAnswer {
                 + ": " + tail(finalCheck);
         }
         String unhealthy = RegressionHealth.fault(diskFreeMinMb, floorMb, oomKills, pidsLimitHits);
+        if (unhealthy == null && refusedWrites > 0) {
+            // A crash too: a database that lost pages may well die. Nothing after it runs there (ShellScratch.fitsRegression)
+            unhealthy = "the RAM device under the case's files refused " + refusedWrites + " write(s) while it ran";
+        }
         if (unhealthy == null) {
             // Full between two samples: a pass counts no more than a failure, for its NOK may not have been written.
             // After a crash the check writes an archive, and what that meets is not the case's trouble
@@ -167,6 +174,8 @@ public final class RegressionAnswer {
                 .put("diskFreeMinMb", diskFreeMinMb)
                 .put("diskFreeMinPath", diskFreeMinPath == null ? "" : diskFreeMinPath)
                 .put("diskSyncMaxMs", diskSyncMaxMs)
+                .put("scratch", scratch)
+                .put("refusedWrites", refusedWrites)
                 .put("oomKills", oomKills)
                 .put("pidsLimitHits", pidsLimitHits))
             .put("address", new JSONObject()

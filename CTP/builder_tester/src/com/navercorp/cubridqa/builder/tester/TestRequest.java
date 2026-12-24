@@ -30,6 +30,7 @@ public class TestRequest {
     private final String buildType;
     private final PredictedDemand predictedDemand;  // Resource predictions for enforcement
     private final double observedPeakMemMb;  // set by the tester from its own stats, -1 if none
+    private final long observedWriteMb;      // set by the tester for regression cases, -1 if not known
     private final int caseTimeoutMinutes;    // set by the tester from its own stats, -1 if none
     private final org.json.JSONObject regression; // a case of a regression run (docs/QAHOME_REGRESSION.md), or null
     private final String customShellScript;  // Custom script contents to execute instead of test
@@ -118,6 +119,7 @@ public class TestRequest {
         // Parse predicted demand for resource enforcement
         this.predictedDemand = PredictedDemand.fromRequest(json, null);
         this.observedPeakMemMb = json.optDouble("observedPeakMemMb", -1.0);
+        this.observedWriteMb = json.optLong("observedWriteMb", -1L);
         this.caseTimeoutMinutes = json.optInt("caseTimeoutMinutes", -1);
         this.regression = json.optJSONObject("regression");
     }
@@ -190,6 +192,7 @@ public class TestRequest {
     public String getBuildType() { return buildType; }
     public PredictedDemand getPredictedDemand() { return predictedDemand; }
     public double getObservedPeakMemMb() { return observedPeakMemMb; }
+    public long getObservedWriteMb() { return observedWriteMb; }
     /** Per-case shell timeout in minutes (shell_case_timeout_factor), or -1: the configured one. */
     public int getCaseTimeoutMinutes() { return caseTimeoutMinutes; }
     /** True for a case a full-suite shard failed: it runs alone in a fresh container, never on a warm agent. */

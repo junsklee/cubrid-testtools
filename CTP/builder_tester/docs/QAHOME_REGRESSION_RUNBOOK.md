@@ -859,6 +859,7 @@ mail (`... (cut here: the whole report is ...)`).
 | Reason | Do this |
 |---|---|
 | `free disk space fell to N MB (floor N MB) while the case ran`, `the disk was full while the case ran: ...` | 6.9 |
+| `the RAM device under the case's files refused N write(s) while it ran` | Only with `scratch=tester`: the device was at its memory limit. The case ran again on the disk, and so does every later one until the device under `shell_scratch_dir` is made anew (`bench/host-settings.sh zram-revert`, then `zram-apply`, as root, when nothing runs) |
 | `the kernel killed N process(es) for memory while the case ran` | The machine ran out of memory. This counts every container on it, not only ours. Fewer cases at once (6.6), and look who else runs there |
 | `the container hit its process limit N time(s)` | Always the same case: tell its author |
 | `the disk hung while the case ran (a synced 4 KB write took N s), and it failed` (or `timed out`) | The storage stood still for a minute or longer: tell its owner |

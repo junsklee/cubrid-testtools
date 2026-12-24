@@ -15,6 +15,8 @@ public class ShellScratchTest {
         System.out.println("=== ShellScratchTest Suite ===");
         Logger log = Logger.getLogger("ShellScratchTest");
         Path root = Files.createTempDirectory("shell_scratch_test");
+        Path sys = Files.createTempDirectory("shell_scratch_sys");
+        System.setProperty("shell.scratch.sys.block", sys.toString());   // before the class is loaded
         try {
             check(ShellScratch.create("", "docker_1", log) == null, "no shell_scratch_dir: the run stays on the work directory");
             check(ShellScratch.create(root.resolve("missing").toString(), "docker_1", log) == null, "a missing directory is not used");
@@ -38,6 +40,21 @@ public class ShellScratchTest {
             Path guarded = ShellScratch.create(root.toString(), "docker_456", 70, log);
             check(guarded != null && Files.isDirectory(guarded), "a directory that is not on a RAM device is used whatever the threshold");
             ShellScratch.remove(guarded, null, log);
+
+            check(ShellScratch.refusedWrites("       0       12        0 34980614591\n") == 12, "the second field of io_stat");
+            check(ShellScratch.refusedWrites((String) null) == -1 && ShellScratch.refusedWrites("7") == -1 && ShellScratch.refusedWrites("a b") == -1,
+                "a missing or malformed line says nothing");
+            check(ShellScratch.refusedWrites(root) == -1, "not on a RAM device");
+            check(ShellScratch.fitsRegression(root, false, 4096, 4096, log), "a small case");
+            check(!ShellScratch.fitsRegression(root, false, 4097, 4096, log), "a large case stays on the disk");
+            check(!ShellScratch.fitsRegression(root, false, -1, 4096, log), "so does one nobody knows");
+            check(ShellScratch.fitsRegression(root, false, -1, 0, log), "without a limit volumes do not matter");
+            check(!ShellScratch.fitsRegression(root, true, 1, 4096, log), "a failed case runs again on the disk");
+            Path io = Files.createDirectories(sys.resolve(Files.getFileStore(root).name().substring("/dev/".length()))).resolve("io_stat");
+            Files.write(io, "0 0 0 5\n".getBytes("US-ASCII"));
+            check(ShellScratch.refusedWrites(root) == 0 && ShellScratch.fitsRegression(root, false, 1, 4096, log), "a device that took every write");
+            Files.write(io, "0 3 0 5\n".getBytes("US-ASCII"));
+            check(ShellScratch.refusedWrites(root) == 3 && !ShellScratch.fitsRegression(root, false, 1, 4096, log), "one that refused some is not used again");
 
             check(ShellScratch.predictedWriteMb(30L * 1024 * 1024, 100_000) == 3000, "30 MiB/s for 100 s is 3,000 MiB");
             check(ShellScratch.predictedWriteMb(0, 100_000) == -1 && ShellScratch.predictedWriteMb(1024, 0) == -1
@@ -75,6 +92,7 @@ public class ShellScratchTest {
             check(decayed.getAvgIoMbPerSecMean() < 6.0, "the same runs recorded as measured would pull it under 6 MiB/s");
         } finally {
             Files.deleteIfExists(root);
+            com.navercorp.cubridqa.builder.tester.SafeIo.deleteDirectory(sys.toFile());
         }
         System.out.println("All ShellScratch tests passed");
     }

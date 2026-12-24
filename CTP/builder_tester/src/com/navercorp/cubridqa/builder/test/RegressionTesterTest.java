@@ -290,6 +290,14 @@ public class RegressionTesterTest {
         RegressionAnswer stalled = ran("x : NOK\n");
         stalled.diskStallMs = 10_000;
         stalled.diskSyncMaxMs = 9_999;
+        for (String text : new String[] {"x : OK\n", "x : NOK\n", "x : NOK found core file on host\n", ""}) {
+            RegressionAnswer refused = ran(text);
+            refused.scratch = true;
+            check(refused.fault() == null, "files in RAM are no fault");
+            refused.refusedWrites = 2;
+            check(refused.fault().equals("the RAM device under the case's files refused 2 write(s) while it ran"), "whatever it says, a crash too: " + refused.fault());
+            check(refused.toJson().getJSONObject("health").getLong("refusedWrites") == 2 && refused.toJson().getJSONObject("health").getBoolean("scratch"), "the answer has both");
+        }
         check(stalled.fault() == null, "a slow disk is no fault");
         stalled.diskSyncMaxMs = 42_000;
         check(stalled.fault().equals("the disk hung while the case ran (a synced 4 KB write took 42 s), and it failed"), stalled.fault());

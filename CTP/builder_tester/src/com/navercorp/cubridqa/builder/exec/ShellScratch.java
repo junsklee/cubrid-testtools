@@ -17,6 +17,9 @@ import java.util.stream.Stream;
  * memory limit (a full device fails writes for every run on it).
  */
 public final class ShellScratch {
+    /** Where the kernel shows its block devices; another directory in tests. */
+    private static final Path SYS_BLOCK = Paths.get(System.getProperty("shell.scratch.sys.block", "/sys/block"));
+
     private ShellScratch() {}
 
     /** The run's scratch directory under {@code root}, or null to stay on the work directory. */
@@ -131,12 +134,59 @@ public final class ShellScratch {
         }
     }
 
+    /**
+     * Writes a compressed RAM device has refused since it was made, from its io_stat line (fields: failed reads, failed
+     * writes, ...). A device at its memory limit refuses writes while its filesystem still shows free space, so this is
+     * the only sure sign. -1 when the line is missing or malformed.
+     */
+    public static long refusedWrites(String ioStat) {
+        String[] f = ioStat == null ? new String[0] : ioStat.trim().split("\\s+");
+        try {
+            return f.length < 2 ? -1 : Long.parseLong(f[1]);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** As {@link #refusedWrites(String)}, of the device {@code dir} is on; -1 when that is no RAM device or there is no such directory. */
+    public static long refusedWrites(Path dir) {
+        return refusedWrites(deviceStat(dir, "io_stat"));
+    }
+
+    /**
+     * Whether a regression case may have its files on {@code shell_scratch_dir}; why not goes to the log. Stricter than for
+     * other requests, for no failure may come from the device: a case whose write volume is not known stays on the disk
+     * like a large one, a failed case that runs again alone does so on the disk, and a device that ever refused a write
+     * (its filesystem may be damaged) is not used until it was made anew.
+     *
+     * @param writeMb what the case writes in MiB, -1 when not known
+     */
+    public static boolean fitsRegression(Path root, boolean alone, long writeMb, long maxCaseWriteMb, Logger logger) {
+        String why = null;
+        long refused = refusedWrites(root);
+        if (alone) {
+            why = "a failed case runs again on the disk";
+        } else if (refused > 0) {
+            why = "the RAM device under " + root + " has refused " + refused + " write(s); it has to be made anew";
+        } else if (maxCaseWriteMb > 0 && writeMb < 0) {
+            why = "nobody knows how much the case writes";
+        } else if (maxCaseWriteMb > 0 && writeMb > maxCaseWriteMb) {
+            why = "the case writes about " + writeMb + " MiB, over " + maxCaseWriteMb;
+        }
+        if (why != null) logger.info("The case's files stay on the disk: " + why);
+        return why == null;
+    }
+
     /** The mm_stat line of the block device {@code dir} is on, or null when it has none (not zram). */
     public static String deviceMemoryStat(Path dir) {
+        return deviceStat(dir, "mm_stat");
+    }
+
+    private static String deviceStat(Path dir, String name) {
         try {
             String device = Files.getFileStore(dir).name();   // for example /dev/zram0
             if (device == null || !device.startsWith("/dev/")) return null;
-            Path stat = Paths.get("/sys/block", device.substring("/dev/".length()), "mm_stat");
+            Path stat = SYS_BLOCK.resolve(device.substring("/dev/".length())).resolve(name);
             if (!Files.isReadable(stat)) return null;
             return new String(Files.readAllBytes(stat), java.nio.charset.StandardCharsets.US_ASCII);
         } catch (IOException | RuntimeException e) {
