@@ -171,7 +171,7 @@ hours.
 
 | `Why:` says | Do this |
 |---|---|
-| `the import did not go through for 120 min (...)` | QAHome's web server was away, or its answer in the brackets says what is wrong. Repair it (7.5), then go on with the run (6.3). It looks first whether QAHome has the import, so it never imports twice |
+| `the import did not go through for 120 min (...)` | QAHome's web server was away, or its answer in the brackets says what is wrong. Repair it (7.5), then go on with the run (6.3), not by hand as the text says: the runner looks first whether QAHome has the import, so it never imports twice |
 | `QAHome's import stopped half-way ...` | The list of failures in QAHome is not complete. For example, the web server was restarted while the import ran. See below |
 | `feedback_notice_qahome_url is not set` | 3.4, step 3. Then 6.3 |
 
@@ -184,7 +184,8 @@ delete from verify_item where main_id=<that id>;
 delete from verify_main where id=<that id>;
 ```
 
-`num_new_fail` has a number: stop, the import is complete. After the two deletes go on with the run (6.3).
+`num_new_fail` has a number: stop, the import is complete. Two rows: 5.2, "imported this run N times". After the two
+deletes go on with the run (6.3).
 
 ### 1.9 QAHome has no run for a build
 
@@ -720,7 +721,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `Failed cases waited ... for a tester whose disk is not slow` | 30 minutes at most | |
 | `Write given up: ...` * | The database refused a row for good | Give the line to the developers of builder-tester. QAHome lacks this row |
 | `Accounting problem: ...` * | Rows are missing in QAHome's database, also after two more starts | The same. The run was imported without them |
-| `Accounting problem: QAHome has imported this run N times ...` * | Two calls of the import were at work at the same moment, for example one by hand. Each failure stands in QAHome's list twice | The statements of 1.8 show both rows. Delete the one with the higher `id`, `verify_item` first |
+| `Accounting problem: QAHome has imported this run N times ...` * | Two calls of the import were at work at the same moment, for example one by hand. Each failure stands in QAHome's list twice | The statements of 1.8 show both rows. Delete the one with the **lower** `id`, `verify_item` first: QAHome's failure list may show only the newer one |
 
 ### 5.3 The runner's log
 
