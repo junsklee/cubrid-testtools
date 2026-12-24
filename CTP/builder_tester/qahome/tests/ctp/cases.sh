@@ -705,8 +705,9 @@ echo x > \$CUBRID/core.4711
 cubrid createdb --db-volume-size=20M --log-volume-size=20M coredb en_US.utf8 > /dev/null 2>&1
 (cd \$CUBRID/databases && cubrid deletedb coredb); ls \$CUBRID/core.* 2> /dev/null | wc -l; ok 1
 X
-    # A checkdb or a server's start that fails with words that are not on CTP's list (recovery_ignore_item.conf) leaves a
-    # snapshot, and a line in the .result
+    # A checkdb or a server's start that fails with words that are not on CTP's list (recovery_ignore_item.conf) should leave a
+    # snapshot, and a line in the .result. Today that list has an empty line, which grep -f finds in every text: neither side
+    # writes anything. When the list is mended, both must write the same.
     local fails=$ctps$'\n''fails_with() { mv $CUBRID/bin/cubrid $CUBRID/bin/cubrid.real; printf "%s\n" "#!/bin/bash" "echo \"$1\"; exit 3" > $CUBRID/bin/cubrid; chmod +x $CUBRID/bin/cubrid; }
 mended() { mv -f $CUBRID/bin/cubrid.real $CUBRID/bin/cubrid; }'
     t d_checkdb_fails <<X

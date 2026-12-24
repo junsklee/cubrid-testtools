@@ -27,18 +27,18 @@ group=${1:-all}
 [ $# -eq 0 ] || shift
 if [ "$group" = all ]; then
     rc=0
-    for g in quick timeouts crashes; do bash "$0" $g || rc=1; done
+    trap 'kill $!; wait; exit 143' TERM INT     # the group that runs ends with this script: it is waited for, not in the foreground
+    for g in quick timeouts crashes; do bash "$0" $g & wait $! || rc=1; done
     exit $rc
 fi
 
 export QDR_LAB=$(mktemp -d "${QDR_WORK:-/tmp}/check_ctp.XXXXXX")
 lab=$QDR_LAB
 node=qdr-ctp-node-$$
-import=
 cleanup() {
     set +e
     docker rm -f "$node" > /dev/null 2>&1
-    [ -z "$import" ] || { kill "$import"; wait "$import"; } 2> /dev/null
+    { pkill -P $$; wait; } 2> /dev/null         # the import, and what this script waited for when something ended it
     [ ! -f "$lab/.qdr_lab" ] || bash "$here/lab.sh" stop
     [ -n "$QDR_KEEP" ] && echo "kept: $lab" || rm -rf "$lab"
 }
@@ -62,9 +62,8 @@ addr=$(ip -4 -o addr show docker0 | awk '{sub("/.*", "", $4); print $4}')
 import_port=${QDR_IMPORT_PORT:-31619}
 bash "$here/lab.sh" make
 compile
-# java itself, not a function: "$!" must be the process that the trap ends
+# java itself, not a function: the trap ends the children of this shell
 "${check[@]}" import "$import_port" > "$lab/log/import.log" 2>&1 < /dev/null &
-import=$!
 bash "$here/lab.sh" start
 bash "$here/ctp/cases.sh" "$lab/tc-src" "$addr:${QDR_COUNTER_PORT:-31618}" "$group" "$@"
 bash "$here/lab.sh" tc "$lab/tc-src"
