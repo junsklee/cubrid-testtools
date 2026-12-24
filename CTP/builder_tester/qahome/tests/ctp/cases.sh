@@ -151,6 +151,13 @@ X
     t a_long_ok <<'X'
 ok 1; head -c 200000 /dev/zero | tr '\0' x >> $r; echo >> $r; ok 2
 X
+    t a_long_wide <<'X'
+# the limit counts characters, and one of these is two for Java: it falls between the two
+nok 1; { printf x; printf '\360\237\230\200%.0s' $(seq 70000); echo; } >> $r; ok 2
+X
+    t a_long_korean <<'X'
+yes "$(printf '\352\262\260\352\263\274')" | head -n 40000 | tr '\n' ' ' >> $r; echo >> $r; nok 2
+X
     t a_huge <<'X'
 yes "a line of a very long result" | head -c 2600000 > $r; nok 1; yes "another line" | head -c 2600000 >> $r
 X
@@ -225,6 +232,7 @@ ok 1
 if then
 ok 2
 X
+    t b_crlf_script < <(printf 'ok 1\r\nnok 2 "a script with DOS lines"\r\n')
     t b_set_e <<'X'
 set -e; ok 1; false; nok 2
 X
@@ -269,6 +277,9 @@ ok 1; cd /; r=/no/such/dir/x; nok 2
 X
     t b_console_long <<'X'
 nok 1; head -c 300000 /dev/zero | tr '\0' z; echo; echo "the end"
+X
+    t b_console_korean <<'X'
+nok 1; yes "$(printf 'a line \352\262\260\352\263\274 \360\237\230\200')" | head -n 5000; echo "the end"
 X
     t b_console_huge <<'X'
 nok 1; yes "a line of a very long console" | head -c 5000000; echo "the end"
@@ -498,6 +509,10 @@ X
 ok 1
 X
     done
+    # shell_retry_log has room for 200 characters of a path; real ones have up to 207
+    t f_long_nok_12345678901234567890123456789012345678901234567890123456789012345678901234567890 <<'X'
+nok 1
+X
     t f_other_dir <<'X'
 ok 1
 X

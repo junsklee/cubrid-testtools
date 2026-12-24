@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,7 +24,7 @@ import java.util.TreeSet;
  * </pre>
  *
  * Every column of shell_main, shell_items, shell_retry_log and shell_last_pass counts, but ids, times and names of the
- * machine. Text is compared byte by byte, with what must differ taken out ({@link #plain}).
+ * machine (java/WriterVsCtp.java compares what the two write of the same results). Text is compared byte by byte, with what must differ taken out ({@link #plain}).
  */
 public final class CtpCheck {
     private static final String REPO = "cubrid-testcases-private-ex/";
@@ -34,6 +35,7 @@ public final class CtpCheck {
         Map<String, Object> last;
         final Map<String, Map<String, Object>> failed = new TreeMap<>();
         Map<String, Object> pass;
+        Map<String, Object> passBefore;
         int runs;
 
         /** OK or NOK/retry_count/is_timeout/has_core, or why the case was skipped. */
@@ -174,6 +176,9 @@ public final class CtpCheck {
         } else if (a.pass != null) {
             text(out, "shell_last_pass: ", text(a.pass, "result_cont"), text(b.pass, "result_cont"));
         }
+        if ((a.passBefore == null) != (b.passBefore == null)) {
+            out.add("shell_last_pass_snapshot: only " + (a.passBefore == null ? "ours" : "CTP's") + " has a row");
+        }
         if (counted && a.runs != b.runs) out.add("runs: " + a.runs + "/" + b.runs);
         // A run without a row, or a row without a run, is wrong on either side, whatever the other has
         for (Case c : new Case[] {a, b}) {
@@ -238,13 +243,21 @@ public final class CtpCheck {
             if (c.last != null) throw new IllegalStateException("two rows of " + r.get("case_file") + " in run " + main);
             c.last = r;
         }
+        Map<String, String> whole = new HashMap<>();   // shell_retry_log cuts a long path
+        for (Case c : all.values()) {
+            String file = text(c.last, "case_file");
+            whole.put(file.substring(0, Math.min(200, file.length())), name(c.last));
+        }
         for (Map<String, Object> r : Db.rows("select * from shell_retry_log where main_id=?", main)) {
-            if (all.computeIfAbsent(name(r), x -> new Case()).failed.put(text(r, "retry_count"), r) != null) {
+            if (all.computeIfAbsent(whole.getOrDefault(text(r, "case_file"), text(r, "case_file")), x -> new Case()).failed.put(text(r, "retry_count"), r) != null) {
                 throw new IllegalStateException("two rows of " + r.get("case_file") + " with retry_count " + r.get("retry_count") + " in run " + main);
             }
         }
         for (Map<String, Object> r : Db.rows("select case_file, version_id, build_id, build_wid, result_cont from shell_last_pass where main_id=?", main)) {
             all.computeIfAbsent(name(r), x -> new Case()).pass = r;
+        }
+        for (Map<String, Object> r : Db.rows("select i.case_file, s.last_pass_build_id from shell_last_pass_snapshot s, shell_items i where s.item_id=i.item_id and i.main_id=?", main)) {
+            all.get(name(r)).passBefore = r;
         }
         if (log != null) {
             for (String line : Files.readAllLines(log.toPath(), StandardCharsets.UTF_8)) {
