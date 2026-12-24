@@ -231,7 +231,7 @@ public final class CtpCheck {
 
     /** Without times, addresses, process numbers and the places where the two sides have CUBRID, CTP and the archives. */
     static String plain(String s) {
-        return s.replaceAll("[A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9]\\d \\d\\d:\\d\\d:\\d\\d [A-Z]{3,4} \\d{4}", "<date>")
+        s = s.replaceAll("[A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9]\\d \\d\\d:\\d\\d:\\d\\d [A-Z]{3,4} \\d{4}", "<date>")
             .replaceAll("/home/shell/CUBRID|/root/CUBRID", "<CUBRID>")
             .replaceAll("/home/shell/CTP|/workspace/CTP", "<CTP>")
             // CTP names the case's directory from the home directory on; of the path in a crash link QAHome takes the file name only
@@ -250,7 +250,39 @@ public final class CtpCheck {
             .replaceAll("\\d{4}-\\d\\d-\\d\\d", "<day>")
             .replaceAll("_\\d{8}_\\d{4}\\.", "_<minute>.")   // a server's log names the minute it started
             // CTP's $CUBRID/log keeps the directories that the cases before made; here every case begins with a fresh one
-            .replaceAll("(?m)^\\+ rm -rf <CUBRID>/log/\\w+( <CUBRID>/log/\\w+)*$", "+ rm -rf <CUBRID>/log/*");
+            .replaceAll("(?m)^\\+ rm -rf <CUBRID>/log/\\w+( <CUBRID>/log/\\w+)*$", "+ rm -rf <CUBRID>/log/*")
+            // init.sh adds to the PATH and LD_LIBRARY_PATH that the case inherits, and those are the machine's (known.txt, b_env): the
+            // image puts /opt/cubrid first, the same directory as $CUBRID (bind mount); CTP's account has its own .bash_profile
+            .replaceAll("(?m)^(\\++ (?:export )?(?:PATH|LD_LIBRARY_PATH)=).*$", "$1<inherited>");
+        return pipelines(s);
+    }
+
+    /**
+     * Adjacent lines of set -x of the same depth in one order: the commands of a pipeline ("cat F | grep -v X", "awk ... | sed ...")
+     * are processes of their own, and each traces itself when it starts, in an order that changes from run to run on both sides.
+     * What they are is still compared, and so is the order of everything else.
+     */
+    static String pipelines(String s) {
+        String[] lines = s.split("\n", -1);
+        StringBuilder out = new StringBuilder(s.length());
+        int i = 0;
+        while (i < lines.length) {
+            String depth = traceDepth(lines[i]);
+            int j = i + 1;
+            if (depth != null) while (j < lines.length && depth.equals(traceDepth(lines[j]))) j++;
+            String[] run = Arrays.copyOfRange(lines, i, j);
+            if (run.length > 1) Arrays.sort(run);
+            for (String l : run) out.append(l).append('\n');
+            i = j;
+        }
+        return out.substring(0, Math.max(0, out.length() - 1));
+    }
+
+    /** The "+" of a line of set -x ("++ " in a command substitution), or null. */
+    static String traceDepth(String line) {
+        int n = 0;
+        while (n < line.length() && line.charAt(n) == '+') n++;
+        return n > 0 && n < line.length() && line.charAt(n) == ' ' ? line.substring(0, n) : null;
     }
 
     /**
