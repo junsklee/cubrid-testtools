@@ -35,7 +35,7 @@ public class QahomeRerunTest {
     static File root;
 
     public static void main(String[] args) throws Exception {
-        root = Files.createTempDirectory("qahome_rerun_test").toFile();
+        root = QahomeRunnerTest.scratch("qahome_rerun_test");
         try {
             verdicts();
             crashes();

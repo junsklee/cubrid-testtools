@@ -7,10 +7,15 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -27,7 +32,7 @@ public class RunnerTroubleTest {
     private static int checks;
 
     public static void main(String[] args) throws Exception {
-        QahomeRunnerTest.root = Files.createTempDirectory("runner_trouble_test").toFile();
+        QahomeRunnerTest.root = QahomeRunnerTest.scratch("runner_trouble_test");
         try {
             outage();
             deadTester();
@@ -46,6 +51,7 @@ public class RunnerTroubleTest {
             databaseAwayAtStart();
             imports();
             importWithoutAnswer();
+            sentOnce();
             onlyTheImportLeft();
             warningKept();
             requestsLeftBehind();
@@ -645,6 +651,57 @@ public class RunnerTroubleTest {
         } finally {
             twice.stop();
         }
+    }
+
+    /** The call as it goes over the wire: one, whatever becomes of the connection. */
+    private static void sentOnce() throws Exception {
+        String ok = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n\n[Success] Data Import Complete! \uc644\ub8cc";
+        String[][] kinds = {
+            // what QAHome sends before it closes the connection, what the runner makes of it
+            {"", "the connection ended without an answer"},
+            {"HTTP/1.1 200 OK\r\nContent-Type", "the connection ended without an answer: HTTP/1.1 200 OK Content-Type"},
+            {ok, "HTTP 200 \n[Success] Data Import Complete! \uc644\ub8cc"},
+            {"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n", "HTTP 500 "},
+            {"HTTP/1.0 404 \r\n\r\nnot here", "HTTP 404 not here"},
+        };
+        for (String[] kind : kinds) {
+            try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+                List<String> calls = Collections.synchronizedList(new ArrayList<>());
+                later(() -> {
+                    try {
+                        while (true) {
+                            try (Socket s = server.accept()) {
+                                byte[] b = new byte[2_000];
+                                calls.add(new String(b, 0, s.getInputStream().read(b), StandardCharsets.US_ASCII));
+                                s.getOutputStream().write(kind[0].getBytes(StandardCharsets.UTF_8));
+                            }
+                        }
+                    } catch (IOException e) {
+                        // the test is over
+                    }
+                });
+                String got;
+                try {
+                    got = QahomeRunner.httpGet("http://127.0.0.1:" + server.getLocalPort() + "/qaresult/shellImportAction.nhn?main_id=7");
+                } catch (IOException e) {
+                    got = e.getMessage();
+                }
+                until(200, () -> calls.size() > 1);
+                check(got.equals(kind[1]) && calls.size() == 1 && calls.get(0).startsWith("GET /qaresult/shellImportAction.nhn?main_id=7 HTTP/1.0\r\nHost: 127.0.0.1:"),
+                    "one call for the answer " + kind[0] + ": " + got + " " + calls);
+            }
+        }
+        int port;
+        try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            port = s.getLocalPort();
+        }
+        boolean refused = false;
+        try {
+            QahomeRunner.httpGet("http://127.0.0.1:" + port + "/");
+        } catch (ConnectException e) {
+            refused = true;
+        }
+        check(refused, "nobody at QAHome's address: that call is over");
     }
 
     private static int id(String url) {

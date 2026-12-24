@@ -64,10 +64,7 @@ public class RunnerRandomTest {
         }
         check(!runs.isEmpty(), "nothing to run: the kinds are " + Arrays.toString(KINDS));
         LOG.setLevel(Level.OFF);   // every write that fails says so
-        // in memory where there is a place: every event is a synced write, and on a busy disk some take seconds
-        File memory = new File("/dev/shm");
-        File files = memory.canWrite() ? memory : new File(System.getProperty("java.io.tmpdir"));
-        File root = Files.createTempDirectory(files.toPath(), "runner_random_test").toFile();
+        File root = QahomeRunnerTest.scratch("runner_random_test");
         QahomeRunnerTest.root = root;
         QahomeRerunTest.root = root;
         AtomicInteger next = new AtomicInteger();

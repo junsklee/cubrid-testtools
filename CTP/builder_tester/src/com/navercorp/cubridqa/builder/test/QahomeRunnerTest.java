@@ -46,7 +46,7 @@ public class QahomeRunnerTest {
     static final String CTP_COMMIT = "c7bc7bc7bc7bc7bc7bc7bc7bc7bc7bc7bc7bc7bc";
 
     public static void main(String[] args) throws Exception {
-        root = Files.createTempDirectory("qahome_runner_test").toFile();
+        root = scratch("qahome_runner_test");
         try {
             normal();
             images();
@@ -69,6 +69,12 @@ public class QahomeRunnerTest {
             SafeIo.deleteDirectory(root);
         }
         System.out.println("QahomeRunnerTest: " + checks + " checks passed");
+    }
+
+    /** In memory where there is a place: every event of a ledger is a synced write, and on a busy disk some take seconds. */
+    static File scratch(String name) throws IOException {
+        File memory = new File("/dev/shm");
+        return Files.createTempDirectory((memory.canWrite() ? memory : new File(System.getProperty("java.io.tmpdir"))).toPath(), name).toFile();
     }
 
     static String path(String name) {

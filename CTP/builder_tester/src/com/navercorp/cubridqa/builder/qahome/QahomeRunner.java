@@ -9,8 +9,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.net.ConnectException;
-import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
 import java.net.NoRouteToHostException;
+import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.UnknownHostException;
@@ -27,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import javax.net.ssl.SSLSocketFactory;
 
 /**
  * The runner of a QAHome shell regression run (docs/QAHOME_REGRESSION.md, section 3): plans the cases,
@@ -609,25 +611,29 @@ public final class QahomeRunner extends BuilderRun {
         return t.length() > 300 ? t.substring(0, 300) + "..." : t;
     }
 
-    static String httpGet(String url) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setConnectTimeout(15_000);
-        c.setReadTimeout(30 * 60_000);
-        try {
-            int code = c.getResponseCode();
-            InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
-            ByteArrayOutputStream b = new ByteArrayOutputStream();
-            if (in != null) {
-                try (InputStream i = in) {
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = i.read(buf)) > 0) b.write(buf, 0, n);
-                }
-            }
-            return "HTTP " + code + " " + new String(b.toByteArray(), StandardCharsets.UTF_8);
-        } finally {
-            c.disconnect();
+    /**
+     * One GET that is sent once. HttpURLConnection sends a request again by itself when the connection ends before the answer:
+     * a second call of the import. Public for tests.
+     */
+    public static String httpGet(String url) throws IOException {
+        URL u = new URL(url);
+        int port = u.getPort() < 0 ? u.getDefaultPort() : u.getPort();
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        try (Socket s = u.getProtocol().equals("https") ? SSLSocketFactory.getDefault().createSocket() : new Socket()) {
+            s.connect(new InetSocketAddress(u.getHost(), port), 15_000);
+            s.setSoTimeout(30 * 60_000);
+            s.getOutputStream().write(("GET " + u.getFile() + " HTTP/1.0\r\nHost: " + u.getHost() + ":" + port + "\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.US_ASCII));
+            InputStream in = s.getInputStream();
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) > 0; ) b.write(buf, 0, n);
         }
+        String answer = new String(b.toByteArray(), StandardCharsets.UTF_8);
+        int head = answer.indexOf("\r\n\r\n");
+        if (head < 0 || !answer.matches("(?s)HTTP/1\\.[01] \\d{3}\\b.*")) {
+            throw new IOException("the connection ended without an answer" + (answer.isEmpty() ? "" : ": " + oneLine(answer)));
+        }
+        return "HTTP " + answer.substring(9, 12) + " " + answer.substring(head + 4);
     }
 
     /** For tests: the counts of each phase. */
