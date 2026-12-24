@@ -39,4 +39,5 @@ docker run --rm $tty --network none --entrypoint bash -v "$dir":/archive:ro "${Q
     export LD_LIBRARY_PATH=/archive/CUBRID/lib:/archive/CUBRID/cci/lib
     exe=$1; core=$2; shift 2
     [ -x "/archive/CUBRID/bin/$exe" ] || exe=cub_server
-    exec gdb "/archive/CUBRID/bin/$exe" "/archive/$core" "$@"' core_gdb "$exe" "$file" "$@"
+    # gdb 8.2 dies in "bt full" on a static member of a debug server
+    exec gdb -iex "set print static-members off" "/archive/CUBRID/bin/$exe" "/archive/$core" "$@"' core_gdb "$exe" "$file" "$@"

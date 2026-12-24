@@ -51,6 +51,7 @@ public class RegressionTesterTest {
             for (String mode : new String[] {"full", "stacks", "renamed", "inside"}) crash(root.resolve(mode), mode);
             containerGone(root.resolve("gone"));
             checkEnds(root.resolve("ends"));
+            fullStack(root.resolve("full_stack"));
             snapshot(root.resolve("snapshot"));
             timeout(root.resolve("timeout"));
             leftBehind(root.resolve("left"));
@@ -526,6 +527,13 @@ public class RegressionTesterTest {
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 
+    /** What CTP's analyzer prints of a core (AnalyzerMain, Analyzer.showCoreInformation), for printf: without "-f" and with it. */
+    static final String BRIEF_STACK = "=================================== CORE ANALYZER ===================================\\n"
+        + "\\tCORE FILE   : [core.77]\\n\\tPROCESS NAME: [cub_server]\\n\\tSUMMARY     : [Core dumped in f() at src/a.c:1]\\n\\tDETAIL STACK:\\n"
+        + "--------------------------------------------------------\\n#0  f() at src/a.c:1\\n#1  main() at src/m.c:2\\n"
+        + "--------------------------------------------------------\\n\\tSTACK DIGEST:\\nf()\\nmain()\\n<END>\\n\\n";
+    static final String FULL_STACK = "SUMMARY:Core dumped in f() at src/a.c:1\\n#0  f() at src/a.c:1\\n        x = 1\\n#1  main() at src/m.c:2\\nNo locals.\\n";
+
     /** A container's directories below root, and its script; CTP's shell_utils.sh and the case are stand-ins. */
     static final class Container {
         final Path root, ws, cases, initPath, cubrid, account, out;
@@ -581,7 +589,8 @@ public class RegressionTesterTest {
 
         /**
          * CTP's own functions, with stand-ins for what they call. While $CUBRID/gdb_hangs is there, the stacks of a core do
-         * not end; $CUBRID/killed_at_rel: the check's shell is killed in the middle.
+         * not end; $CUBRID/gdb_dies: gdb dies when it prints variables, always or on static members;
+         * $CUBRID/killed_at_rel: the check's shell is killed in the middle.
          */
         void ctpsOwn(String coreExcludes) throws Exception {
             Path jar = Arrays.stream(System.getProperty("java.class.path").split(java.io.File.pathSeparator)).filter(p -> p.endsWith("json.jar"))
@@ -591,7 +600,9 @@ public class RegressionTesterTest {
                 + "echo 'CUBRID 11.5 (11.5.0.2856-1b26459) (64bit release build for Linux)'\n");
             script(root.resolve("bin/convert_to_git_url.sh"), "echo a case\n");
             script(root.resolve("bin/analyzer.sh"), "touch $CUBRID/reads_stacks\nwhile [ -f $CUBRID/gdb_hangs ]; do sleep 0.1; done\n"
-                + "[ \"$1\" = -f ] || echo 'CORE ANALYZER'\necho 'SUMMARY: [f() at a.c:1]'\necho 'PROCESS NAME: [cub_server]'\n");
+                + "if [ \"$1\" != -f ]; then\n    printf '" + BRIEF_STACK + "'\n    exit\nfi\n"
+                + "case $(cat $CUBRID/gdb_dies 2> /dev/null) in\n    always) exit 1;;\n"
+                + "    static) grep -qsx 'set print static-members off' $HOME/.gdbinit || exit 1;;\nesac\nprintf '" + FULL_STACK + "'\n");
             CaseCrashes.install(initPath, out, out.toString(), "10.0.0.7", 22, "qa", account.toString(), coreExcludes);
         }
 
@@ -809,6 +820,36 @@ public class RegressionTesterTest {
         p.waitFor();
         RegressionAnswer a = c.answer(c.crashes(3));
         check(!a.caseRan() && "the container ended while the case ran".equals(a.fault()) && a.result.equals("\nx-1 : OK\n"), "no crash: " + a.fault() + " " + a.result);
+    }
+
+    /** The full stack in the archive, the title and the text of an issue in QAHome's analysis: also there when gdb dies on a variable. */
+    static void fullStack(Path root) throws Exception {
+        String full = FULL_STACK.replace("\\n", "\n");
+        String frames = "SUMMARY:Core dumped in f() at src/a.c:1\n#0  f() at src/a.c:1\n#1  main() at src/m.c:2\n\n"
+            + "(Without variables: gdb ends when it prints those of this core.)\n";
+        for (String[] m : new String[][] {{"never", full}, {"static", full}, {"always", frames}}) {
+            Container c = new Container(root.resolve(m[0]));
+            write(c.cases.resolve("x.sh"), "echo 'x-1 : OK' >> x.result\necho core-bytes > $CUBRID/core.77\n");
+            write(c.cubrid.resolve("gdb_dies"), m[0]);
+            c.ctpsOwn("");
+            CaseCrashes crashes = c.crashes(3);
+            Process p = c.start();
+            await("its end", () -> {
+                crashes.poll();
+                return !p.isAlive();
+            });
+            RegressionAnswer a = c.answer(crashes);
+            check(a.fault() == null && a.crashes.length() == 1 && a.result.contains("Core dumped in f() at src/a.c:1"), "a crash: " + a.fault() + " " + a.result);
+            String name = a.crashes.getJSONObject(0).getString("archive");
+            Process t = new ProcessBuilder("tar", "xzf", c.root.resolve("host/ERROR_BACKUP/" + name + ".tar.gz").toString(), "-C", c.root.toString())
+                .inheritIO().start();
+            check(t.waitFor() == 0, "tar opens it");
+            check(text(c.root.resolve(name + "/CUBRID/fullstack.77")).equals(m[1]), "gdb dies: " + m[0] + ", the full stack: "
+                + text(c.root.resolve(name + "/CUBRID/fullstack.77")));
+            try (java.util.stream.Stream<Path> left = Files.list(c.out)) {
+                check(left.noneMatch(f -> f.getFileName().toString().matches("(fullstack|gdb)[.].*")), "nothing of it is left");
+            }
+        }
     }
 
     /** A server start that failed inside the case: CTP names it in the result only when its archive is made. */

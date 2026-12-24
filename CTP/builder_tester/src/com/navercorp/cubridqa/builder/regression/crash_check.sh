@@ -178,12 +178,37 @@ tar() {
     return $rc
 }
 
+# qdr_full_stack CORE: what "analyzer.sh -f" prints, which CTP keeps as fullstack.N and QAHome's analysis takes the title and
+# the text of an issue from. CTP's analyzer prints nothing at all when gdb dies, and the image's gdb 8.2 does so on a static
+# member among the variables of a debug server's main thread. Then once more without static members, and when that does not
+# help either, the frames without variables, from the brief stack.
+qdr_full_stack() {
+    local out=$QDR_OUT/fullstack.$$ home=$QDR_OUT/gdb.$$
+    command analyzer.sh -f "$1" > "$out"
+    if [ ! -s "$out" ]; then
+        mkdir -p "$home"
+        echo "set print static-members off" > "$home/.gdbinit"
+        HOME=$home command analyzer.sh -f "$1" > "$out"
+        command rm -f "$home/.gdbinit"
+        rmdir "$home"
+    fi
+    if [ ! -s "$out" ]; then
+        command analyzer.sh "$1" | awk '
+            /^\tSUMMARY +: \[/ && !n {sub(/^[^[]*\[/, ""); sub(/\]$/, ""); print "SUMMARY:" $0; found = 1; next}
+            /^-+$/ {n++; next}
+            n == 1
+            END {if (found) print "\n(Without variables: gdb ends when it prints those of this core.)"}' > "$out"
+    fi
+    command cat "$out"
+    command rm -f "$out"
+}
+
 # CTP's analyzer ends a brief stack with what QAHome's table core_issue knows of it. Without the database settings
 # (conf/common.conf) that lookup fails; then its answer for an unknown crash, the only one real runs show, is added.
 analyzer.sh() {
     local text
     if [ "$1" = "-f" ]; then
-        command analyzer.sh "$@"
+        qdr_full_stack "$2"
         return
     fi
     text=$(command analyzer.sh "$@")

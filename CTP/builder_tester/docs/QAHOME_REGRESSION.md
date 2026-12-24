@@ -395,6 +395,7 @@ failure. What differs is around the functions:
 | Every archive is full | The tester is asked before anything big is written, and says `full` or `stacks` (below) |
 | The name has the time to the second | The tester gives the next free second when containers crash in the same one |
 | The archive stays in the node's `~/ERROR_BACKUP` | The tester moves it from the case's work directory to the account's `~/ERROR_BACKUP` (`regression_error_backup_dir`) |
+| The full stack is an empty file when gdb dies on a variable. The image's gdb 8.2 does so on a static member in the main thread of a debug server; the issue QAHome makes of it then has neither title nor stack | Asked once more without static members, which gives all frames and variables. When gdb dies all the same: the frames alone, and a line that says so |
 | The analyzer asks QAHome's table `core_issue` | There is no database setting in the container, so its answer for an unknown crash (`NEW ISSUE`, the only one in the real rows) is added |
 | `CTP_CORE_EXCLUDE_FILE` on the node | `core_exclude_file` of the runner's configuration goes with every case. Blank lines are left out with a note: `grep -f` would match everything with one |
 
