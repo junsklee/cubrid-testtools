@@ -96,7 +96,7 @@ public class RerunE2E extends LabClient {
         check(sent.split("cloned from " + msg + " \\(the run's own message\\)", -1).length == 4, "the producer sends the three requests, cloned from the run's own message:\n" + sent.trim());
         // the runner dies in the first of them: the script starts it again and it goes on from its ledger
         waitFor("a case of request " + normal + " at a tester", 60, () -> ran("rerun_" + normal + "_") > 0);
-        check(sh("bash", "-c", "pkill -9 -f '[q]ahome_runner.jar rerun' && echo killed").contains("killed"), "the runner's java killed with SIGKILL");
+        check(sh("bash", "-c", "pkill -9 -f '" + runnerPattern() + " rerun' && echo killed").contains("killed"), "the runner's java killed with SIGKILL");
         for (int b : new int[] {normal, pr, fixBatch}) {
             waitFor("request " + b, 90, () -> one("select status from verify_rerun_batch where id=?", String.valueOf(b)).matches("DONE|ERROR|CANCELLED"));
         }
@@ -163,7 +163,7 @@ public class RerunE2E extends LabClient {
         check(one("select status from verify_rerun where id=?", rerunId).equals("CANCELLED"), "the case is cancelled, no verdict");
         waitFor("the consumer is back at its queues", 30, () -> read(new File(lab, "log/consumer.log")).contains("END_RERUN_TIME")
             && !new File(lab, "ctp/common/sched/status/STATUS.TXT").exists());
-        check(sh("bash", "-c", "pgrep -f '[q]ahome_runner.jar rerun' || echo none").contains("none"), "no runner is left");
+        check(sh("bash", "-c", "pgrep -f '" + runnerPattern() + " rerun' || echo none").contains("none"), "no runner is left");
         JSONObject builder = json(get("http://127.0.0.1:" + System.getProperty("builder.port") + "/health"));
         waitFor("the Builder's end of the request", 30, () -> json(get("http://127.0.0.1:" + System.getProperty("builder.port") + "/health")).getInt("activeTasks") == 0);
         check(builder.has("activeTasks"), "the Builder has no request left");

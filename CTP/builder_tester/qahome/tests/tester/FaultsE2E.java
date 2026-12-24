@@ -185,7 +185,7 @@ public class FaultsE2E extends LabClient {
     static void runner() throws Exception {
         Run r = begin("shell");
         napAt(1);
-        check(sh("bash", "-c", "pkill -9 -f '[q]ahome_runner.jar' && echo killed").contains("killed"), "the runner's java killed with SIGKILL");
+        check(sh("bash", "-c", "pkill -9 -f '" + runnerPattern() + "' && echo killed").contains("killed"), "the runner's java killed with SIGKILL");
         r.end("the runner died");
         check(log(r).contains("runner exit 137") || log(r).contains("started again"), "run_shell_docker.sh started it again");
         onceEach();
@@ -199,7 +199,7 @@ public class FaultsE2E extends LabClient {
         Run r = begin("shell");
         napAt(1);
         lab("consumer", "kill");
-        check(sh("bash", "-c", "pgrep -f '[q]ahome_runner.jar' || echo none").contains("none"), "no runner is left");
+        check(sh("bash", "-c", "pgrep -f '" + runnerPattern() + "' || echo none").contains("none"), "no runner is left");
         Thread.sleep(3_000);
         lab("consumer", "start", "QUEUE_QDR_BEFORE");
         waitFor("the run goes on", 60, () -> log(r).contains("continue=YES"));
@@ -216,7 +216,7 @@ public class FaultsE2E extends LabClient {
         Run first = begin("shell");
         napAt(1);
         lab("cancel");
-        check(sh("bash", "-c", "pgrep -f '[q]ahome_runner.jar' || echo none").contains("none"), "no runner is left");
+        check(sh("bash", "-c", "pgrep -f '" + runnerPattern() + "' || echo none").contains("none"), "no runner is left");
         int rows = count("select count(*) from shell_items where main_id=" + first.main);
         check(imports(first.main) == 0, "a cancelled run is not imported (it has " + rows + " rows)");
         Run r = begin("shell");
@@ -313,6 +313,7 @@ public class FaultsE2E extends LabClient {
             cubrid("cubrid broker start");
         }
         r.end("the database was away");
+        check(!read(new File(lab, "ctp/result/shell_docker/" + r.msg + "/run.jsonl")).contains("\"e\":\"gap\""), "every row was written when it was due, none by a later start");
         onceEach();
     }
 
@@ -345,7 +346,7 @@ public class FaultsE2E extends LabClient {
         try {
             waitFor("the import call", 300, () -> read(ledger).contains("\"e\":\"import\""));
             Thread.sleep(1_500);
-            check(imports(r.main) == 0 && sh("bash", "-c", "pkill -9 -f '[q]ahome_runner.jar' && echo killed").contains("killed"), "the runner's java killed while it waits for QAHome's answer");
+            check(imports(r.main) == 0 && sh("bash", "-c", "pkill -9 -f '" + runnerPattern() + "' && echo killed").contains("killed"), "the runner's java killed while it waits for QAHome's answer");
             waitFor("the next runner", 60, () -> log(r).contains("nobody knows how the last call of the import ended"));
             Thread.sleep(6_000);    // it has looked again by now
         } finally {

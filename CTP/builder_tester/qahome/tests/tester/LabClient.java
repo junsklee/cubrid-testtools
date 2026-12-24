@@ -276,6 +276,11 @@ class LabClient {
         return sh(cmd.toArray(new String[0]));
     }
 
+    /** For pkill -f and pgrep -f: the runner of this lab. Another one may be at work in this account. */
+    static String runnerPattern() {
+        return lab + "/ctp/common/lib/[q]ahome_runner.jar";
+    }
+
     static String sh(String... cmd) throws Exception {
         // to a file: a process started in the background keeps the output open
         File out = File.createTempFile("cmd", ".out", new File(lab, "run"));
