@@ -91,6 +91,8 @@ public final class RegressionScript {
         // CTP's case has a standard input that stays open and empty: a command that asks for something waits there until the
         // case's time is over, and does not go on as with /dev/null. Open for reading and writing, a pipe never ends
         s.append("{ mkfifo \"$QDR_OUT/stdin\" && exec 8<> \"$QDR_OUT/stdin\" && rm -f \"$QDR_OUT/stdin\"; } 2>/dev/null || exec 8< /dev/null\n");
+        // An old util-linux has no such option, and every case would fail without a word of its own
+        s.append("setsid -w true || { echo \"regression: this image's setsid cannot wait (-w)\"; exit 3; }\n");
         s.append("printf '@@QDR-START %s@@\\n' '").append(token).append("'\n");
         // In the foreground, as CTP runs it (a background job would ignore SIGINT); exec keeps the pid. When the case's shell is
         // killed, as after a timeout, this one says so on its stderr: not a word of the case. The case gets a shell and a session

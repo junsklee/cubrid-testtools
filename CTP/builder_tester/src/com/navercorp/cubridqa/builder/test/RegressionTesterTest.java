@@ -849,6 +849,14 @@ public class RegressionTesterTest {
                 && "\nx-1 : OK\n".equals(a.result), "kill -" + signal + " 0: " + a.fault() + ", exit " + a.console.exitCode() + " [" + a.console.console() + "] ["
                 + a.result + "]");
         }
+        // An image without what the session needs is a fault of the system, not of its cases
+        Container old = new Container(root.resolve("old"));
+        write(old.cases.resolve("x.sh"), "echo 'x-1 : OK' >> x.result\n");
+        old.ctp("");
+        script(old.root.resolve("bin/setsid"), "echo \"setsid: invalid option -- 'w'\" >&2\nexit 1\n");
+        check(old.start().waitFor(60, TimeUnit.SECONDS), "the script ends");
+        String fault = old.answer(old.crashes(3)).fault();
+        check(fault != null && fault.startsWith("the case did not start: ") && fault.contains("this image's setsid cannot wait"), "an old setsid: " + fault);
         // The case had removed its .result, and what it left running writes a new one while the after-case check runs
         Container c = new Container(root.resolve("late"));
         write(c.cases.resolve("x.sh"), "rm -f x.result\n(sleep 0.5; echo 'x-1 : OK' > x.result) > /dev/null 2>&1 &\n");
