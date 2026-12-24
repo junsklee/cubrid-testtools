@@ -673,7 +673,15 @@ Phases: {SUITE=0, ALONE=0, DONE=3836, NOT_TESTED=0}
 Not tested: 0
 ```
 
-Then look at the failures in QAHome as before.
+Then look at the failures in QAHome as before. These cases behave differently than on the VMs, for a reason that is known
+(state of December 2026). They need no new search:
+
+| Case | On func45 |
+|---|---|
+| `_06_issues/_11_1h/bug_bts_5342` | Fails in most release runs. It wants the server to keep at most 3 log archives while it inserts; here the inserts are faster than the removal |
+| `_35_cherry/issue_21654_server_side_loaddb/stat_info` | Passes in release, but checks nothing: it looks at the counters of a load before there are any. The report names it (5.2) |
+| `_06_issues/_24_1h/cbrd_25369`, `_35_cherry/issue_21654_server_side_loaddb/with_dml_1`, `_01_utility/_40_broker/_enhance_b2` | Fail now and then while other cases run beside them, and pass when they run again alone |
+| `_06_issues/_12_2h/bug_bts_8576`, `_06_issues/_15_2h/bug_bts_17529`, `_06_issues/_11_2h/bug_bts_5295` | Pass, but test less: the container has no `demodb` (the first two) and no `python` (the third) |
 
 ---
 
