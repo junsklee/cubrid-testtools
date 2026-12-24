@@ -21,6 +21,7 @@
 
 is_continue_mode=$1
 by_hand=
+lost=
 CTP_HOME=${CTP_HOME:-$(cd "$(dirname "$0")/../.." && pwd)}
 conf=${SHELL_DOCKER_CONF:-$CTP_HOME/conf/shell_docker.conf}
 
@@ -108,20 +109,35 @@ function save_message()
     done > "$dir/message.env.tmp" && mv "$dir/message.env.tmp" "$dir/message.env"
 }
 
-# The message in continue mode. CTP has it in one file for all queues of a consumer, and empties that before it asks any of
-# them for a new one: of several queues only the first surely finds its own there after a stop. The queue's status file
-# still names it, and this run's own note (message.env) has what the runner needs of it.
+# The message in continue mode. CTP has it in one file for all queues of a consumer. At each queue's turn it empties that file
+# and removes STATUS.TXT: after a stop only the first queue of the line surely finds both. The queue's own status file still
+# names the message, and this run's note (message.env) has what the runner needs of it. Stopped before there was a note,
+# the message is lost.
 function take_message()
 {
-    local status=$CTP_HOME/common/sched/status file open
-    ! grep -qsxF "MSG_ID:$MSG_ID" "$status"/* || return 0
-    for file in "$status"/*; do
-        open=$(sed -n 's/^MSG_ID://p' "$file" 2>/dev/null)
-        [ -n "$open" ] && [ -f "$(MSG_ID=$open run_dir)/message.env" ] || continue
+    local status=$CTP_HOME/common/sched/status file=/dev/null f id
+    [ -z "$MSG_ID" ] || file=$(grep -lsxF "MSG_ID:$MSG_ID" "$status"/* | head -n 1)
+    if [ ! -f "$file" ]; then
+        for f in "$status"/*; do
+            id=$(sed -n 's/^MSG_ID://p' "$f" 2>/dev/null)
+            [ -n "$id" ] || continue
+            if [ -f "$(MSG_ID=$id run_dir)/message.env" ]; then
+                file=$f
+                lost=
+                unset url ${!BUILD_@} ${!TC_PIN_@}
+                . "$(MSG_ID=$id run_dir)/message.env"
+                break
+            fi
+            lost=${lost:-$id}
+        done
+    fi
+    if [ -n "$lost" ]; then
+        MSG_ID=$lost
         unset url ${!BUILD_@} ${!TC_PIN_@}
-        . "$(MSG_ID=$open run_dir)/message.env"
-        return
-    done
+    elif [ -f "$file" ] && [ ! -f "$status/STATUS.TXT" ]; then
+        # as start_consumer.sh and init.sh write it: QAHome's Test Machines page and its cancel read it
+        printf '%s\n' "QUEUE:${file##*/}" "$(grep '^START_TIME:' "$file")" "TEST_TYPE:$BUILD_SCENARIOS" "TEST_BUILD:$BUILD_ID" > "$status/STATUS.TXT"
+    fi
 }
 
 # The testcase commits in continue mode: start_consumer.sh exports what it noted when the message came. Killed before
@@ -147,6 +163,10 @@ function run_shell_docker()
     tmplog=$(run_dir)/runner.log
     [ -n "$by_hand" ] || ln -sfn "$tmplog" "$logdir/runtime.log"
     say "message ${MSG_ID} build ${BUILD_ID} ${BUILD_SCENARIOS} continue=${is_continue_mode:-NO}"
+    if [ -n "$lost" ]; then
+        not_started "CTP has lost message $MSG_ID: it was stopped in its first seconds, and another queue of the consumer had its turn. Send it again."
+        return 1
+    fi
     case "$BUILD_SCENARIOS" in
         shell|shell_debug) ;;
         *) not_started "BUILD_SCENARIOS=$BUILD_SCENARIOS: only shell and shell_debug run here"; return 1 ;;

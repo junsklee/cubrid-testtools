@@ -142,6 +142,7 @@ grep 'no configuration' ~/nohup.out | tail -n 1
 | `no runner ...` | CTP was replaced and the new parts are gone: 3.4, step 2 |
 | `no configuration ...` (no mail comes for this one) | The same |
 | `BUILD_SCENARIOS=...: only shell and shell_debug run here`, `BUILD_TYPE=coverage: ...` | The message belongs to another queue. Whoever sent it must use one whose consumer can run it; for coverage that is `run_shell` on a VM |
+| `CTP has lost message ...` | The consumer was stopped in the first seconds of the run, and then another queue of its line had its turn, which empties CTP's message file. Send the message again (6.4) |
 | `cannot start: ...` | The message or `conf/shell_docker.conf` is wrong: 5.4 |
 
 When the cause is gone, run the build again (6.4).
@@ -535,9 +536,7 @@ the queue has behind `-q`:
 nohup start_consumer.sh -q QUEUE_ONE,QUEUE_CUBRID_QA_SHELL_LINUX -exec run_one,run_shell_docker --without-sync &
 ```
 
-As before, the consumer works on one message at a time: the runs of its queues wait for each other. A run that goes on after
-a stop has no `STATUS.TXT` any more when its queue is not the first in the line; `grep MSG_ID ~/CTP/common/sched/status/*`
-still shows it.
+As before, the consumer works on one message at a time: the runs of its queues wait for each other.
 
 `--without-sync` keeps CTP from updating itself, which would undo step 2. You can leave it out once the changes of
 `apply.sh` are in CTP's `develop`.
@@ -898,7 +897,8 @@ The pause holds for every queue in the consumer's line. Results stay. The Builde
 minutes without a runner; those results are not lost either. A rerun that was going on is not resumed: press its button
 again.
 
-To stop **after** the current run, wait until `grep MSG_ID ~/CTP/common/sched/status/*` prints nothing, then stop the consumer.
+To stop **after** the current run, wait until `STATUS.TXT` is gone (1.1), then stop the consumer. It also shows a rerun, which
+starts right after a run when one waits.
 
 ### 6.2 Cancel a run
 

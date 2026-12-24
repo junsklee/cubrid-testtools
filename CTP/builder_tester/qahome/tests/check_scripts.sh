@@ -82,13 +82,26 @@ printf 'MSG_ID:msg-1\nBUILD_IS_FROM_GIT:1\nSTART_TIME:2026-12-24 00:34:12 KST\n'
 cp "$ctp/env" "$work/env"
 script MSG_ID= BUILD_ID= BUILD_SCENARIOS= url= -- YES
 ok "$rc $(lines starts) $(diff "$work/env" "$ctp/env")" "0 2 " "continue mode, the queue is not the consumer's first and its message is gone: from the run's own note"
+ok "$(tr '\n' '|' < "$ctp/common/sched/status/STATUS.TXT")" "QUEUE:QUEUE_SHELL|START_TIME:2026-12-24 00:34:12 KST|TEST_TYPE:shell|TEST_BUILD:11.5.0.1-abc|" "... and STATUS.TXT is there again, for QAHome"
+echo QUEUE:first > "$ctp/common/sched/status/STATUS.TXT"
 script MSG_ID=msg-7 BUILD_ID=11.5.0.2-def BUILD_SCENARIOS=ha_repl BUILD_TYPE=coverage url=http://store.example/y.tar.gz TC_PIN_COMMIT=4567 TC_PIN_ERROR=x -- YES
 ok "$rc $(lines starts) $(diff "$work/env" "$ctp/env")" "0 3 " "... or another queue's message is in its place"
+ok "$(cat "$ctp/common/sched/status/STATUS.TXT")" QUEUE:first "... and a STATUS.TXT that is there stays"
+rm "$ctp/common/sched/status/STATUS.TXT"
+script -- --resume msg-1
+ok "$rc $(lines starts) $(ls "$ctp/common/sched/status/STATUS.TXT" 2>/dev/null)" "0 4 " "... nor does --resume by hand write one"
 printf 'MSG_ID:msg-2\n' > "$ctp/common/sched/status/QUEUE_SHELL_2"
 script MSG_ID=msg-2 -- YES
-ok "$rc $(lines starts) $(seen '^MSG_ID=msg-2$' env)" "0 4 1" "... but a message that is open is the right one"
+ok "$rc $(lines starts) $(seen '^MSG_ID=msg-2$' env)" "0 5 1" "... but a message that is open is the right one"
 script MSG_ID=msg-3
-ok "$rc $(lines starts) $(seen '^MSG_ID=msg-3$' env)" "0 5 1" "... and so is a new one"
+ok "$rc $(lines starts) $(seen '^MSG_ID=msg-3$' env)" "0 6 1" "... and so is a new one"
+ctp lost
+mkdir "$ctp/common/sched/status"
+printf 'MSG_ID:msg-1\n' > "$ctp/common/sched/status/QUEUE_SHELL"
+script MSG_ID=msg-7 BUILD_ID=11.5.0.2-def -- YES
+ok "$rc $(lines starts) $(sed 's/.*Docker //' "$ctp/mails") $(seen 'CTP has lost message msg-1:' mail)" "1 0 did not start 1" "stopped before the run had a note, and another queue's message is there: nothing starts, a mail names ours"
+script MSG_ID= BUILD_ID= BUILD_SCENARIOS= url= -- YES
+ok "$rc $(lines starts) $(lines mails)" "1 0 2" "... the same without any message"
 
 ctp restarts runner_restarts=2
 script STUB_RC=3

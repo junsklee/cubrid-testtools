@@ -192,7 +192,7 @@ public class FaultsE2E extends LabClient {
 
     /**
      * The whole controller dies while cases run, and its consumer is started again: with another queue before ours, whose turn
-     * empties the file that had our message.
+     * empties the file that had our message and removes the one that QAHome's cancel reads.
      */
     static void consumer() throws Exception {
         Run r = begin("shell");
@@ -201,6 +201,10 @@ public class FaultsE2E extends LabClient {
         check(sh("bash", "-c", "pgrep -f '[q]ahome_runner.jar' || echo none").contains("none"), "no runner is left");
         Thread.sleep(3_000);
         lab("consumer", "start", "QUEUE_QDR_BEFORE");
+        waitFor("the run goes on", 60, () -> log(r).contains("continue=YES"));
+        String status = read(new File(lab, "ctp/common/sched/status/STATUS.TXT"));
+        check(status.contains("QUEUE:QUEUE_CUBRID_QA_SHELL_LINUX\nSTART_TIME:2") && status.contains("TEST_TYPE:shell\nTEST_BUILD:" + build + "\n"),
+            "QAHome can cancel it: " + status.replace('\n', '|'));
         r.end("the controller restarted");
         check(log(r).contains("continue=YES"), "in the consumer's continue mode");
         onceEach();
