@@ -48,7 +48,7 @@ def analyze(core, pkg, port, user, build, summary):
     text = re.search(r'\[(.*)\]', summary).group(1).strip()
     check(key == text, 'the page takes the SUMMARY: ' + key)
     form.update(coreFilename=core.rsplit('/', 1)[1], summaryKey=key, jiraUser='nobody', jiraPwd='none', m='doAnalyzeFailure')
-    page = html.unescape(urlopen(url, urlencode(form).encode(), timeout=120).read().decode('utf-8', 'replace'))
+    page = html.unescape(urlopen(url, urlencode(form).encode(), timeout=900).read().decode('utf-8', 'replace'))
     out = page[page.find('Output:'):page.find('Reference:')]
     made = re.search(r'JSON FOR CREATING: (\S+_CREATE\.json)', out)
     check(bool(made), 'the analysis made the text of an issue')

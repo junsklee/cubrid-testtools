@@ -957,8 +957,12 @@ public class RegressionTesterTest {
     /** A process the case left behind goes on printing, no whole lines: the script's last marker is seen all the same. */
     static void leftBehind(Path root) throws Exception {
         Container c = new Container(root);
-        write(c.cases.resolve("x.sh"), "(for i in $(seq 100); do printf .; sleep 0.02; done) &\necho 'x-1 : OK' >> x.result\n");
-        write(c.initPath.resolve("shell_utils.sh"), "function do_check_more_errors { sleep 0.5; }\nfunction do_save_snapshot_by_type { :; }\n");
+        // It writes until the check has seen four more of its dots, however slow this machine is at the moment
+        write(c.cases.resolve("x.sh"), "touch $CUBRID/dots\n(for i in $(seq 3000); do printf .; echo >> $CUBRID/dots; [ ! -f $CUBRID/enough ] || break; "
+            + "sleep 0.02; done) &\necho 'x-1 : OK' >> x.result\n");
+        write(c.initPath.resolve("shell_utils.sh"), "function do_check_more_errors {\n  n=$(wc -l < $CUBRID/dots)\n"
+            + "  while [ $(wc -l < $CUBRID/dots) -lt $((n + 4)) ]; do sleep 0.02; done\n  touch $CUBRID/enough\n}\n"
+            + "function do_save_snapshot_by_type { :; }\n");
         CaseCrashes.install(c.initPath, c.out, c.out.toString(), "10.0.0.7", 22, "qa", c.account.toString(), "");
         Process p = c.start();
         check(p.waitFor(60, TimeUnit.SECONDS), "the script ends");
