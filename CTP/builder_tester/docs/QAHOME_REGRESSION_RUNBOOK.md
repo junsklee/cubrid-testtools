@@ -443,8 +443,8 @@ docker pull cubridci/cubridci:test_rl8.10
 docker image inspect --format '{{index .RepoDigests 0}}' cubridci/cubridci:test_rl8.10      # another one than above: there is a newer image
 ```
 
-Between two runs, set it on every tester as `docker_test_image=` (on func45 in `builder.conf` too: developers' tests get it as
-well), do the `docker pull` and `docker tag` with it on the others, and start the testers again.
+Between two runs, set it as `docker_test_image=` on every tester, on func45 in `builder.conf` too (developers' tests get it as
+well). On the others do the `docker pull` and `docker tag` with it. Then start Builder and testers again (3.2, step 4).
 
 In `~/bt_settings/tester.conf` set `regression_ssh_host=<address of this machine>`, the one QAHome's web server reaches.
 Without it the crash links name what the machine's own name stands for, often `127.0.0.1`. Leave the line
@@ -535,7 +535,9 @@ the queue has behind `-q`:
 nohup start_consumer.sh -q QUEUE_ONE,QUEUE_CUBRID_QA_SHELL_LINUX -exec run_one,run_shell_docker --without-sync &
 ```
 
-As before, the consumer works on one message at a time: the runs of its queues wait for each other.
+As before, the consumer works on one message at a time: the runs of its queues wait for each other. A run that goes on after
+a stop has no `STATUS.TXT` any more when its queue is not the first in the line; `grep MSG_ID ~/CTP/common/sched/status/*`
+still shows it.
 
 `--without-sync` keeps CTP from updating itself, which would undo step 2. You can leave it out once the changes of
 `apply.sh` are in CTP's `develop`.
@@ -896,7 +898,7 @@ The pause holds for every queue in the consumer's line. Results stay. The Builde
 minutes without a runner; those results are not lost either. A rerun that was going on is not resumed: press its button
 again.
 
-To stop **after** the current run, wait until `STATUS.TXT` is gone (1.1), then stop the consumer.
+To stop **after** the current run, wait until `grep MSG_ID ~/CTP/common/sched/status/*` prints nothing, then stop the consumer.
 
 ### 6.2 Cancel a run
 
