@@ -31,6 +31,7 @@ public final class RegressionConsole {
     private final ByteArrayOutputStream head = new ByteArrayOutputStream();
     private final Tail tail;
     private long caseBytes;
+    private long caseChars;
     private final Tail after = new Tail(SIDE_BYTES);
     // the beginning of the current line while it may still be a marker
     private final ByteArrayOutputStream line = new ByteArrayOutputStream();
@@ -200,6 +201,8 @@ public final class RegressionConsole {
 
     private void console(byte b) {
         caseBytes++;
+        // UTF-8: one for the first byte of a character, two (a surrogate pair) when it has four bytes
+        if ((b & 0xC0) != 0x80) caseChars += (b & 0xF8) == 0xF0 ? 2 : 1;
         if (head.size() < headMax) {
             head.write(b);
         } else {
@@ -223,6 +226,10 @@ public final class RegressionConsole {
     public synchronized long consoleBytes() { return caseBytes + (heldNewline ? 1 : 0); }
     /** Console bytes not kept. */
     public synchronized long consoleBytesLeftOut() { return tail.dropped(); }
+    /** By how many characters the whole console is longer than {@link #console()}: CTP writes the whole length into a row. */
+    public synchronized long consoleCharsLeftOut() {
+        return tail.dropped() == 0 ? 0 : Math.max(0, caseChars + (heldNewline ? 1 : 0) - console().length());
+    }
 
     /** The case's console, as CTP would have read it; with a note in the middle when it was too long. */
     public synchronized String console() {

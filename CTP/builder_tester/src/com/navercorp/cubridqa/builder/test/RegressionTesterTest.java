@@ -145,6 +145,18 @@ public class RegressionTesterTest {
         check(s.contains("bytes of console left out by the tester"), "the gap is marked");
         check(s.length() < 70 * 1024, "memory is bounded: " + s.length());
 
+        // CTP writes the length of all of it into the row, counted as Java counts
+        for (String unit : new String[] {"x", "\u00e9", "\uacb0\uacfc\n", "a\ud83d\ude00"}) {
+            StringBuilder whole = new StringBuilder(" ");
+            while (whole.length() < 200_000) whole.append(unit);
+            for (String last : new String[] {"", "\n"}) {
+                RegressionConsole w = read(out("", whole + last, 0, "", true), 50_001);
+                check(w.consoleBytesLeftOut() > 0 && w.console().length() + w.consoleCharsLeftOut() == whole.length() + last.length(),
+                    "the whole length: " + w.console().length() + " + " + w.consoleCharsLeftOut() + " of " + whole.length());
+            }
+        }
+        check(read(out("", "short \uacb0", 0, "", true), 50_001).consoleCharsLeftOut() == 0, "nothing left out");
+
         // A line of 10 MB without a newline, then the end marker
         RegressionConsole c2 = new RegressionConsole(TOKEN, 1024);
         byte[] head = ("@@QDR-START " + TOKEN + "@@\n").getBytes(StandardCharsets.US_ASCII);

@@ -157,6 +157,7 @@ public final class RegressionAnswer {
             .put("console", console == null ? "" : console.console())
             .put("consoleBytes", console == null ? 0 : console.consoleBytes())
             .put("consoleBytesLeftOut", console == null ? 0 : console.consoleBytesLeftOut())
+            .put("consoleCharsLeftOut", console == null ? 0 : console.consoleCharsLeftOut())
             .put("timedOut", timedOut)
             .put("elapseMs", elapseMs)
             .put("health", new JSONObject()

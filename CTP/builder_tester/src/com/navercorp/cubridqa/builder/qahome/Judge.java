@@ -206,7 +206,7 @@ public final class Judge {
 
     static ResultText text(String test, JSONObject entry, JSONObject seen) {
         return new ResultText(CASE_FILE_PREFIX + test, seen.optString("result", ""), seen.optString("console", ""),
-            timedOut(seen), new Date(entry.getLong("at")));
+            seen.optLong("consoleCharsLeftOut"), timedOut(seen), new Date(entry.getLong("at")));
     }
 
     /**

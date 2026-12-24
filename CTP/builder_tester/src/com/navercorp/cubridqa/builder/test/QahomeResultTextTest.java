@@ -85,6 +85,10 @@ public class QahomeResultTextTest {
         equal(cut, full.substring(0, max / 2) + "\n********** THE CONTENT LENGTH IS" + full.length()
                 + "(TRIMMED) **********\n" + full.substring(full.length() - max / 2), "a long text keeps both ends");
         equal(text("x : NOK", console, false).forLastPass(), full, "the last passed run is never cut");
+        equal(new ResultText(CASE, "x : NOK", console, 1_000_000, false, new Date(0)).forItem(), cut.replace("LENGTH IS" + full.length(),
+            "LENGTH IS" + (full.length() + 1_000_000)), "what the tester left out counts");
+        equal(new ResultText(CASE, "x : OK\n" + console, "", 1_000_000, false, new Date(0)).forItem(), text("x : OK\n" + console, "", false).forItem(),
+            "a passed case shows no console");
         String fits = console.substring(0, max - ("x : NOK\n" + HEADER + "\n").length());
         check(text("x : NOK", fits, false).forItem().length() == max, "exactly the limit is not cut");
     }

@@ -344,7 +344,7 @@ The answer, in the field `regression` of the tester's result:
 |---|---|
 | `caseRan` | The case ran to its end and the after-case check after it, or as far as a crash that the check found |
 | `result` | The case's `.result` after the check (CTP's verdict text). One over 4 MB keeps its first and last 2 MB, and a line between them says how much is left out and which failure words are in it. One that cannot be read is a fault |
-| `console`, `consoleBytes`, `consoleBytesLeftOut` | The case's console, as CTP reads it |
+| `console`, `consoleBytes`, `consoleBytesLeftOut`, `consoleCharsLeftOut` | The case's console, as CTP reads it. With the last one the row of a failed case names the length of all of it, as CTP does (`THE CONTENT LENGTH IS`) |
 | `timedOut`, `elapseMs`, `exitCode` | The timeout; the case's own duration, start marker to end marker |
 | `health` | `diskFreeMinMb`, `diskFreeMinPath`, `diskSyncMaxMs`, `oomKills`, `pidsLimitHits` |
 | `coresFound`, `crashes` | Core files at the case's end; per crash its archive, what is kept and why, and the SUMMARY of each core (section 8) |

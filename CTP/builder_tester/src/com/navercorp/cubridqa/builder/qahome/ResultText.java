@@ -21,15 +21,22 @@ public final class ResultText {
 
     private final List<String> items = new ArrayList<>();
     private final String console;
+    private final long leftOut;
+
+    public ResultText(String caseFile, String resultFile, String console, boolean timedOut, Date when) {
+        this(caseFile, resultFile, console, 0, timedOut, when);
+    }
 
     /**
      * @param caseFile   the case as CTP names it, {@code cubrid-testcases-private-ex/shell/.../cases/x.sh}
      * @param resultFile content of {@code x.result} after CTP's after-case check, null when there is none
      * @param console    what {@code sh x.sh 2>&1} printed, null for nothing
+     * @param leftOut    how many characters longer that was before the tester shortened it
      * @param timedOut   whether the case was stopped at its timeout
      * @param when       time of the judgement (CTP writes it into the text of a blank result)
      */
-    public ResultText(String caseFile, String resultFile, String console, boolean timedOut, Date when) {
+    public ResultText(String caseFile, String resultFile, String console, long leftOut, boolean timedOut, Date when) {
+        this.leftOut = leftOut;
         this.console = console == null ? "" : console.trim();
         if (timedOut) {
             items.add(" : NOK timeout");
@@ -66,7 +73,7 @@ public final class ResultText {
 
     /** {@code shell_items.result_cont}: the lines of the result, for a failed case also its console output. */
     public String forItem() {
-        return trim(passed() ? lines() : withConsole());
+        return passed() ? trim(lines(), 0) : trim(withConsole(), leftOut);
     }
 
     /** {@code shell_last_pass.result_cont}: with the console output also for a passed case, never shortened. */
@@ -86,13 +93,13 @@ public final class ResultText {
         return lines() + CONSOLE_HEADER + "\n" + console;
     }
 
-    static String trim(String text) {
+    private static String trim(String text, long leftOut) {
         int length = text.length();
         if (length <= MAX_CHARS) {
             return text;
         }
         return text.substring(0, MAX_CHARS / 2)
-                + "\n********** THE CONTENT LENGTH IS" + length + "(TRIMMED) **********\n"
+                + "\n********** THE CONTENT LENGTH IS" + (length + leftOut) + "(TRIMMED) **********\n"
                 + text.substring(length - MAX_CHARS / 2);
     }
 }

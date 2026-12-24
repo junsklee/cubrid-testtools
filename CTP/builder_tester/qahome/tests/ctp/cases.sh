@@ -287,6 +287,9 @@ X
     t b_console_huge <<'X'
 nok 1; yes "a line of a very long console" | head -c 5000000; echo "the end"
 X
+    t b_console_huge_ok <<'X'
+ok 1; yes "a line of a very long console" | head -c 5000000; echo "the end"
+X
     t b_console_bytes <<'X'
 nok 1; for i in $(seq 0 255); do printf "\\$(printf %03o $i)"; done; printf '\033[1;31mred\033[0m\r\n\352\262\260\352\263\274 \261\342\264\353 end\n'
 X

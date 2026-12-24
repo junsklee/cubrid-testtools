@@ -1,6 +1,6 @@
 # Differences between CTP's rows and ours that check_ctp.sh expects: NAME, CTP's outcome, our outcome, why.
 # Outcome: test_result/retry_count/is_timeout/has_core, "skipped_1", "no_row"; "text -" when only the text differs.
-# At testcases e027a9fb none of these things is in a real case.
+# Real cases (testcases e027a9fb) have two of these: files that a failed run leaves to its repeat, and in six of them a console over 4 MB.
 
 # What a run leaves behind. CTP repeats a case in the same directory of the same account, and its reset of $CUBRID puts back the
 # configuration, databases, var and log only. Here every run has a container of its own.
@@ -25,4 +25,4 @@ a_unreadable     NOK/2/N/N  OK/0/N/N   the case runs as root here, and root can 
 b_state          text       -          the limit of a core file is 10 GB, not none
 a_huge           text       -          a .result keeps 4 MB on its way to the runner: the number in "THE CONTENT LENGTH IS" is that of the rest
 a_huge_ok        text       -          a .result keeps 4 MB on its way to the runner, and so does shell_last_pass
-b_console_huge   text       -          the console keeps 4 MB on its way to the runner: the number in "THE CONTENT LENGTH IS"
+b_console_huge_ok  text     -          the console keeps 4 MB on its way to the runner: shell_last_pass lacks the middle of it
