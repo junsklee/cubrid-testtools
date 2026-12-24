@@ -43,7 +43,8 @@ public final class RegressionScript {
      * @param caseEnv    what CTP's configuration sets for every case
      */
     public static String body(String testScript, String token, Map<String, String> caseEnv) {
-        requireSafe("testScript", testScript, "[A-Za-z0-9_.+-]+");
+        // What a file name can have and CTP's shell commands leave alone, for they don't quote it
+        requireSafe("testScript", testScript, "[A-Za-z0-9_.+,=@~%:#^-]+");
         requireSafe("token", token, "[A-Za-z0-9]{8,64}");
         String result = (testScript.endsWith(".sh") ? testScript.substring(0, testScript.length() - 3) : testScript) + ".result";
         StringBuilder s = new StringBuilder();
@@ -92,8 +93,9 @@ public final class RegressionScript {
         s.append("{ mkfifo \"$QDR_OUT/stdin\" && exec 8<> \"$QDR_OUT/stdin\" && rm -f \"$QDR_OUT/stdin\"; } 2>/dev/null || exec 8< /dev/null\n");
         s.append("printf '@@QDR-START %s@@\\n' '").append(token).append("'\n");
         // In the foreground, as CTP runs it (a background job would ignore SIGINT); exec keeps the pid. When the case's shell is
-        // killed, as after a timeout, this one says so on its stderr: not a word of the case
-        s.append("{ sh -c 'echo $$ > \"$1\"; shift; exec sh \"$@\" 2>&1' regression-case \"$QDR_OUT/")
+        // killed, as after a timeout, this one says so on its stderr: not a word of the case. The case gets a shell and a session
+        // around it as from sshd: "kill 0" in a case ends its process group, which must not be this script's
+        s.append("{ setsid -w bash -c 'sh -c '\\''echo $$ > \"$1\"; shift; exec sh \"$@\" 2>&1'\\'' regression-case \"$@\"; exit $?' regression-session \"$QDR_OUT/")
             .append(CASE_PID_FILE).append("\" '").append(testScript).append("' <&8 8>&-; QDR_EXIT=$?; } 2>/dev/null\n");
         s.append("exec 8>&-\n");
         s.append("printf '\\n@@QDR-END %s %s@@\\n' '").append(token).append("' \"$QDR_EXIT\"\n");
@@ -121,9 +123,10 @@ public final class RegressionScript {
         s.append(") > \"$QDR_OUT/").append(FINAL_CHECK_FILE).append("\" 2>&1\n");
         s.append("echo $? > \"$QDR_OUT/").append(FINAL_CHECK_EXIT_FILE).append("\"\n");
         // CTP reads a blank .result up to six times, a second apart (Test.collectGeneralResult): something that the case left
-        // running may still write it
-        s.append("for i in 1 2 3 4 5; do grep -q '[^[:space:]]' '").append(result).append("' 2>/dev/null && break; sleep 1; done\n");
-        s.append("[ \"$i\" = 1 ] || ! grep -q '[^[:space:]]' '").append(result).append("' 2>/dev/null || { cat '").append(result)
+        // running may still write it. What crash_check.sh has put there stays: it may name a crash that the case's file does not
+        s.append("qdr_blank() { ! LC_ALL=C grep -qs '[^[:cntrl:][:space:]]' \"$@\"; }\n");
+        s.append("for i in 1 2 3 4 5; do qdr_blank \"$QDR_OUT/").append(RESULT_FILE).append("\" '").append(result).append("' || break; sleep 1; done\n");
+        s.append("! qdr_blank \"$QDR_OUT/").append(RESULT_FILE).append("\" || qdr_blank '").append(result).append("' || { cat '").append(result)
             .append("' > \"$QDR_OUT/").append(RESULT_FILE).append(".new\" && mv -f \"$QDR_OUT/").append(RESULT_FILE).append(".new\" \"$QDR_OUT/")
             .append(RESULT_FILE).append("\"; }\n");
         s.append("[ ! -f \"$QDR_OUT/").append(RerunCase.SCRIPT).append("\" ] || bash \"$QDR_OUT/").append(RerunCase.SCRIPT)

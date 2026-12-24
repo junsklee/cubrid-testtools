@@ -51,6 +51,7 @@ public class RegressionTesterTest {
             for (String mode : new String[] {"full", "stacks", "renamed", "inside"}) crash(root.resolve(mode), mode);
             containerGone(root.resolve("gone"));
             checkEnds(root.resolve("ends"));
+            groupAndLateResult(root.resolve("group"));
             fullStack(root.resolve("full_stack"));
             snapshot(root.resolve("snapshot"));
             timeout(root.resolve("timeout"));
@@ -519,6 +520,7 @@ public class RegressionTesterTest {
                 check(true, "refused");
             }
         }
+        check(RegressionScript.body("a,b=c@d~e%f:g#h^i+j-k.sh", TOKEN, null).contains(" 'a,b=c@d~e%f:g#h^i+j-k.sh' "), "a name with all that CTP can run");
         check(RegressionScript.timeoutScript().contains("cubrid service stop") && !RegressionScript.timeoutScript().contains("\\.sh"),
             "the timeout ends CUBRID as CTP does, but not by killing every .sh");
     }
@@ -626,9 +628,10 @@ public class RegressionTesterTest {
             return process;
         }
 
-        /** The container goes, with every process in it. */
+        /** The container goes, with every process in it: the script's group first, then that of the case, its child. */
         void gone() throws Exception {
-            new ProcessBuilder("bash", "-c", "kill -9 -- -$(cat " + root.resolve("pid") + ") 2> /dev/null").start().waitFor();
+            new ProcessBuilder("bash", "-c", "P=$(cat " + root.resolve("pid") + "); kill -9 -- -$P $(ps -o pid= --ppid $P | sed 's/ *//; s/^/-/') 2> /dev/null")
+                .start().waitFor();
         }
 
         /** What the tester answers, from the files the container left. */
@@ -820,6 +823,28 @@ public class RegressionTesterTest {
         p.waitFor();
         RegressionAnswer a = c.answer(c.crashes(3));
         check(!a.caseRan() && "the container ended while the case ran".equals(a.fault()) && a.result.equals("\nx-1 : OK\n"), "no crash: " + a.fault() + " " + a.result);
+    }
+
+    /** As under CTP: a case can end its whole process group, and a .result counts that comes when the case is over. */
+    static void groupAndLateResult(Path root) throws Exception {
+        for (String signal : new String[] {"KILL", "TERM"}) {
+            Container c = new Container(root.resolve(signal));
+            write(c.cases.resolve("x.sh"), "echo 'x-1 : OK' >> x.result\necho to stdout\nkill -" + signal + " 0\nsleep 600\n");
+            c.ctp("");
+            check(c.start().waitFor(60, TimeUnit.SECONDS), "the script ends");
+            RegressionAnswer a = c.answer(c.crashes(3));
+            check(a.fault() == null && a.console.done() && a.console.exitCode() == (signal.equals("KILL") ? 137 : 143) && "to stdout\n".equals(a.console.console())
+                && "\nx-1 : OK\n".equals(a.result), "kill -" + signal + " 0: " + a.fault() + ", exit " + a.console.exitCode() + " [" + a.console.console() + "] ["
+                + a.result + "]");
+        }
+        // The case had removed its .result, and what it left running writes a new one while the after-case check runs
+        Container c = new Container(root.resolve("late"));
+        write(c.cases.resolve("x.sh"), "rm -f x.result\n(sleep 0.5; echo 'x-1 : OK' > x.result) > /dev/null 2>&1 &\n");
+        write(c.initPath.resolve("shell_utils.sh"), "function do_check_more_errors { sleep 1.5; }\nfunction do_save_snapshot_by_type { :; }\n");
+        CaseCrashes.install(c.initPath, c.out, c.out.toString(), "10.0.0.7", 22, "qa", c.account.toString(), "");
+        check(c.start().waitFor(60, TimeUnit.SECONDS), "the script ends");
+        RegressionAnswer a = c.answer(c.crashes(3));
+        check(a.fault() == null && "x-1 : OK\n".equals(a.result), "a late .result: " + a.fault() + " [" + a.result + "]");
     }
 
     /** The full stack in the archive, the title and the text of an issue in QAHome's analysis: also there when gdb dies on a variable. */
