@@ -1,7 +1,8 @@
 #!/bin/bash
 # cases.sh DIR ADDRESS:PORT GROUP [NAME...]
 #   The testcase repository of check_ctp.sh in DIR (branch develop): small cases that try everything CTP's shell runner and
-#   ours must do alike. GROUP: quick (a, b, e, f), timeouts (c) or crashes (d); with NAMEs only these of it.
+#   ours must do alike. GROUP: quick (a, b, e, f), timeouts (c) or crashes (d); with NAMEs only these of it. Or
+#   GROUP real, and the NAMEs are directories (shell/...) of the real repository, QDR_TC_REPO at QDR_TC_COMMIT.
 #   ADDRESS:PORT is the lab's counter (lab.sh). Every case asks it first, under the name of its side (ctp.NAME, docker.NAME).
 #
 #   a_*  what can stand in a .result, and when       b_*  how a case can run and end, what it leaves behind
@@ -784,10 +785,12 @@ X
 }
 
 case "$group" in
-    quick|timeouts|crashes) $group ;;
+    quick|timeouts|crashes)
+        $group
+        { echo "# the check's list"; [ ${#list[@]} = 0 ] || printf '%s\n' "${list[@]}"; } > shell/config/daily_regression_test_excluded_list_linux.conf ;;
+    real) git -C "$QDR_TC_REPO" archive "$QDR_TC_COMMIT" -- shell/config $only | tar -x ;;
     *) echo "cases.sh: no group $group" >&2; exit 2 ;;
 esac
-{ echo "# the check's list"; [ ${#list[@]} = 0 ] || printf '%s\n' "${list[@]}"; } > shell/config/daily_regression_test_excluded_list_linux.conf
 git add -A -f
 git commit -qm cases
 git branch -qM develop

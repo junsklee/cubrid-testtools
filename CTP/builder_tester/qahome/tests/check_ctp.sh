@@ -6,8 +6,11 @@
 # a tester of the lab (lab.sh). Then every column of the rows is compared (ctp/CtpCheck.java). A difference that is not in
 # ctp/known.txt, and one there that is gone, is an error. Without an argument all three groups, one after another.
 #
+#   check_ctp.sh real shell/DIRECTORY...             real cases (QDR_TC_REPO at QDR_TC_COMMIT) in the same way, all but their
+#                                                    console output: does a case that fails here fail with CTP, too?
 #   check_ctp.sh compare CTP_MAIN_ID OUR_MAIN_ID [HUB_LOG]   once more, for rows that are in the database (QDR_LINES=N: so many
-#                                                    lines of a text; HUB_LOG: the lab's log/hub.log, which counted the runs)
+#                                                    lines of a text; HUB_LOG: the lab's log/hub.log, which counted the runs;
+#                                                    QDR_REAL=1: they are of real cases)
 #   check_ctp.sh show MAIN_ID CASE                   all that the database has of a case
 #
 # quick takes about 30 minutes, timeouts 25, crashes 40. Two containers at a time, one of each side.
@@ -40,7 +43,8 @@ cleanup() {
     [ -n "$QDR_KEEP" ] && echo "kept: $lab" || rm -rf "$lab"
 }
 trap cleanup EXIT
-check=(java -Dfile.encoding=UTF-8 "-Ddb.url=$QDR_DB_URL" ${QDR_ALL:+-Dall=true} "-Dlines=${QDR_LINES:-4}" -cp "$QDR_CTP/common/lib/cubrid_jdbc.jar:$lab/check" CtpCheck)
+[ "$group" != real ] || { : "${1:?}" "${QDR_TC_REPO:?}" "${QDR_TC_COMMIT:?}"; QDR_REAL=1; }
+check=(java -Dfile.encoding=UTF-8 "-Ddb.url=$QDR_DB_URL" ${QDR_ALL:+-Dall=true} ${QDR_REAL:+-Dreal=true} "-Dlines=${QDR_LINES:-4}" -cp "$QDR_CTP/common/lib/cubrid_jdbc.jar:$lab/check" CtpCheck)
 compile() { mkdir -p "$lab/check"; javac -nowarn -encoding UTF-8 -cp "$QDR_CTP/common/lib/cubrid_jdbc.jar" -d "$lab/check" "$here"/ctp/CtpCheck.java "$here"/java/Db.java; }
 
 case "$group" in
@@ -51,7 +55,8 @@ case "$group" in
     quick) minutes=1 ;;
     timeouts) minutes=1 ;;
     crashes) minutes=10 ;;     # CTP's clock goes on while it looks at a core, and that takes it minutes
-    *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    real) minutes=20 ;;
+    *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
 addr=$(ip -4 -o addr show docker0 | awk '{sub("/.*", "", $4); print $4}')
 import_port=${QDR_IMPORT_PORT:-31619}

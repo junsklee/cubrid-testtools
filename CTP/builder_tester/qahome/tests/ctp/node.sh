@@ -55,6 +55,12 @@ if [ -s /in/conf/core_excludes ]; then
     cp /in/conf/core_excludes /home/shell/core_excludes
     echo 'export CTP_CORE_EXCLUDE_FILE=$HOME/core_excludes' >> /home/shell/.bash_profile
 fi
+# CUBRID's installer makes demodb on a node; here only for cases that name it
+if grep -rqsw demodb "$B/shell" --include='*.sh' --include='*.sql' --include='*.java' --include='*.c'; then
+    (export CUBRID=/home/shell/CUBRID CUBRID_DATABASES=/home/shell/CUBRID/databases PATH=/home/shell/CUBRID/bin:$PATH \
+        LD_LIBRARY_PATH=/home/shell/CUBRID/lib:/home/shell/CUBRID/cci/lib
+     mkdir -p $CUBRID/databases/demodb && cd $CUBRID/databases/demodb && $CUBRID/demo/make_cubrid_demo.sh) > /dev/null 2>&1 < /dev/null
+fi
 chown -R shell:shell /home/shell /home/qa
 chmod -R u+w /home/shell/CTP "$B"
 

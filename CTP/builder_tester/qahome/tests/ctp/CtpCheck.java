@@ -24,7 +24,8 @@ import java.util.TreeSet;
  * </pre>
  *
  * Every column of shell_main, shell_items, shell_retry_log and shell_last_pass counts, but ids, times and names of the
- * machine (java/WriterVsCtp.java compares what the two write of the same results). Text is compared byte by byte, with what must differ taken out ({@link #plain}).
+ * machine (java/WriterVsCtp.java compares what the two write of the same results). Text is compared byte by byte, with what must
+ * differ taken out ({@link #plain}). With -Dreal=true, for real cases, the console output in it does not count: it is full of times.
  */
 public final class CtpCheck {
     private static final String REPO = "cubrid-testcases-private-ex/";
@@ -206,6 +207,10 @@ public final class CtpCheck {
     }
 
     private static void text(List<String> out, String what, String x, String y) {
+        if (Boolean.getBoolean("real")) {
+            x = x.replaceFirst("(?s)=+ CONSOLE OUTPUT =+\n.*", "");
+            y = y.replaceFirst("(?s)=+ CONSOLE OUTPUT =+\n.*", "");
+        }
         String[] a = plain(x).split("\n", -1);
         String[] b = plain(y).split("\n", -1);
         if (Arrays.equals(a, b)) return;
