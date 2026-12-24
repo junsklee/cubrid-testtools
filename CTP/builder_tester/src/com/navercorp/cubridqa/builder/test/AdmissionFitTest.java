@@ -1,6 +1,9 @@
 package com.navercorp.cubridqa.builder.test;
 
+import com.navercorp.cubridqa.builder.BuilderConfig;
+import com.navercorp.cubridqa.builder.exec.MemoryEviction;
 import com.navercorp.cubridqa.builder.tester.AdmissionFit;
+import com.navercorp.cubridqa.builder.tester.TestOrchestrator;
 import com.navercorp.cubridqa.builder.tester.demand.PredictedDemand;
 import org.json.JSONObject;
 
@@ -14,10 +17,11 @@ import java.util.Random;
  */
 public class AdmissionFitTest {
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         System.out.println("=== AdmissionFitTest ===");
         sameAsBefore();
         countOnFunc45();
+        suiteCases();
         System.out.println("=== All AdmissionFitTest tests passed! ===");
     }
 
@@ -95,6 +99,46 @@ public class AdmissionFitTest {
         assert AdmissionFit.count(busy, shard0, 28) == 2 : AdmissionFit.count(busy, shard0, 28);
         assert AdmissionFit.count(f45, shard0, 0) == 0;
         System.out.println("  PASS");
+    }
+
+    /** 25 December 2026, 01:07: 24 cases of the debug suite may run on func45, 19.6 GB are free, and the books hold 11 of them back. */
+    private static void suiteCases() throws Exception {
+        System.out.println("Test: the cases of a regression suite count regression_reserve_percent in the books");
+        PredictedDemand running = demand(1809, 134.5, 0.05), next = demand(1040, 96, 0.05), large = demand(3776, 97, 0.05);
+        assert !AdmissionFit.fits(room(running, 13, 100), large) : "13 cases, booked in full: no room for the one whose turn it is";
+        assert AdmissionFit.fits(room(running, 13, 75), large.withCpuAndMemoryAt(75)) : "booked at 75%: room for the largest";
+        int more = AdmissionFit.count(room(running, 13, 75), next.withCpuAndMemoryAt(75), 28);
+        assert more == 9 : "or for nine usual ones: " + more;
+        assert AdmissionFit.count(room(next, 23, 75), demand(1024, 100, 0.0), 4) >= 1 : "a developer's test fits beside 23 usual ones";
+        PredictedDemand less = large.withCpuAndMemoryAt(60);
+        assert less.getMemBytes() / 1048576 == 2265 && less.getCpuMillicores() == 582 : less.getMemBytes() + " " + less.getCpuMillicores();
+        assert less.getDurationMs() == large.getDurationMs() && less.getIops() == large.getIops() && less.getConfidence() == large.getConfidence();
+        assert large.withCpuAndMemoryAt(100) == large;
+        PredictedDemand phases = PredictedDemand.fromRequest(new JSONObject().put("predicted", new JSONObject().put("memMb", 1000)
+            .put("phases", new org.json.JSONArray().put(new JSONObject().put("name", "run").put("memBytes", 1000L).put("cpuMillicores", 200)))), null)
+            .withCpuAndMemoryAt(60);
+        assert phases.getPhases().get(0).memBytes == 600 && phases.getPhases().get(0).cpuMillicores == 120;
+        java.nio.file.Path file = java.nio.file.Files.createTempFile("tester", ".conf");
+        java.nio.file.Files.write(file, "cubrid_src_dir=.\nshell_tc_dir=.\n".getBytes("UTF-8"));
+        BuilderConfig config = new BuilderConfig(file.toString());
+        java.nio.file.Files.delete(file);
+        MemoryEviction stops = eviction(false), logs = eviction(true);
+        assert TestOrchestrator.bookedPercent(true, false, stops, config) == 75 : "the default";
+        assert TestOrchestrator.bookedPercent(true, true, stops, config) == 100 : "a case that runs alone";
+        assert TestOrchestrator.bookedPercent(false, false, stops, config) == 100 : "every other test";
+        assert TestOrchestrator.bookedPercent(true, false, null, config) == 100 && TestOrchestrator.bookedPercent(true, false, logs, config) == 100
+            : "nothing would stop a case when memory gets short";
+        System.out.println("  PASS");
+    }
+
+    private static AdmissionFit.Room room(PredictedDemand of, int tests, int percent) {
+        PredictedDemand d = of.withCpuAndMemoryAt(percent);
+        return new AdmissionFit.Room(24_000 - tests * d.getCpuMillicores(), 31_884 * 0.80 - tests * (d.getMemBytes() / 1048576.0),
+            5000, 5000, 50_000, 1000, 750, 750);
+    }
+
+    private static MemoryEviction eviction(boolean logOnly) {
+        return new MemoryEviction(7168, 11264, 2, 1000, 1000, 1000, logOnly, () -> 20_000L, name -> { }, System::currentTimeMillis);
     }
 
     private static PredictedDemand demand(long memMb, double cpuPct, double confidence) {

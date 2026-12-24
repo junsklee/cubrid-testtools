@@ -1142,10 +1142,20 @@ public class BuilderConfig {
 
     /**
      * regression_disk_stall_ms: a write that waits this long means that the disk hangs: the tester is not usable
-     * meanwhile, and a case that failed without a crash while it hung is a system fault (10 s by default).
+     * meanwhile, and a case that failed without a crash while it hung is a system fault (60 s by default).
      */
     public int getRegressionDiskStallMs() {
         return intProperty("regression_disk_stall_ms", 60_000, 100, 3_600_000);
+    }
+
+    /**
+     * regression_reserve_percent: how much of its expected CPU and memory a case of a suite counts in the tester's
+     * books (75 by default). The expectation is near the case's highest use, with a margin while few runs are known;
+     * all cases together use half to three quarters of the sum. Only where the memory eviction is on: it stops a case
+     * and starts it again when memory does get short. A case that runs alone counts in full.
+     */
+    public int getRegressionReservePercent() {
+        return intProperty("regression_reserve_percent", 75, 1, 100);
     }
 
     /**

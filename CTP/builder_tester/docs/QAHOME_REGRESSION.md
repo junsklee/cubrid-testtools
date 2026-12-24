@@ -337,6 +337,10 @@ fault** in the answer, and the runner sends the case elsewhere.
 - **Memory.** Regression cases take part in the tester's memory eviction (`shell_evict_mem_avail_floor_mb`):
   short of memory, the tester ends the case that frees the most and runs it again later, before the kernel
   kills a server. The ended run counts nowhere. A case that is over, or whose check found a crash, is not taken.
+  Because of this guard a case of a suite counts only `regression_reserve_percent` (75) of its expected CPU and memory
+  when the tester works out whether another test fits. The expectation is near the highest use a run has shown, with
+  a margin while few runs are known, and all cases together use half to three quarters of the sum: in a debug run
+  with 24 places, 13 cases filled the books with 23.5 GB and used 12 to 18, and 11 cases waited beside them.
 - **Statistics** of regression runs have a series of their own per build type (`regression-debug:<test>`), so
   a debug build on disk does not change what the tester expects of developers' runs. A case without one yet uses
   the common series.

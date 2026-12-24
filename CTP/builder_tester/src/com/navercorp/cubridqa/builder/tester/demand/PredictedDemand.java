@@ -269,6 +269,19 @@ public class PredictedDemand {
                 confidenceMem, confidenceIo, confidenceNet, confidenceIops, raised, hasExplicitPrediction);
     }
 
+    /** This demand with only {@code percent} of its CPU and memory (regression_reserve_percent); the rest stays as it is. */
+    public PredictedDemand withCpuAndMemoryAt(int percent) {
+        if (percent >= 100) return this;
+        List<Phase> less = new ArrayList<>();
+        for (Phase ph : phases) {
+            less.add(new Phase(ph.name, ph.durationMs, (int) ((long) ph.cpuMillicores * percent / 100), ph.memBytes / 100 * percent,
+                    ph.ioBytesPerSec, ph.ioReadBytesPerSec, ph.ioWriteBytesPerSec, ph.iops, ph.netBytesPerSec));
+        }
+        return new PredictedDemand(durationMs, (int) ((long) cpuMillicores * percent / 100), memBytes / 100 * percent, ioBytesPerSec,
+                ioReadBytesPerSec, ioWriteBytesPerSec, iops, netBytesPerSec, confidence, confidenceCpu,
+                confidenceMem, confidenceIo, confidenceNet, confidenceIops, less, hasExplicitPrediction);
+    }
+
     public long getDurationMs() {
         return durationMs;
     }

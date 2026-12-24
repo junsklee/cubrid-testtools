@@ -243,9 +243,10 @@ public class TestOrchestrator {
 
         // Wait for resources and admit to tracker (prevents TOCTOU overload)
         boolean heavyTest = isHeavyTest(predictedDemand);   // classified on the prediction, as before
-        final PredictedDemand demand = admissionDemand(statsKey(request, testKey), predictedDemand, testLogger);
         final boolean regressionCase = request.has(RegressionOptions.FIELD);
         final boolean aloneCase = regressionCase && request.getJSONObject(RegressionOptions.FIELD).optBoolean("alone");
+        final PredictedDemand demand = admissionDemand(statsKey(request, testKey), predictedDemand, testLogger)
+            .withCpuAndMemoryAt(bookedPercent(regressionCase, aloneCase, memoryEviction, config));
         
         // Use timeout from request if available, otherwise default to 24 hours
         long reqTimeoutSec = request.optLong("timeout", 0);
@@ -711,6 +712,15 @@ public class TestOrchestrator {
             response.remove("logFilePath");
         }
         runs.put(row);
+    }
+
+    /**
+     * How much of its expected CPU and memory a test counts in the tester's books: a case of a suite
+     * regression_reserve_percent, where the memory eviction can stop it; every other test all of it.
+     */
+    public static int bookedPercent(boolean regression, boolean alone, com.navercorp.cubridqa.builder.exec.MemoryEviction eviction,
+                                    com.navercorp.cubridqa.builder.BuilderConfig config) {
+        return regression && !alone && eviction != null && !eviction.logOnly() ? config.getRegressionReservePercent() : 100;
     }
 
     /** Where the statistics of this request's test are: a regression run's have a series of their own. */
