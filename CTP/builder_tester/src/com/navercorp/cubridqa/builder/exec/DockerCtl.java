@@ -59,6 +59,26 @@ public class DockerCtl {
         }
     }
 
+    /**
+     * Kills a container's processes (SIGKILL) without removing it, which on busy storage can take
+     * minutes; true when it is stopped or gone, false when Docker did not do it in that time.
+     */
+    public static boolean kill(int seconds, String containerName, Logger log) {
+        try {
+            output(seconds, Arrays.asList("docker", "kill", containerName));
+            log.info("Killed container: " + containerName);
+            return true;
+        } catch (IOException e) {
+            String m = String.valueOf(e.getMessage());
+            if (m.contains("No such container") || m.contains("is not running")) return true;
+            log.warning("Could not kill container " + containerName + ": " + m);
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
     public static void safeKillAndRemove(String containerName, Logger log) {
         try {
             new ProcessBuilder("docker", "rm", "-f", containerName)

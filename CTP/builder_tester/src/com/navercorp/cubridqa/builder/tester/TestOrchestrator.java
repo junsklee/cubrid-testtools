@@ -111,8 +111,9 @@ public class TestOrchestrator {
             floor, config.getAdmissionMemAvailFloorMb(), config.getShellEvictMaxPerCase(),
             config.getShellEvictGapSeconds() * 1000L, config.getShellEvictWaitMaxMinutes() * 60_000L, 2000,
             config.isShellEvictLogOnly(), com.navercorp.cubridqa.builder.exec.MemoryEviction::systemMemAvailMb,
-            container -> com.navercorp.cubridqa.builder.exec.DockerCtl.safeKillAndRemove(container, log),
-            System::currentTimeMillis);
+            container -> stopEvicted(container, log),
+            System::currentTimeMillis,
+            com.navercorp.cubridqa.builder.exec.MemoryEviction.ownThread("memory-eviction-stop"));
         eviction.setRestartFirstAfterMs(config.getShellEvictRestartFirstAfterSeconds() * 1000L);
         com.navercorp.cubridqa.builder.exec.MemoryEviction.install(eviction);
         eviction.startMonitor(1000);
@@ -121,6 +122,27 @@ public class TestOrchestrator {
             eviction.logOnly() ? " (log only)" : "", floor, eviction.resumeBaseMb(), eviction.maxPerCase(),
             config.getShellEvictGapSeconds(), config.getShellEvictWaitMaxMinutes(), config.getShellEvictRestartFirstAfterSeconds()));
         return eviction;
+    }
+
+    /** The longest a stop's docker kill may take before the removal takes over. */
+    static final int EVICT_KILL_SECONDS = 30;
+    /** The longest the removal of a stopped case's container may take. */
+    static final int EVICT_REMOVE_SECONDS = 600;
+
+    /**
+     * A stopped case (on the eviction's stop thread): its processes are killed at once, which frees
+     * their memory; its container is removed afterwards on another thread, since on busy storage
+     * removing its files took up to 115 s. The case's own executor removes it as well when its
+     * client ends (both may try: "already in progress" and "No such container" count as done).
+     */
+    static void stopEvicted(String container, Logger log) {
+        boolean killed = com.navercorp.cubridqa.builder.exec.DockerCtl.kill(EVICT_KILL_SECONDS, container, log);
+        Runnable remove = () -> com.navercorp.cubridqa.builder.exec.DockerCtl.remove(EVICT_REMOVE_SECONDS, container, log);
+        if (killed) {
+            com.navercorp.cubridqa.builder.exec.MemoryEviction.ownThread("memory-eviction-remove").execute(remove);
+        } else {
+            remove.run();   // docker rm -f kills too; the stop has not ended until it has
+        }
     }
 
     /** The memory eviction, or null when it is off (for health reporting). */

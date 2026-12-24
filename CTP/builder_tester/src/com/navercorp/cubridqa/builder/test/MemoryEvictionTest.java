@@ -172,6 +172,7 @@ public class MemoryEvictionTest {
         fe.end(w);
 
         restartFirst();
+        stopsOffTheCheck();
 
         check(MemoryEviction.systemMemAvailMb() > 0, "MemAvailable is readable on this host");
 
@@ -250,6 +251,101 @@ public class MemoryEvictionTest {
         check(off.check() == op, "switch off: the highest score is stopped, as before (p again)");
         off.end(oq);
         off.end(op);
+    }
+
+    /**
+     * The stop runs off the monitor thread, and a stop under way does not set off the next one.
+     * func45, 17/18 December: a docker rm -f of 19 to 92 s held the 1 s check while MemAvailable
+     * fell from 7,332 to 2,958 MiB; with the removal on a thread of its own and the decision's
+     * time as the start of "still falling", a probe stopped 7 of 8 cases in 19 s (review of 22 December).
+     */
+    private static void stopsOffTheCheck() throws Exception {
+        AtomicLong avail = new AtomicLong(9000);
+        AtomicLong clock = new AtomicLong(70_000_000);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        List<String> started = java.util.Collections.synchronizedList(new ArrayList<>());
+        List<String> threads = java.util.Collections.synchronizedList(new ArrayList<>());
+        java.util.function.Consumer<String> slowKiller = c -> {
+            started.add(c);
+            threads.add(Thread.currentThread().getName());
+            try {
+                release.await(20, java.util.concurrent.TimeUnit.SECONDS);   // busy storage: docker does not answer
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        // floor 7168 (func45), 10 s gap
+        MemoryEviction ev = new MemoryEviction(7168, 11264, 2, 10_000, 30 * 60_000L, 1, false,
+            avail::get, slowKiller, clock::get, MemoryEviction.ownThread("memory-eviction-stop"));
+        MemoryEviction.Run[] r = new MemoryEviction.Run[8];
+        for (int i = 0; i < r.length; i++) {
+            r[i] = ev.begin("case" + i, 0);
+            final double mb = 1000 + 100 * i;
+            MemoryEviction.attach("c" + i, () -> mb);
+        }
+        clock.addAndGet(60_000);
+
+        avail.set(7000);
+        long t0 = System.nanoTime();
+        MemoryEviction.Run v1 = ev.check();
+        long checkMs = (System.nanoTime() - t0) / 1_000_000;
+        for (int i = 0; i < 400 && started.isEmpty(); i++) Thread.sleep(5);
+        check(v1 == r[7] && checkMs < 1000 && started.size() == 1 && ev.stopsUnderWay() == 1,
+            "the check returns at once (" + checkMs + " ms) while the stop of case7 (1,700 MiB) hangs");
+        check("memory-eviction-stop".equals(threads.get(0)), "the stop runs on its own thread, not on the check's");
+
+        // memory goes on falling, but less than the 1,700 MiB that the stop under way frees
+        for (int s = 1; s <= 19; s++) {
+            clock.addAndGet(1_000);
+            avail.set(7000 - 80 * s);   // 5,480 MiB after 19 s, + 1,700 = 7,180 >= the floor
+            check(ev.check() == null, "second " + s + ": " + avail.get() + " MiB + 1,700 of the stop under way: nothing more is stopped");
+        }
+        check(ev.evictions() == 1 && started.size() == 1, "one stop in 19 s of falling memory (before: 7 of 8 cases)");
+
+        // it falls by more than the case frees: the next stop, despite the one under way
+        clock.addAndGet(1_000);
+        avail.set(5000);   // 5,000 + 1,700 = 6,700 < the floor and < 7,000 at the first stop, 20 s later
+        MemoryEviction.Run v2 = ev.check();
+        check(v2 == r[6] && ev.evictions() == 2, "memory fell by more than the stop frees (6,700 < 7,000): case6 is stopped too");
+        for (int i = 0; i < 400 && started.size() < 2; i++) Thread.sleep(5);
+        check(ev.stopsUnderWay() == 2, "two stops under way");
+
+        // under half the floor counts the stops under way too: 1,500 + 1,700 + 1,600 = 4,800 >= 3,584
+        clock.addAndGet(1_000);
+        avail.set(1500);
+        check(ev.check() == null, "1,500 MiB, but with the 3,300 MiB of the stops under way above half the floor, and within the gap: no third stop yet");
+
+        // a stop that hangs longer than STOP_PENDING_MAX_MS no longer counts
+        clock.addAndGet(MemoryEviction.STOP_PENDING_MAX_MS);
+        MemoryEviction.Run v3 = ev.check();
+        check(v3 == r[5], "the two stops hang for " + MemoryEviction.STOP_PENDING_MAX_MS / 1000 + " s: their memory no longer counts, case5 is stopped");
+
+        release.countDown();
+        for (int i = 0; i < 400 && ev.stopsUnderWay() > 0; i++) Thread.sleep(5);
+        check(ev.stopsUnderWay() == 0 && ev.stopsEnded() == 3 && ev.slowStops() >= 2
+                && ev.longestStopMs() >= MemoryEviction.STOP_PENDING_MAX_MS,
+            "Docker answers: all three stops ended, the slow ones counted (" + ev.slowStops() + ", longest " + ev.longestStopMs() + " ms)");
+
+        // "still falling" starts when the last stop has ended, not when it was made
+        MemoryEviction ev2 = new MemoryEviction(7168, 11264, 2, 60_000, 30 * 60_000L, 1, false,
+            avail::get, c -> clock.addAndGet(5_000), clock::get);   // a stop that takes 5 s
+        MemoryEviction.Run a = ev2.begin("a", 0);
+        MemoryEviction.attach("ca", () -> 800.0);
+        MemoryEviction.Run b = ev2.begin("b", 0);
+        MemoryEviction.attach("cb", () -> 900.0);
+        MemoryEviction.Run c = ev2.begin("c", 0);
+        MemoryEviction.attach("cc", () -> 300.0);
+        avail.set(7000);
+        check(ev2.check() == b, "b is stopped; its stop takes 5 s");
+        clock.addAndGet(1_000);
+        avail.set(6900);
+        check(ev2.check() == null, "1 s after the stop ended (6 s after it was made), lower than at the stop: within the gap, not yet 'still falling'");
+        clock.addAndGet(2_000);
+        check(ev2.check() == a, "3 s after the stop ended, still lower: 'still falling' lifts the gap");
+        for (MemoryEviction.Run x : r) ev.end(x);
+        ev2.end(a);
+        ev2.end(b);
+        ev2.end(c);
     }
 
     private static void check(boolean ok, String what) {

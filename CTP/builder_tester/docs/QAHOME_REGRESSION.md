@@ -345,6 +345,9 @@ fault** in the answer, and the runner sends the case elsewhere.
 - **Memory.** Regression cases take part in the tester's memory eviction (`shell_evict_mem_avail_floor_mb`):
   short of memory, the tester ends the case that frees the most and runs it again later, before the kernel
   kills a server. The ended run counts nowhere. A case that is over, or whose check found a crash, is not taken.
+  The stop is `docker kill` on a thread of its own, the container's removal another thread after it: a removal on busy
+  storage took up to 115 s and held the 1 s check meanwhile (three full runs on func45 ran out of memory so, 17 and 18
+  December). While a stop has not ended, at most 30 s, the stopped case's memory counts as free in the next checks.
   Because of this guard a case of a suite counts only `regression_reserve_percent` (75) of its expected CPU and memory
   when the tester works out whether another test fits. The expectation is near the highest use a run has shown, with
   a margin while few runs are known, and all cases together use half to three quarters of the sum: in a debug run
