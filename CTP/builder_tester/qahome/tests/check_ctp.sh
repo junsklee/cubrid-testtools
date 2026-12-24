@@ -13,6 +13,9 @@
 # Needs what lab.sh needs, a running test database whose broker the containers reach (it listens on all addresses), Docker,
 # and QDR_PACKAGES, QDR_BUILD, QDR_ENGINE (local.env.example). QDR_KEEP=1 keeps the lab.
 set -e
+# Nothing that this script starts gets a descriptor of its caller: a left-over would keep the lock of "flock FILE check_ctp.sh".
+# 255 is bash's own, for this file
+for fd in /proc/$$/fd/*; do fd=${fd##*/}; [ "$fd" -le 2 ] || [ "$fd" = 255 ] || eval "exec $fd>&-"; done
 here=$(cd "$(dirname "$0")" && pwd)
 [ -f "${QDR_LOCAL_ENV:-$here/local.env}" ] && { set -a; . "${QDR_LOCAL_ENV:-$here/local.env}"; set +a; }
 : "${QDR_CTP:?}" "${QDR_DB_URL:?}" "${QDR_PACKAGES:?}" "${QDR_BUILD:?}" "${QDR_ENGINE:?}"
@@ -31,17 +34,17 @@ import=
 cleanup() {
     set +e
     docker rm -f "$node" > /dev/null 2>&1
-    [ -z "$import" ] || kill "$import"
+    [ -z "$import" ] || { kill "$import"; wait "$import"; } 2> /dev/null
     [ ! -f "$lab/.qdr_lab" ] || bash "$here/lab.sh" stop
     [ -n "$QDR_KEEP" ] && echo "kept: $lab" || rm -rf "$lab"
 }
 trap cleanup EXIT
-check() { java -Dfile.encoding=UTF-8 "-Ddb.url=$QDR_DB_URL" ${QDR_ALL:+-Dall=true} "-Dlines=${QDR_LINES:-4}" -cp "$QDR_CTP/common/lib/cubrid_jdbc.jar:$classes" CtpCheck "$@"; }
-compile() { classes=$1; mkdir -p "$1"; javac -nowarn -encoding UTF-8 -cp "$QDR_CTP/common/lib/cubrid_jdbc.jar" -d "$1" "$here"/ctp/CtpCheck.java "$here"/java/Db.java; }
+check=(java -Dfile.encoding=UTF-8 "-Ddb.url=$QDR_DB_URL" ${QDR_ALL:+-Dall=true} "-Dlines=${QDR_LINES:-4}" -cp "$QDR_CTP/common/lib/cubrid_jdbc.jar:$lab/check" CtpCheck)
+compile() { mkdir -p "$lab/check"; javac -nowarn -encoding UTF-8 -cp "$QDR_CTP/common/lib/cubrid_jdbc.jar" -d "$lab/check" "$here"/ctp/CtpCheck.java "$here"/java/Db.java; }
 
 case "$group" in
-    compare) compile "$lab/check"; check compare "$1" "$2" "$here/ctp/known.txt"; exit ;;
-    show) compile "$lab/check"; check show "$1" "$2"; exit ;;
+    compare) compile; "${check[@]}" compare "$1" "$2" "$here/ctp/known.txt"; exit ;;
+    show) compile; "${check[@]}" show "$1" "$2"; exit ;;
 esac
 case "$group" in
     quick) minutes=1 ;;
@@ -52,8 +55,9 @@ esac
 addr=$(ip -4 -o addr show docker0 | awk '{sub("/.*", "", $4); print $4}')
 import_port=${QDR_IMPORT_PORT:-31619}
 bash "$here/lab.sh" make
-compile "$lab/check"
-check import "$import_port" > "$lab/log/import.log" 2>&1 &
+compile
+# java itself, not a function: "$!" must be the process that the trap ends
+"${check[@]}" import "$import_port" > "$lab/log/import.log" 2>&1 < /dev/null &
 import=$!
 bash "$here/lab.sh" start
 bash "$here/ctp/cases.sh" "$lab/tc-src" "$addr:${QDR_COUNTER_PORT:-31618}" "$group" "$@"
@@ -81,15 +85,15 @@ for i in $(seq 600); do image=$(images); [ -z "$image" ] || break; sleep 1; done
 IFS=: read -r _ _ _ db_port db_name _ <<< "$QDR_DB_URL"
 nice docker run --rm --init --name "$node" --memory 4g --memory-swap 4g --cpus 2 --shm-size=2g -v "$QDR_CTP:/in/CTP:ro" -v "$lab/tc-src:/in/tc:ro" \
     -v "$lab/node/conf:/in/conf:ro" -v "$here/ctp:/in/tools:ro" -v "$lab/node/out:/out" -e "DB=$addr:$db_port:$db_name" -e CATEGORY=shell_ctp \
-    -e TIMEOUT=$((minutes * 60)) -e RETRIES=2 -e "HOST_UID=$(id -u)" -e "HOST_GID=$(id -g)" --entrypoint bash "$image" /in/tools/node.sh > "$lab/log/node.log" 2>&1 &
+    -e TIMEOUT=$((minutes * 60)) -e RETRIES=2 -e "HOST_UID=$(id -u)" -e "HOST_GID=$(id -g)" --entrypoint bash "$image" /in/tools/node.sh > "$lab/log/node.log" 2>&1 < /dev/null &
 ctp=$!
 
 rc=0
 run=$lab/ctp/result/shell_docker/$msg
-check finished "$msg" 120 || rc=1
+"${check[@]}" finished "$msg" 120 || rc=1
 grep -E 'runner exit|^\[runner\]' "$run/runner.log" | tail -n 2
 wait "$ctp" || { echo "CTP's side ended with an error:"; tail -n 5 "$lab/log/node.log" "$lab/node/out/ctp.txt"; rc=1; }
 grep -E '^(Not tested|Not run alone|Write given up|Accounting|Outcome|Tester|Left out|Configuration)' "$run/report.txt" || true
 ours=$(sed -n 's/.*shell_main \([0-9][0-9]*\): .* to run, .*/\1/p' "$run/runner.log" | head -n 1)
-check compare "$(tr -d '[:space:]' < "$lab/node/out/logs/current_task_id")" "$ours" "$here/ctp/known.txt" "$lab/log/hub.log" || rc=1
+"${check[@]}" compare "$(tr -d '[:space:]' < "$lab/node/out/logs/current_task_id")" "$ours" "$here/ctp/known.txt" "$lab/log/hub.log" || rc=1
 exit $rc
