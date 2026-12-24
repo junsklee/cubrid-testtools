@@ -189,6 +189,13 @@ else
         if [ -z "$free" ]; then note "data-root $root: free space unknown to $(id -un)"
         elif [ "$free" -ge 200 ]; then ok "data-root $root has $free GB free"
         else miss "200 GB free under Docker's data-root $root (now $free GB): a suite on disk fills more than 100 GB at its start"; fi
+        # Cases make and remove files by the thousand, and each goes through the file system's journal
+        journal=$(xfs_info "$(findmnt -n -o TARGET -T "$root" 2>/dev/null)" 2>/dev/null \
+            | awk '/^log/ {for (i = 1; i <= NF; i++) {if (sub(/^bsize=/, "", $i)) b = $i; if (sub(/^blocks=/, "", $i)) n = $i}} END {if (n) print int(b * n / 1048576)}')
+        if [ "${journal:-64}" -lt 64 ]; then
+            note "the file system under $root has a journal of only $journal MB, as one that was small once and then grown: when many"
+            note "files are made at once, everything on the machine waits for it. Only a new file system has a larger one"
+        elif [ -n "$journal" ]; then ok "the journal of its file system has $journal MB"; fi
     fi
 fi
 

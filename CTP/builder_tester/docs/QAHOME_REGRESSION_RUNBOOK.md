@@ -408,7 +408,8 @@ After a line with `FAILED`, repair the cause and run `undo` again.
 
 ### 3.3 A new tester (8 cores, 16 GB)
 
-The machine: Rocky Linux 8 as func45, one big disk for everything with 200 GB free (Docker's data-root too), 4 GB of
+The machine: Rocky Linux 8 as func45, one big disk for everything with 200 GB free (Docker's data-root too), its XFS
+made at that size (one that is grown from a small image keeps a journal of 10 MB, as func45's; step 2 names it), 4 GB of
 swap, a synchronised clock, Docker, git and the Java 8 JDK (`java-1.8.0-openjdk-devel`). It must reach the Builder's
 network, `192.168.1.91:8080`, `github.com`, Docker Hub once, and `jira.cubrid.org` if crashes are reported from QAHome.
 
@@ -683,7 +684,7 @@ Then look at the failures in QAHome as before. These cases behave differently th
 | `_35_cherry/issue_21654_server_side_loaddb/stat_info` | Passes in release, but checks nothing: it looks at the counters of a load before there are any. The report names it (5.2) |
 | `_06_issues/_24_1h/cbrd_25369`, `_35_cherry/issue_21654_server_side_loaddb/with_dml_1`, `_01_utility/_40_broker/_enhance_b2` | Fail now and then while other cases run beside them, and pass when they run again alone |
 | `_06_issues/_11_2h/bug_bts_5295` | The console says `python: command not found`. It changes nothing: the check that needs `python` (2) looks for an error in the output, where the program never writes one, so it cannot fail on the VMs either |
-| `_06_issues/_26_2h/cbrd_26777`, `cbrd_27831` | Four checks more in debug than on the VMs: there the group may write to `$CUBRID/conf`, and these checks are left out |
+| `_06_issues/_26_2h/cbrd_26777`, `cbrd_27831` | Four checks more in debug than on the VMs: there the group may write to `$CUBRID` itself (mode 0775), and the cases leave these checks out. With that mode they do so here too |
 
 ---
 
