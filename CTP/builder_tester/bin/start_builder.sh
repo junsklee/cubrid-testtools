@@ -45,6 +45,13 @@ if [ -f "$PID_FILE" ]; then
   fi
 fi
 
+# The Builder compiles commits with this token. A login shell has it from the profile; ssh HOST 'command', cron and
+# sudo -u do not, and then the Builder looks healthy until the first request for a commit fails.
+if [ -z "${GITHUB_TOKEN:-}" ]; then
+  echo "Warning: GITHUB_TOKEN is not set: every request for a commit that the Builder has to compile will end with \"Build failed\"." >&2
+  echo "         Start the Builder from a login shell of its account (bash -lc '...' over ssh)." >&2
+fi
+
 # Start in background
 # UTF-8 regardless of the login locale: under LC_ALL=en_US the JVM default is ISO-8859-1,
 # which mangles non-Latin-1 text (Korean in custom scripts, test output) in files and HTTP bodies.

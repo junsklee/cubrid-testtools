@@ -281,6 +281,11 @@ testers                           tester :8090 on func45                        
 The Builder and the tester on func45 also serve the developers. Stop them only when nothing runs (3.2, step 4), and tell
 the developers first.
 
+Start them only from a **login shell** of `jun2`: log in by SSH and type the command, or `ssh jun2@192.168.2.154 "bash -lc '...'"`.
+Its `.bash_profile` sets `GITHUB_TOKEN`. Without the token the regression runs as always and every check of 1.1 is good,
+but each developer's request for a commit that the Builder has to compile ends with `Build failed`. This happened on
+24 December 2026.
+
 ---
 
 ## 3. Deploy
@@ -363,7 +368,10 @@ cat CTP/builder_tester/build/com/navercorp/cubridqa/builder/build_stamp.properti
 ```
 curl -s http://127.0.0.1:8089/status | jq -c '[(.activeTasks | length), .queuedRequests]'   # good: [0,0]
 cd CTP/builder_tester/bin && bash stop_tester.sh && bash stop_builder.sh && bash start_builder.sh && bash start_tester.sh
+tr '\0' '\n' < /proc/$(cat builder.pid)/environ | grep -c '^GITHUB_TOKEN=.'                  # good: 1
 ```
+
+`0`: this was not a login shell (2). Log in again and repeat the step.
 
 Good: `Builder started (pid ...)` and `Tester started (pid ...)`. These lines also come when the program ends a second
 later, so look once more after 20 seconds with the tester check of 1.1. Good: `healthy`, the fingerprint of step 3, and
@@ -1078,7 +1086,7 @@ then also 8.
 | Machine | Do this |
 |---|---|
 | Controller | `bash ~/start_test.sh`. A run that was going on continues |
-| func45 | As `jun2`: `cd ~/cubrid-testtools/CTP/builder_tester/bin && bash start_builder.sh && bash start_tester.sh`. They do not start by themselves. Then the check of 1.1 |
+| func45 | Log in as `jun2` (a login shell, 2): `cd ~/cubrid-testtools/CTP/builder_tester/bin && bash start_builder.sh && bash start_tester.sh`. They do not start by themselves. Good: no `Warning: GITHUB_TOKEN is not set`. Then the check of 1.1 |
 | New tester | It starts by itself after a minute (3.3). Check it from func45 (1.1) |
 
 ---
@@ -1101,12 +1109,12 @@ Most outages need nothing from you but the repair. The run waits, and goes on by
 
 ### 7.1 The Builder
 
-On func45, as `jun2`:
+On func45, logged in as `jun2` (a login shell, 2):
 
 ```
 cd ~/cubrid-testtools/CTP/builder_tester/bin
 tail -n 50 builder_output.log
-bash start_builder.sh
+bash start_builder.sh                                             # good: no warning about GITHUB_TOKEN
 curl -s http://127.0.0.1:8089/status | jq .queuedRequests          # good: a number
 ```
 
