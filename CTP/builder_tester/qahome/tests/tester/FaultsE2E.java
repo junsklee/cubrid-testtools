@@ -555,7 +555,7 @@ public class FaultsE2E extends LabClient {
     /** No case ran more often than its verdict needs. */
     static void onceEach() throws Exception {
         Map<String, Integer> expected = new TreeMap<>();
-        for (Map.Entry<String, String> e : HEALTHY.entrySet()) expected.put(e.getKey(), e.getValue().contains("/1/") ? 2 : 1);
+        for (Map.Entry<String, String> e : HEALTHY.entrySet()) expected.put(e.getKey(), 1 + Integer.parseInt(e.getValue().split("/")[1]));   // OK/1/...: repeated once
         check(asked().equals(expected), "no case ran more often than needed: " + asked());
     }
 
