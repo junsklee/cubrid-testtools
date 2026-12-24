@@ -306,9 +306,12 @@ fault** in the answer, and the runner sends the case elsewhere.
   for it, in the console, the result or a log of the case's servers. When less than 40 GB were free at some time, that is
   a fault too. With more room the case ran into a limit of its own, `/dev/shm` for example, and its verdict counts.
 - **The disk's speed** (`DiskProbe`). Every 10 s the tester writes 4 KB to its work directory and waits until
-  the disk has it. Normal is 5 to 60 ms, on the array's worst quarter of an hour 70 to 320 ms.
-  - Median of the last 12 at 200 ms or more: the disk is *slow*. No new regression case starts while 4 or more
-    tests run; tests of others do not wait behind it.
+  the disk has it. Normal is 5 to 60 ms, on the array's worst quarter of an hour 70 to 320 ms, and 200 to 900 ms
+  for minutes while the longest cases of a full run write.
+  - Median of the last 12 at `regression_disk_slow_ms` or more: the disk is *slow*. No new regression case starts while
+    4 or more tests run; tests of others do not wait behind it. The settings in `qahome/conf` say 1,000 ms. The
+    default, 200 ms, cost the first full run on func45 37 of 141 minutes and spared no failure: cases beside
+    slow and beside fast writes failed as rarely and took as long.
   - One write waiting 10 s or more: the disk *hangs*. The tester is unusable meanwhile, and section 4 applies to
     the cases that ran.
 - **Memory.** Regression cases take part in the tester's memory eviction (`shell_evict_mem_avail_floor_mb`):
@@ -552,6 +555,7 @@ Everything stays on the disk; no RAM disk (`scratch=disk`). Skipping a case's ow
 | A case is ended and run again under | 7,168 MB | 3,072 MB |
 | No new case under | 40 GB of free disk | 40 GB |
 | Old crash archives go under | 60 GB of free disk | 60 GB |
+| The disk counts as slow from | 1,000 ms for a synced 4 KB write | 1,000 ms |
 
 All testers name the same test image by its content (`docker_test_image=cubridci/cubridci@sha256:...`): the tag moves, and
 every start of a tester pulls it. A case's answer names its image, and the run's report says when they differ.

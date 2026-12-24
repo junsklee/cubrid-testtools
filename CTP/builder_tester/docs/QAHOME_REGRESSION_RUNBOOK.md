@@ -24,13 +24,13 @@ This text describes the state after the switch from the regression VMs. Messages
 | Word | Meaning |
 |---|---|
 | Run | One test of one build in one category: `shell` (release build) or `shell_debug` (debug build). One queue message makes one run |
-| Message id | The name of a run, like `261224-003404-845-000001`. It is in every mail and names the run's directory |
+| Message id | The name of a run, like `261224-121427-845-000001`. It is in every mail and names the run's directory |
 | Controller | The account that takes the messages: `shell_ctrl@192.168.1.104`, with CTP in `~/CTP` |
 | Consumer | CTP's `start_consumer.sh` on the controller. It starts one runner for each message |
 | Runner | The Java program that does one run. It lists the cases, gives them to the Builder and writes the results to QAHome |
 | Builder | The scheduler of builder-tester, port 8089 on func45 (192.168.2.154). Its page for people is `http://192.168.2.154:8091` |
 | Tester | The program that runs cases in containers, port 8090: one on func45, one on each new machine |
-| Request | A list of cases that the runner gives to the Builder, like `req_20261224_003412_e3d5`. A run makes several, one after the other |
+| Request | A list of cases that the runner gives to the Builder, like `req_20261224_121439_d742`. A run makes several, one after the other |
 | System fault | A case ended without a result that can be trusted, because of a machine: disk full, container killed, tester gone. It is not a failure. The case runs again, on another tester if there is one |
 | Not tested | A case that met a system fault at least four times, or that no tester could run for two hours. It has no row in QAHome, and the run's test rate stays under 100% |
 | Alone | A failed case runs once more, with little else on the tester. The second result counts |
@@ -238,6 +238,7 @@ While cases are open, `runtime.log` gets a `progress:` line every 5 minutes. `SU
 | `DONE` grows | It works | Wait. The usual times are in 4.1 |
 | `the request waits for others in the Builder's queue` | A developer's full suite is first, because only one big request runs at a time. Or developers' requests have all places (`atOnce` in `/status`, 1.1) | Wait. The Builder's page shows which requests run and how far they are, but not whose they are: if it takes too long, ask the developers. After 24 hours the run gives up its open cases; no mail comes before |
 | `in flight N`, `DONE` stays the same | A few long cases are left | Wait. A case ends after 90 minutes at the latest |
+| `DONE` grows slowly, and a tester runs fewer cases than it may | Its disk is slow, and it holds back new cases until fewer than 4 run: `[DiskProbe]` in its log (5.8) | Wait. In every run: `regression_disk_slow_ms` in its settings (1000 in `qahome/conf`; without the line 200, too low for cases on the disk) |
 | `ALONE=N` goes down slowly | Failed cases run one at a time on each tester | Wait. It ends after 4 hours at the latest; time in which they wait for a slow disk counts, too |
 | `writes waiting N (...)`, N grows | QAHome's database does not take the rows | 7.4 |
 | `waiting for ...` | Something is missing at the start or the end of the run | Section 7 |
@@ -604,32 +605,34 @@ The producer sends two messages for a daily build, `shell_debug` first, then `sh
 run goes through these steps, all in `runtime.log`:
 
 ```
-[run_shell_docker] 2026-12-24 00:34:12 message 261224-003404-845-000001 build 11.5.0.3390-d0cfb4d shell continue=NO
-2026-12-24 00:34:12 [runner] runner <commit>, run of build 11.5.0.3390-d0cfb4d (shell, release), message 261224-003404-845-000001, ...
-2026-12-24 00:34:12 [runner] testers: using [192.168.2.154:8090]
-2026-12-24 00:34:12 [runner] plan: 3835 cases to run, 21 skipped by macro, 97 by the list; CTP <commit>
-2026-12-24 00:34:12 [runner] shell_main 51422: 3835 to run, 21 skipped by macro, 97 by the list
-2026-12-24 00:34:13 [runner] request req_20261224_003412_e3d5: 3835 cases in the suite on [192.168.2.154:8090]
-2026-12-24 00:39:13 [runner] progress: {SUITE=3801, ALONE=0, DONE=34, NOT_TESTED=0}, in flight 3801, writes waiting 0
+[run_shell_docker] 2026-12-24 12:14:35 message 261224-121427-845-000001 build 11.5.0.3390-d0cfb4d shell continue=NO
+2026-12-24 12:14:35 [runner] runner 67fe27a888, run of build 11.5.0.3390-d0cfb4d (shell, release), message 261224-121427-845-000001, ...
+2026-12-24 12:14:35 [runner] testers: using [192.168.2.154:8090]
+2026-12-24 12:14:38 [runner] plan: 3836 cases to run, 21 skipped by macro, 97 by the list; CTP df75ed59d03fbf3dfe59cd93401b011623a3f960
+2026-12-24 12:14:39 [runner] shell_main 50905: 3836 to run, 21 skipped by macro, 97 by the list
+2026-12-24 12:14:39 [runner] request req_20261224_121439_d742: 3836 cases in the suite on [192.168.2.154:8090]
+2026-12-24 12:14:39 [runner] progress: {SUITE=3836, ALONE=0, DONE=0, NOT_TESTED=0}, in flight 3836, writes waiting 0
+2026-12-24 12:19:49 [runner] progress: {SUITE=3817, ALONE=0, DONE=19, NOT_TESTED=0}, in flight 3817, writes waiting 0
 ...
-2026-12-24 05:36:31 [runner] request req_20261224_003412_e3d5 (SUITE) ended done; {SUITE=0, ALONE=14, DONE=3821, NOT_TESTED=0}
-2026-12-24 05:36:31 [runner] request req_20261224_053631_adf1: 14 cases alone on [192.168.2.154:8090]
-2026-12-24 05:57:36 [runner] every case has its end: {SUITE=0, ALONE=0, DONE=3835, NOT_TESTED=0}; writing what is left (1)
-2026-12-24 05:57:36 [runner] rows: 3828 passed, 7 failed, 118 skipped, 0 duplicate rows; shell_main: 3835 planned, 3828 passed, 7 failed
-2026-12-24 05:57:36 [runner] import http://192.168.1.86:8080/qaresult/shellImportAction.nhn?main_id=51422: HTTP 200 [Success] Data Import Complete! srcId=51422
+2026-12-24 14:35:59 [runner] request req_20261224_121439_d742 (SUITE) ended done; {SUITE=0, ALONE=4, DONE=3832, NOT_TESTED=0}
+2026-12-24 14:35:59 [runner] request req_20261224_143559_d247: 4 cases alone on [192.168.2.154:8090]
+2026-12-24 14:50:51 [runner] every case has its end: {SUITE=0, ALONE=0, DONE=3836, NOT_TESTED=0}; writing what is left (1)
+2026-12-24 14:50:52 [runner] rows: 3834 passed, 2 failed, 118 skipped, 0 duplicate rows; shell_main: 3836 planned, 3834 passed, 2 failed
+2026-12-24 14:50:54 [runner] import http://192.168.1.86:8080/qaresult/shellImportAction.nhn?main_id=50905: HTTP 200 [Success] Data Import Complete! srcId=50905
 [runner] IMPORTED (exit 0)
-[run_shell_docker] 2026-12-24 05:57:36 runner exit 0
+[run_shell_docker] 2026-12-24 14:50:54 runner exit 0
 ```
 
-(The lines are real ones from a small test run. The numbers and times are made up to look like a full run.)
+(From the first full run on func45. It was started by hand and wrote to a test QAHome; the message number and the import
+address are written here as in a daily run.)
 
 The first `[runner]` line ends with `CUBRID's settings {...}`: the `default.` lines of 3.1, which every case gets.
 QAHome shows the results as they come, the first about 15 seconds after the start. The failure page is there after the
 import.
 
 The case numbers depend on the testcases of the build. On 11 December 2026 there were 3,953 cases: 3,835 run, 21 are
-left out by their `LINUX_NOT_SUPPORTED` line and 97 by the exclusion list. 88 of these 97 are `shell/_25_unstable`
-(`extra_excludes`). Some VM runs had them, others left them out by the live settings.
+left out by their `LINUX_NOT_SUPPORTED` line and 97 by the exclusion list; the run above has one new case more. 88 of these
+97 are `shell/_25_unstable` (`extra_excludes`). Some VM runs had them, others left them out by the live settings.
 
 **How long it takes.** To be filled in from round 2:
 
@@ -657,12 +660,12 @@ for d in $(ls -td ~/CTP/result/shell_docker/[0-9]*/ | head -n 2); do echo "== $d
 Good, for both runs of the day:
 
 ```
-Run build 11.5.0.3390-d0cfb4d (shell, release), message 261224-003404-845-000001, testcases develop@5798c16a57, ...
+Run build 11.5.0.3390-d0cfb4d (shell, release), message 261224-121427-845-000001, testcases develop@85b418ba56, ...
 Outcome: IMPORTED (exit 0)
-shell_main: 51422
-Planned: 3835 to run, 21 skipped by macro, 97 by the list
-CTP: <commit>
-Phases: {SUITE=0, ALONE=0, DONE=3835, NOT_TESTED=0}
+shell_main: 50905
+Planned: 3836 to run, 21 skipped by macro, 97 by the list
+CTP: df75ed59d03fbf3dfe59cd93401b011623a3f960
+Phases: {SUITE=0, ALONE=0, DONE=3836, NOT_TESTED=0}
 Not tested: 0
 ```
 
@@ -725,7 +728,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `Tester ...: crash archives are not kept there (...)` * | The tester cannot write to `ERROR_BACKUP` | The same |
 | `Tester ...: QAHome may not find its crash archives (...)` * | The address in the crash links is wrong | `regression_ssh_host` in the tester's settings (3.3), then restart the tester |
 | `Left out ...: ...` * | This tester got no cases at the last look: it does not answer, its disk hangs or is full, or it runs old code | 7.2 |
-| `Disk of ...: slow at N of K looks; ...` | How often the disk was slow. -1 ms: not measured yet | Slow at more than a quarter of the looks: tell the owner of the storage |
+| `Disk of ...: slow at N of K looks; ...` | How often the disk was slow. -1 ms: not measured yet | Slow at more than a quarter of the looks: `regression_disk_slow_ms` must be 1000 in the tester's settings. If it is, tell the owner of the storage |
 | `Failed cases waited ... for a tester whose disk is not slow` | 30 minutes at most | |
 | `Write given up: ...` * | The database refused a row for good | Give the line to the developers of builder-tester. QAHome lacks this row |
 | `Accounting problem: ...` * | Rows are missing in QAHome's database, also after two more starts | The same. The run was imported without them |
@@ -750,7 +753,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `earlier run ...: ...` | Tidying up did not work; the text says why. Often a file that somebody put into the directory | Remove that file |
 | `testers: using ...; left out: ...`, `testers: none usable; left out: ...` | The testers of this run | Left out: 7.2 |
 | `tester ...: core files are not found there ...` | As in the report | 3.2, step 5 |
-| `tester ...: its disk is slow (a synced 4 KB write takes N ms)`, `... fast enough again ...` | Normal is 5 to 60 ms, slow is 200 ms and more | Often: tell the owner of the storage |
+| `tester ...: its disk is slow (a synced 4 KB write takes N ms)`, `... fast enough again ...` | Normal is 5 to 60 ms, and 200 to 900 ms while the longest cases write. Slow is `regression_disk_slow_ms` and more, 1000 in `qahome/conf` | Often: tell the owner of the storage |
 | `waiting for a usable tester: ...` | 120 minutes, then the runner stops and is started again (1.3) | 7.2 |
 | `waiting for the other testers: ...` | 10 minutes at most, then the run starts without them | 7.2 |
 | `waiting for the package: ...` | `HTTP 404`: ten minutes, then the run ends (1.5). Else 120 minutes, then as above | 7.6 |
