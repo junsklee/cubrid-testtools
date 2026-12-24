@@ -49,6 +49,8 @@ public class Builder {
     private final int maxConcurrentBulkRequests;
     // Running requests that count as bulk (isBulkRequest)
     private final Set<String> bulkTasks = ConcurrentHashMap.newKeySet();
+    // Running requests of QAHome's regression: they last hours and take no place of the others (canStartLocked)
+    private final Set<String> regressionTasks = ConcurrentHashMap.newKeySet();
     // Log rotation and stale-container cleanup, off the request path and one at a time (see
     // scheduleHousekeeping)
     private final ExecutorService housekeeping = Executors.newSingleThreadExecutor(r -> {
@@ -105,7 +107,7 @@ public class Builder {
         }
         this.maxConcurrentRequests = config.getMaxConcurrentRequests();
         this.maxConcurrentBulkRequests = config.getMaxConcurrentBulkRequests();
-        this.buildExecutor = Executors.newFixedThreadPool(maxConcurrentRequests);
+        this.buildExecutor = Executors.newFixedThreadPool(2 * maxConcurrentRequests);   // the regression's places beside the others'
         this.activeTasks = new ConcurrentHashMap<>();
         this.pendingRequests = new LinkedBlockingQueue<>();
         this.dockerManager = new DockerBuildManager(config);
@@ -566,9 +568,9 @@ public class Builder {
                         // Calculate queue position (1-based)
                         int queuePosition = pendingRequests.size();
 
-                        logger.info(String.format("[%s] Build request queued at position %d (running: %d/%d, bulk %d/%d)",
-                            requestId, queuePosition, activeTasks.size(), maxConcurrentRequests,
-                            bulkTasks.size(), maxConcurrentBulkRequests));
+                        logger.info(String.format("[%s] Build request queued at position %d (running: %d/%d, regression %d, bulk %d/%d)",
+                            requestId, queuePosition, activeTasks.size() - regressionTasks.size(), maxConcurrentRequests,
+                            regressionTasks.size(), bulkTasks.size(), maxConcurrentBulkRequests));
 
                         JSONObject response = new JSONObject()
                             .put("status", "queued")
@@ -628,6 +630,7 @@ public class Builder {
         if (regression != null) {
             task.setRegression(regression);
             regression.started();
+            regressionTasks.add(taskId);
         }
         activeTasks.put(taskId, task);
         if (isBulkRequest(request)) {
@@ -645,6 +648,7 @@ public class Builder {
                 synchronized (taskDispatchLock) {
                     activeTasks.remove(taskId);
                     bulkTasks.remove(taskId);
+                    regressionTasks.remove(taskId);
                 }
                 if (task.isCancelRequested() && task.shouldDeleteLogsOnCancel()) {
                     logRotationManager.deleteRequestLogDir(taskId);
@@ -2352,10 +2356,13 @@ public class Builder {
 
     /**
      * Whether a request may start now: fewer than max_concurrent_requests run, and for a bulk
-     * request fewer than max_concurrent_bulk_requests bulk ones. Called holding taskDispatchLock.
+     * request fewer than max_concurrent_bulk_requests bulk ones. QAHome's regression is counted by
+     * itself: its request runs for hours, and beside it the others keep all their places.
+     * Called holding taskDispatchLock.
      */
     private boolean canStartLocked(String taskId, JSONObject request) {
-        if (activeTasks.size() >= maxConcurrentRequests) {
+        int running = regressions.get(taskId) != null ? regressionTasks.size() : activeTasks.size() - regressionTasks.size();
+        if (running >= maxConcurrentRequests) {
             return false;
         }
         return !isBulkRequest(request) || bulkTasks.size() < maxConcurrentBulkRequests;
@@ -2443,6 +2450,8 @@ public class Builder {
                 } catch (Exception e) {
                     logger.log(Level.SEVERE, String.format("[%s] Error processing queued request", taskId), e);
                     activeTasks.remove(taskId);
+                    bulkTasks.remove(taskId);
+                    regressionTasks.remove(taskId);
                     // Continue loop to try next queued request
                 }
             }

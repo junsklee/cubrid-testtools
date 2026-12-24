@@ -236,7 +236,7 @@ While cases are open, `runtime.log` gets a `progress:` line every 5 minutes. `SU
 | You see | It means | Do this |
 |---|---|---|
 | `DONE` grows | It works | Wait. The usual times are in 4.1 |
-| `the request waits for others in the Builder's queue` | A developer's full suite is first, because only one big request runs at a time. Or developers' requests have all places (`atOnce` in `/status`, 1.1) | Wait. The Builder's page shows which requests run and how far they are, but not whose they are: if it takes too long, ask the developers. After 24 hours the run gives up its open cases; no mail comes before |
+| `the request waits for others in the Builder's queue` | A developer's full suite is first, because only one big request runs at a time. Small requests do not hold the run up, nor the run them | Wait. The Builder's page shows which requests run and how far they are, but not whose they are: if it takes too long, ask the developers. After 24 hours the run gives up its open cases; no mail comes before |
 | `in flight N`, `DONE` stays the same | A few long cases are left | Wait. A case ends after 90 minutes at the latest |
 | `DONE` grows slowly, and a tester runs fewer cases than it may | Its disk is slow, and it holds back new cases until fewer than 4 run: `[DiskProbe]` in its log (5.8) | Wait. In every run: `regression_disk_slow_ms` in its settings (1000 in `qahome/conf`; without the line 200, too low for cases on the disk) |
 | `ALONE=N` goes down slowly | Failed cases run one at a time on each tester | Wait. It ends after 4 hours at the latest; time in which they wait for a slow disk counts, too |
@@ -1295,8 +1295,7 @@ Only the reruns change: they now run on the VMs again, also those of builds that
 - **While failed cases run alone, a tester takes at most 4 tests in all.** On func45 the developers feel that. The same
   holds for reruns.
 - **One big request at a time.** A developer's request with 1,000 cases or more and the regression wait for each other.
-  With more testers, `max_concurrent_bulk_requests` in the Builder's settings can go to 2. The run also takes one of the
-  Builder's four places for requests.
+  With more testers, `max_concurrent_bulk_requests` in the Builder's settings can go to 2.
 - **Processes killed for memory are counted for the whole machine.** Somebody else's container that runs out of memory
   makes our cases run again.
 - **A run is imported once.** What was not tested stays untested in this run.

@@ -29,7 +29,8 @@ import java.util.stream.Stream;
 /**
  * Which queued request the Builder starts when several may run at once: up to
  * max_concurrent_requests, at most max_concurrent_bulk_requests bulk ones, and a bulk request
- * waiting for its turn does not hold up small requests queued behind it.
+ * waiting for its turn does not hold up small requests queued behind it. QAHome's regression takes
+ * no place of the others.
  */
 public class ConcurrentAdmissionTest {
 
@@ -76,6 +77,7 @@ public class ConcurrentAdmissionTest {
             Builder builder = bareBuilder(root, 2, 1, 10);
             bulkRule(builder);
             queueSkipsWaitingBulk(builder);
+            regressionHasItsOwnPlaces(bareBuilder(root, 2, 1, 10));
         } finally {
             try (Stream<Path> paths = Files.walk(root)) {
                 paths.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(File::delete);
@@ -128,6 +130,64 @@ public class ConcurrentAdmissionTest {
         check(queue.size() == 1 && "req_20261216_100300_sma2".equals(queue.peek().getRequestId()), "the second small one waits for a slot");
     }
 
+    /** QAHome's regression runs for hours: beside it the others keep all their places, and theirs are none of its. */
+    @SuppressWarnings("unchecked")
+    private static void regressionHasItsOwnPlaces(Builder builder) throws Exception {
+        Map<String, BuilderTask> active = (Map<String, BuilderTask>) field(builder, "activeTasks");
+        Set<String> bulk = (Set<String>) field(builder, "bulkTasks");
+        Set<String> regression = (Set<String>) field(builder, "regressionTasks");
+        LinkedBlockingQueue<QueuedBuildRequest> queue = (LinkedBlockingQueue<QueuedBuildRequest>) field(builder, "pendingRequests");
+        HoldingExecutor executor = (HoldingExecutor) field(builder, "buildExecutor");
+
+        // The regression runs; two requests of developers get both of their places, a third waits
+        send(builder, "req_20261224_121439_d742", regression("suite", 500));
+        invoke(builder, "processNextQueuedRequest");
+        check(regression.contains("req_20261224_121439_d742") && bulk.contains("req_20261224_121439_d742"),
+            "the regression's suite runs, and it is a bulk request");
+        for (String id : new String[]{"req_20261224_153225_5169", "req_20261224_153225_a249", "req_20261224_153225_dd1f"}) {
+            send(builder, id, request(1, 1));
+        }
+        invoke(builder, "processNextQueuedRequest");
+        check(active.containsKey("req_20261224_153225_5169") && active.containsKey("req_20261224_153225_a249"),
+            "max_concurrent_requests=2: two small requests run beside the regression");
+        check(active.size() == 3 && queue.size() == 1 && "req_20261224_153225_dd1f".equals(queue.peek().getRequestId()),
+            "the third small request waits: the regression's places are not for the others");
+
+        // A full suite still waits until the regression's is over
+        queue.clear();
+        active.remove("req_20261224_153225_5169");
+        send(builder, "req_20261224_153300_full", request(500, 1));
+        invoke(builder, "processNextQueuedRequest");
+        check(!active.containsKey("req_20261224_153300_full"), "a full suite waits for the bulk place that the regression holds");
+
+        // The suite ends as the Builder ends it (cancelled, so it does nothing else): its places are free, the full suite starts
+        active.get("req_20261224_121439_d742").requestCancel(false);
+        executor.held.get(0).run();
+        check(!active.containsKey("req_20261224_121439_d742") && regression.isEmpty(), "a regression request that ended holds no place");
+        check(active.containsKey("req_20261224_153300_full"), "then the full suite starts");
+
+        // Both places of the others are taken: the regression's failed cases, a small request, start all the same
+        check(active.size() == 2, "both places of the others are taken");
+        send(builder, "req_20261224_143559_d247", regression("alone", 4));
+        invoke(builder, "processNextQueuedRequest");
+        check(active.containsKey("req_20261224_143559_d247") && queue.isEmpty(), "the regression starts beside them");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void send(Builder builder, String id, JSONObject request) throws Exception {
+        if (request.has("regression")) {
+            ((com.navercorp.cubridqa.builder.regression.RegressionRequests) field(builder, "regressions")).take(id, request);
+        }
+        ((LinkedBlockingQueue<QueuedBuildRequest>) field(builder, "pendingRequests")).offer(new QueuedBuildRequest(id, request));
+    }
+
+    private static JSONObject regression(String key, int cases) {
+        return new JSONObject().put("tests", cases(cases)).put("officialBuilds", new JSONArray().put("11.5.0.3390-d0cfb4d"))
+            .put("callbackUrl", "http://127.0.0.1:1/cb")
+            .put("regression", new JSONObject().put("run", "261224-121427-845-000001").put("key", key)
+                .put("packageUrl", "http://127.0.0.1:1/CUBRID-11.5.0.3390-d0cfb4d-Linux.x86_64-debug.tar.gz"));
+    }
+
     private static JSONObject request(int cases, int commits) {
         JSONArray c = new JSONArray();
         for (int i = 0; i < commits; i++) {
@@ -163,6 +223,7 @@ public class ConcurrentAdmissionTest {
         setField(builder, "pendingRequests", new LinkedBlockingQueue<QueuedBuildRequest>());
         setField(builder, "taskDispatchLock", new Object());
         setField(builder, "bulkTasks", ConcurrentHashMap.newKeySet());
+        setField(builder, "regressionTasks", ConcurrentHashMap.newKeySet());
         setField(builder, "maxConcurrentRequests", config.getMaxConcurrentRequests());
         setField(builder, "maxConcurrentBulkRequests", config.getMaxConcurrentBulkRequests());
         setField(builder, "buildExecutor", new HoldingExecutor());

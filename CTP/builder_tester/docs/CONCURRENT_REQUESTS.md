@@ -27,7 +27,9 @@ mostly does is run tests, and the testers can run tests from several requests at
    before. At most `max_concurrent_bulk_requests` of them may be bulk requests: the full SQL
    suite, or at least `bulk_request_min_cases` test executions (cases × builds). A bulk request
    waiting for its turn does not hold up the small requests queued behind it. Otherwise the queue
-   keeps arrival order.
+   keeps arrival order. Requests of QAHome's regression (`QAHOME_REGRESSION.md`) are counted by
+   themselves, up to the same number: one of them runs for hours and must not take a place from the
+   others. As bulk requests they count like any other.
 2. **One compile at a time** (`BuildGate`), whichever request asks, including `/build-single`.
    A request that needs a compile waits for its turn, and once the gate is held it looks for the
    package again: if another request built the same commit while it waited, that package is used.

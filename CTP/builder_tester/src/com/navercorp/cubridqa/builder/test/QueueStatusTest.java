@@ -112,6 +112,7 @@ public class QueueStatusTest {
         setField(builder, "pendingRequests", new LinkedBlockingQueue<QueuedBuildRequest>());
         setField(builder, "taskDispatchLock", new Object());
         setField(builder, "bulkTasks", ConcurrentHashMap.newKeySet());
+        setField(builder, "regressionTasks", ConcurrentHashMap.newKeySet());
         setField(builder, "maxConcurrentRequests", 1);
         setField(builder, "maxConcurrentBulkRequests", 1);
         LogConfig logConfig = new LogConfig(10, 10, logRoot.toString(), true);
