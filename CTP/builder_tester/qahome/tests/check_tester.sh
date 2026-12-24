@@ -121,7 +121,8 @@ case "$mode" in
             '(while pgrep -x cub_server > /dev/null; do sleep 0.1; done; mv $CUBRID/held.* $CUBRID/core.4711) &' 'echo now hanging' 'sleep 600'
         put qdr_dots '(while :; do printf .; sleep 0.01; done) &' write_ok
         c() { echo "shell/_qdr/$1/cases/$1.sh"; }
-        run 18991 "$work/tc" "$image" 1 cut $(c qdr_stop) > "$work/second.log" 2>&1 &
+        # this one's archive has to be written to its end: the usual limits, not the one minute of the others
+        (finish=; run 18991 "$work/tc" "$image" 1 cut $(c qdr_stop)) > "$work/second.log" 2>&1 &
         rc=0
         run 18990 "$work/tc" "$image" 10 cut $(for n in gone_after gone_inside gone_start killed_check excluded dots gdb gdb_excludes; do c qdr_$n; done) || rc=1
         wait $! || rc=1
