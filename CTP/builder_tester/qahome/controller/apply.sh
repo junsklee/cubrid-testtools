@@ -7,12 +7,13 @@
 #   common/ext/run_rerun.sh           re-runs of such a queue go to rerun_shell_docker.sh
 #
 # Run again it changes nothing more. It stops when one of these places does not look as expected: nothing is changed then.
-# Nothing of CTP's own behaviour changes for the other queues. --conf CONF: copied to conf/shell_docker.conf.
+# Nothing of CTP's own behaviour changes for the other queues. --conf CONF: copied to conf/shell_docker.conf. Without it a
+# conf/shell_docker.conf that is there stays as it is, and the values in it that differ from this version's template are named.
 set -e
 [ "$1" != "--conf" ] || [ $# -lt 3 ] || { own_conf=$(readlink -m "$2"); shift 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 src=$(cd "$here/../../.." && pwd)            # this tree's CTP
-[ $# -eq 1 ] && [ -d "$1" ] || { sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 2; }
+[ $# -eq 1 ] && [ -d "$1" ] || { sed -n '2,/^set -e/s/^# \{0,1\}//p' "$0"; exit 2; }
 ctp=$(cd "$1" && pwd)
 consumer=$ctp/common/script/start_consumer.sh
 rerun=$ctp/common/ext/run_rerun.sh
@@ -56,6 +57,23 @@ if [ -n "$own_conf" ]; then
 elif [ ! -f "$ctp/conf/shell_docker.conf" ]; then
     install -m 600 "$here/../conf/shell_docker.conf" "$ctp/conf/shell_docker.conf"
     echo "conf/shell_docker.conf is the template: fill it in (QAHome's database, import URL, owner, testers)"
+else
+    # The template leaves the lines of the site empty (the password is one of them): those are not shown
+    other=$(awk '
+        /^[ \t]*[#!]/ || !/=/ { next }
+        { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v) }
+        FNR == NR { if (!(k in template)) order[++n] = k; template[k] = v; next }
+        { own[k] = v }
+        END { for (i = 1; i <= n; i++) { k = order[i]
+            if (template[k] != "" && own[k] != template[k] && k !~ /^(builder_url|testers)$/)
+                print "  " k ": " (own[k] == "" ? "not set" : own[k]) ", the template has " template[k] } }
+        ' "$here/../conf/shell_docker.conf" "$ctp/conf/shell_docker.conf")
+    if [ -n "$other" ]; then
+        echo "conf/shell_docker.conf stays as it is. Where it differs from this version's template:"
+        echo "$other"
+    else
+        echo "conf/shell_docker.conf stays as it is, with the values of this version's template"
+    fi
 fi
 bash -n "$consumer" && bash -n "$rerun" && bash -n "$ctp/common/ext/run_shell_docker.sh" && bash -n "$ctp/common/ext/rerun/rerun_shell_docker.sh"
 echo "applied to $ctp"

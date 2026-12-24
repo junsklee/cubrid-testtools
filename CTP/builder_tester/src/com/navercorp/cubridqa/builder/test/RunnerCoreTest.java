@@ -331,6 +331,20 @@ public class RunnerCoreTest {
             }
             check(failedRuns == (int) c[1], "repeats of the plan " + c[0] + ": " + failedRuns);
         }
+        // the same for a timeout. An old run repeated it once, and the settings of today never do; a re-run never did
+        for (Object[] c : new Object[][] {{new Judge.Rules(4, 2, false), null, 1}, {new Judge.Rules(4, 2, false), new Judge.Rules(4, 2, false).toJson(), 0},
+                {new Judge.Rules(4, 2, false), new Judge.Rules(4, 2, true).toJson(), 1}, {Judge.Rules.once(4), null, 0}}) {
+            RunState st = new RunState(new Judge((Judge.Rules) c[0]));
+            st.apply(new JSONObject().put("e", "plan").put("tcCommit", "abc").put("run", new JSONArray(Arrays.asList(T))).put("rules", c[1]), 0);
+            List<Judge.Decision> first = st.apply(new JSONObject().put("e", "entry").put("taskId", "r").put("n", 1).put("testers", 1)
+                .put("entry", ran("x : NOK\n", true).put("test", T)), 1);
+            boolean again = first.get(0).action == Judge.Action.FAILED_RUN;
+            check(again == ((int) c[2] == 1) && again != st.finished(), "a timeout with the plan " + c[1] + ": " + first);
+            if (!again) continue;
+            List<Judge.Decision> second = st.apply(new JSONObject().put("e", "entry").put("taskId", "r").put("n", 2).put("testers", 1)
+                .put("entry", ran("x : OK\n", false).put("test", T)), 2);
+            check(second.get(0).action == Judge.Action.RECORD && second.get(0).at == 2 && second.get(0).retryCount == 1, "... and its pass alone counts: " + second);
+        }
 
         // A request that ends without results gives its cases back, without counting a try
         String other = "shell/_x/b/cases/b.sh";

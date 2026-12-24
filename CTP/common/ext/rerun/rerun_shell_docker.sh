@@ -5,7 +5,8 @@
 # rerun_shell.sh when the queue's exec is run_shell_docker. rerun_common.sh has the contract and the helpers.
 #
 # How the subset runs:
-#   1. the configuration is the daily run's, conf/shell_docker.conf (Builder, testers, case environment, timeouts);
+#   1. the configuration is the daily run's, conf/shell_docker.conf (Builder, testers, case environment, timeouts),
+#      without the parameters of CUBRID that this build does not know;
 #   2. the testcase commit is the one of the message's TC_PIN_*, for a pull request or a fix the one QAHome pinned.
 #      The Builder runs exactly this commit. A fix's files are written over it in each case's own container;
 #   3. qahome_runner.jar (rerun CONF DIR) gives every case one run, at low load, and one verdict: PASS or FAIL only
@@ -19,7 +20,7 @@
 # cases by name and wants to know how each of them ends.
 
 function rerun_shell_docker() {
-    local conf jar java heap sha map run dir log id sce name digest where limit began left try rc
+    local conf settings strip jar java heap sha map run dir log id sce name digest where limit began left try rc
     rerun_init shell_docker
     rerun_precheck_message || return 0
     case "$BUILD_SCENARIOS" in
@@ -32,6 +33,14 @@ function rerun_shell_docker() {
         return 0
     fi
     rerun_secrets_from_conf "$conf"
+    # as run_shell_docker.sh and rerun_shell.sh: a server does not start with a parameter that is newer than its version.
+    # run_rerun.sh removes the copy with this directory
+    settings=$conf
+    strip=$CTP_HOME/common/script/strip_unsupported_conf_params
+    if [ -f "$strip" ] && (umask 077; cp -f "$conf" "$RERUN_FAM_WORK/shell_docker.conf"); then
+        settings=$RERUN_FAM_WORK/shell_docker.conf
+        bash "$strip" "$settings" "$BUILD_ID"
+    fi
     jar=$(rerun_conf_get "$conf" runner_jar)
     jar=${jar:-$CTP_HOME/common/lib/qahome_runner.jar}
     if [ ! -f "$jar" ]; then
@@ -100,7 +109,7 @@ function rerun_shell_docker() {
             "CTP_HOME=$CTP_HOME" TC_PIN_ERROR= "TC_PIN_BRANCH=$RERUN_BRANCH" "TC_PIN_CUBRID_TESTCASES_PRIVATE_EX=$sha" \
             "RERUN_CAPTURE_DIR=$RERUN_NODE_DIR/$RERUN_TAG" "RERUN_TC_WHERE=$where" \
             "$java" "-Xmx${heap:-1g}" '-XX:OnOutOfMemoryError=kill -9 %p' -Dfile.encoding=UTF-8 \
-            -jar "$jar" rerun "$conf" "$dir" >> "$log" 2>&1 < /dev/null
+            -jar "$jar" rerun "$settings" "$dir" >> "$log" 2>&1 < /dev/null
         rc=$?
         rerun_log "runner: exit status ${rc}"
         # 0: every case has its verdict; 1: it cannot start; else it stopped or died, and goes on from its ledger

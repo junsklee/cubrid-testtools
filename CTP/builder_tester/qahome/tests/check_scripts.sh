@@ -1,6 +1,7 @@
 #!/bin/bash
 # The controller's shell scripts by themselves, with stand-ins for the runner (java) and the mail program: what
-# run_shell_docker.sh hands to the runner, when it starts it again and what it mails; what apply.sh changes in a CTP tree.
+# run_shell_docker.sh hands to the runner, when it starts it again and what it mails; the settings of a re-run; what
+# apply.sh changes in a CTP tree.
 # Needs QDR_CTP (CTP develop tree: its consumer and re-run scripts are copied), environment or local.env. Half a minute.
 here=$(cd "$(dirname "$0")" && pwd)
 [ -f "${QDR_LOCAL_ENV:-$here/local.env}" ] && . "${QDR_LOCAL_ENV:-$here/local.env}"
@@ -16,9 +17,10 @@ mkdir -p "$work/jdk/bin"
 cat > "$work/jdk/bin/java" <<'JAVA'
 #!/bin/bash
 # the runner: notes what it was started with, writes a report of STUB_LINES lines, ends with STUB_RC
+case " $* " in *" cancel "*) exit 0 ;; esac    # a re-run's last act
 env | grep -E '^(MSG_ID|BUILD_|TC_PIN_|url=)' | sort > "$CTP_HOME/env"
 echo start >> "$CTP_HOME/starts"
-echo "${!#}" > "$CTP_HOME/given"
+case " $* " in *" rerun "*) echo "${@: -2:1}" ;; *) echo "${!#}" ;; esac > "$CTP_HOME/given"    # the settings file
 d=$CTP_HOME/result/shell_docker/$MSG_ID
 mkdir -p "$d"
 {
@@ -36,8 +38,9 @@ chmod +x "$work/jdk/bin/java"
 ctp() {
     ctp=$work/$1
     shift
-    mkdir -p "$ctp/common/ext" "$ctp/common/lib" "$ctp/common/script" "$ctp/common/sched/result" "$ctp/conf"
+    mkdir -p "$ctp/common/ext/rerun" "$ctp/common/lib" "$ctp/common/script" "$ctp/common/sched/result" "$ctp/conf"
     cp "$ext/run_shell_docker.sh" "$ctp/common/ext/"
+    cp "$ext/rerun/rerun_shell_docker.sh" "$QDR_CTP/common/ext/rerun/rerun_common.sh" "$ctp/common/ext/rerun/"
     touch "$ctp/common/lib/qahome_runner.jar"
     echo '# run_shell_docker' > "$ctp/common/script/start_consumer.sh"
     echo '# shell_docker' > "$ctp/common/ext/run_rerun.sh"
@@ -160,6 +163,38 @@ ok "$rc $(lines starts)" "1 1" "--resume of an unknown message"
 script -- --resume msg-1
 ok "$rc $(lines starts)" "0 2" "--resume of a known one"
 
+# ---------------------------------------------------------------- rerun_shell_docker.sh
+echo "== rerun_shell_docker.sh"
+# rerun BUILD: a re-run of one case with CTP's own helpers, as run_rerun.sh starts it, up to the runner
+rerun() {
+    local w=$ctp/rerun
+    mkdir -p "$w/logs"
+    printf '1\tshell/_01_utility/x1/cases/x1.sh\n' > "$w/cases"
+    : > "$w/pgids"
+    : > "$w/results"
+    env -i PATH="$PATH" HOME="$work" USER="$USER" CTP_HOME="$ctp" JAVA_HOME="$work/jdk" BUILD_ID="$1" BUILD_SCENARIOS=shell BUILD_SCENARIO_BRANCH_GIT=develop \
+        BUILD_IS_FROM_GIT=1 url=http://store.example/x.tar.gz TC_PIN_BRANCH=develop TC_PIN_CUBRID_TESTCASES_PRIVATE_EX=0123456789abcdef0123456789abcdef01234567 \
+        RERUN_WORK="$w/work" RERUN_LOG_ROOT="$w/logs" RERUN_CASES_FILE="$w/cases" RERUN_RESULTS_FILE="$w/results" RERUN_TC_COMMIT_FILE="$w/tc_commit" \
+        RERUN_PGID_FILE="$w/pgids" RERUN_BATCH_ID=77 RERUN_FEEDBACK_URL=http://127.0.0.1:1 timeout 60 sh -c '
+            function rerun_result() { printf "%s\t%s\n" "$1" "$2" >> "$RERUN_RESULTS_FILE"; }
+            . "$CTP_HOME/common/ext/rerun/rerun_common.sh"
+            . "$CTP_HOME/common/ext/rerun/rerun_shell_docker.sh"
+            rerun_shell_docker' > "$ctp/log" 2>&1 < /dev/null
+}
+ctp rerun default.cubrid.ha_enable_replication_option=yes default.cubrid.inquire_on_exit=3
+before=$(cat "$ctp/conf/shell_docker.conf")
+rerun 11.4.0.1-abc
+given=$(cat "$ctp/given")
+ok "$(lines starts) $(grep -c 'ha_enable_replication_option' "$given") $(grep -c 'inquire_on_exit=3' "$given") $(stat -c %a "$given")" "1 0 1 600" \
+    "a re-run goes without a parameter that its build does not know, too: a copy for its owner only"
+ok "$(cat "$ctp/conf/shell_docker.conf")" "$before" "... and the settings stay as they are"
+ok "$(cat "$ctp/rerun/results")" "$(printf '1\tERROR')" "a runner that says nothing about a case: an ERROR, no verdict"
+rerun 11.5.0.1-abc
+ok "$(lines starts) $(grep -c 'ha_enable_replication_option=yes' "$(cat "$ctp/given")")" "2 1" "a build that knows it keeps it"
+rm "$ctp/common/script/strip_unsupported_conf_params"
+rerun 11.4.0.1-abc
+ok "$(lines starts) $(cat "$ctp/given")" "3 $ctp/conf/shell_docker.conf" "a CTP without that script: the settings as they are"
+
 # ---------------------------------------------------------------- apply.sh
 echo "== apply.sh"
 apply() { bash "$here/../controller/apply.sh" "$@" > "$work/apply.log" 2>&1; rc=$?; }
@@ -182,6 +217,13 @@ echo '# mine' >> "$tree/conf/shell_docker.conf"
 sums "$tree" > "$work/before"
 apply "$tree"
 ok "$rc $(changed)" "0 common/lib/qahome_runner.jar " "a second time: only the runner is new"
+ok "$(grep -c "stays as it is, with the values of this version's template" "$work/apply.log")" 1 "... and it says that the settings are the template's"
+sed -i -e 's/^alone_timeouts=.*/ alone_timeouts = yes/' -e '/^max_per_tester=/d' -e 's/^testers=.*/testers=192.0.2.7:8090/' \
+    -e 's/^feedback_db_pwd=.*/feedback_db_pwd=not-for-the-log/' "$tree/conf/shell_docker.conf"
+apply "$tree"
+ok "$rc $(grep -c '^  ' "$work/apply.log") $(grep -c '^  alone_timeouts: yes, the template has no$' "$work/apply.log") $(grep -c '^  max_per_tester: not set, the template has [0-9]*$' "$work/apply.log")" \
+    "0 2 1 1" "settings of an earlier version stay, and it names those that differ"
+ok "$(grep -c 'not-for-the-log\|192.0.2.7' "$work/apply.log")" 0 "... but not the site's own, nor the password"
 tree b
 apply --conf "$work/no/such.conf" "$tree"
 ok "$rc $(changed)$(grep -c 'nothing changed' "$work/apply.log")" "1 1" "--conf with a file that is not there: nothing changed"

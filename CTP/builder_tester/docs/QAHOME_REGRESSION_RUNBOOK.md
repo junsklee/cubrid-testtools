@@ -329,11 +329,17 @@ Other files changed: stop, somebody works in this tree. Never use `git stash` he
 
 ```
 git fetch origin
-git diff HEAD $C -- CTP/builder_tester/conf/builder.conf CTP/builder_tester/conf/tester.conf | grep -E '^[+-][^+#-]'
+git diff HEAD $C -- CTP/builder_tester/conf/builder.conf CTP/builder_tester/conf/tester.conf \
+    CTP/builder_tester/qahome/conf | grep -E '^(\+\+\+|[+-][^+#-])'
 ```
 
-Good: nothing. Lines here are settings that changed in the new version; put them into the two files by hand after the
-next block.
+Good: nothing but names of files (`+++ b/...`). Other lines are settings that changed in the new version. No step below
+takes them over:
+
+- of `builder.conf` and `tester.conf`: put them into the two files by hand after the next block;
+- of `tester_func45_add.conf`: put them into func45's `tester.conf` by hand, too;
+- of `tester_8core_16gb.conf`: into `~/bt_settings/tester.conf` of each new tester;
+- of `shell_docker.conf`: into the controller's `~/CTP/conf/shell_docker.conf` (3.4, step 2, names them again).
 
 ```
 git checkout -- CTP/builder_tester/conf/builder.conf CTP/builder_tester/conf/tester.conf
@@ -516,7 +522,15 @@ applied to /home/shell_ctrl/CTP
 ```
 
 `... nothing changed` means that CTP does not look as expected: step 1. The script can be run again at any time. It
-keeps a `conf/shell_docker.conf` that is there. It needs `javac`, `jar` and `unzip`.
+keeps a `conf/shell_docker.conf` that is there, and says where that differs from this version's template:
+
+```
+conf/shell_docker.conf stays as it is. Where it differs from this version's template:
+  alone_timeouts: yes, the template has no
+```
+
+Take over by hand what you have not set differently on purpose. An old value makes other results than the VMs'. The
+script needs `javac`, `jar` and `unzip`.
 
 **Step 3. Fill in `~/CTP/conf/shell_docker.conf`** with the values of 3.1 and `testers=`. It has a password: keep it
 readable for the owner only. Write nothing behind a value, also no `# comment`. Then:
@@ -847,7 +861,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `free disk space fell to N MB (floor N MB) while the case ran`, `the disk was full while the case ran: ...` | 6.9 |
 | `the kernel killed N process(es) for memory while the case ran` | The machine ran out of memory. This counts every container on it, not only ours. Fewer cases at once (6.6), and look who else runs there |
 | `the container hit its process limit N time(s)` | Always the same case: tell its author |
-| `the disk hung while the case ran (a synced 4 KB write took N s), and it failed` (or `timed out`) | The storage stood still for more than 10 seconds: tell its owner |
+| `the disk hung while the case ran (a synced 4 KB write took N s), and it failed` (or `timed out`) | The storage stood still for a minute or longer: tell its owner |
 | `the case did not start: ...`, `Docker is not available on this tester` | Mostly Docker's own text follows. `systemctl status docker` on the tester |
 | `this tester does not run regression cases (no Docker, or VM mode)` | Take it out of `testers=` (6.5) |
 | `the container ended while the case ran` | Somebody removed the container, or Docker was restarted |
@@ -1085,8 +1099,10 @@ Builder, testers and controller together, when no run goes on (`STATUS.TXT` is g
 
 1. func45: 3.2, steps 1 to 4, without the "only the first time" part.
 2. Each new tester: `git -C ~/builder-tester fetch && git -C ~/builder-tester checkout <commit>`, `bin/compile.sh`,
-   `bin/stop_tester.sh`, `bin/start_tester.sh ~/bt_settings/tester.conf`.
-3. Controller: 3.4, step 2. The next run uses it.
+   `bin/stop_tester.sh`, `bin/start_tester.sh ~/bt_settings/tester.conf`. Before the start: changed settings of
+   `qahome/conf/tester_8core_16gb.conf`, if step 1 has shown any.
+3. Controller: 3.4, step 2, with the settings it names. The next run uses it, and its log names the values that decide
+   verdicts: `a failed case again 2 time(s), a timeout never, 60 minutes for a case`.
 4. The check of 3.5.
 
 To update **CTP on the controller**: stop the consumer (6.1), `cd ~/CTP/common/script && ./upgrade.sh`, then 3.4, step 2

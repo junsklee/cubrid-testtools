@@ -179,8 +179,8 @@ runs again. The time limit of a case is the VMs' as well, 60 minutes.
 - free space of the filesystems the case writes to fell below 1 GB;
 - the kernel killed a process for memory (`oom_kill` in `/proc/vmstat` or the container's cgroup);
 - the container hit its process limit;
-- the disk hung: a synced 4 KB write waited 10 s or longer. This one excuses only a failure or timeout
-  without a crash; a pass stays a pass.
+- the disk hung: a synced 4 KB write waited `regression_disk_stall_ms` (60 s) or longer. This one excuses only a
+  failure or timeout without a crash; a pass stays a pass.
 
 **A crash on an unhealthy host** is run again, although cases with cores are otherwise never re-run: a
 full disk makes the server abort, and that is not a product failure. The archive is kept and the run's
@@ -258,7 +258,7 @@ section 11.
 | Rest | A tester with three system faults in a row gets no new case of the request for 5 minutes (`regression_tester_rest_seconds`), then one to try. A broken tester otherwise swallows the suite in minutes |
 | Vanished testers (`TesterWatch`) | A host that loses its power, is reset or freezes closes no connection; the Builder would wait for its cases' answers for hours. A tester's `/health` is asked before every case that goes there, and every 15 s while it has cases of the request. After 5 minutes without an answer (`regression_tester_lost_seconds`), or when another process answers than the one that took the case, those cases are system faults. A tester that refuses connections gets the same time to come back (a restart takes seconds), then its waiting cases are system faults. Only a case whose answer stops half-way waits longer, up to its limit plus 3 hours: Java cannot end that read. A case is sent to a tester once: Java's own second try after a broken connection is off for regression cases |
 | Places | A regression request is not counted among the `max_concurrent_requests`: it runs for hours, and the developers keep all their places beside it (in the first full runs it took one of four, and two of their requests waited for over two minutes). It does count as a bulk request, so a developer's full suite and the regression wait for each other |
-| Order in a tester | Tests that wait for their place in a tester go by their expected time, the longest first. The cases of a suite come after all others, however long they are: with 24 at once long cases always wait there, and a developer's test stood almost four minutes behind them. A failed case that runs alone keeps its place, for its time is limited |
+| Order in a tester | Tests that wait for their place in a tester go by their expected time, the longest first. The cases of a suite come after all others, however long they are: with 24 at once long cases always wait there, and a developer's test stood almost four minutes behind them. A failed case that runs alone keeps its place, for its time is limited. A case of a suite that has waited two hours goes first, the longest waiting one before the others: the Builder takes a case without an answer for a system fault after 3 hours and the case's own limit |
 | After a Builder restart | Requests that ran end `interrupted`; their cases are stopped at the testers first, so nothing runs twice |
 | For every request, developers' too | A connection to a tester is closed in a thread of its own: a tester that stops in the middle of an answer no longer holds up a cancel or the watch over the others. CTP's commit is looked up (`git ls-remote`) without a prompt for a password, and given up when the connection hangs |
 | Cases without a result | A case the scheduler could not place has no entry: the runner submits it again. One that a tester refused (`rejected`) has an entry, which counts as a system fault |
@@ -303,7 +303,8 @@ fault** in the answer, and the runner sends the case elsewhere.
   in `shell_docker.conf`), once per build, in a container of its own; each case gets the files before it starts. The
   results are the same, byte for byte, as those of a deployment by CTP. When they cannot be made, that is a system fault.
   A parameter that an older version does not know would keep its server from starting. `run_shell_docker.sh` gives the
-  runner a copy of the settings without it, made by CTP's `strip_unsupported_conf_params`, as `run_shell.sh` does.
+  runner a copy of the settings without it, made by CTP's `strip_unsupported_conf_params`, as `run_shell.sh` does. So
+  does `rerun_shell_docker.sh` for QAHome's re-runs, as `rerun_shell.sh`.
   One line more, `inquire_on_exit=3`, is not in CTP's guide, but the VMs have it: the call stacks of their crashes end in
   `er_log` -> `abort()`, which only this value does. With it a fatal error leaves a core file and a call stack in release
   builds too. Without it a release build exits with 1: the crash is still found, in the server's log, but without a stack.

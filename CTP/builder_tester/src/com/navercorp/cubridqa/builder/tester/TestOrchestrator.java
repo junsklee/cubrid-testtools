@@ -1176,20 +1176,35 @@ public class TestOrchestrator {
         final long durationMs;
         final long timestamp;
 
+        /**
+         * A case of a suite that has waited this long goes first. The Builder takes a case without an answer for lost after
+         * three hours and the case's own limit (RegressionOptions.readTimeoutMs).
+         */
+        public static final long LONG_WAIT_NANOS = java.util.concurrent.TimeUnit.HOURS.toNanos(2);
+
         public QueueToken(String testId, String testKey, boolean regression, boolean alone, long durationMs) {
+            this(testId, testKey, regression, alone, durationMs, System.nanoTime());
+        }
+
+        /** @param since when it came, by System.nanoTime() */
+        public QueueToken(String testId, String testKey, boolean regression, boolean alone, long durationMs, long since) {
             this.testId = testId;
             this.testKey = testKey;
             this.regression = regression;
             this.alone = alone;
             this.durationMs = durationMs;
-            this.timestamp = System.nanoTime();
+            this.timestamp = since;
         }
 
         @Override
         public int compareTo(QueueToken other) {
             // A regression suite has hours; whoever sent one case waits for it. A suite with as many cases as the node
             // takes always has a long one waiting here, and by duration alone everything else came after that.
-            if (yields() != other.yields()) return yields() ? 1 : -1;
+            long now = System.nanoTime();
+            int turn = turn(now);
+            int others = other.turn(now);
+            if (turn != others) return Integer.compare(turn, others);
+            if (turn == WAITED_LONG) return Long.compare(this.timestamp, other.timestamp);
             // Descending duration (Longest Processing Time First - LPT)
             // This prioritizes elephants over mice
             int cmp = Long.compare(other.durationMs, this.durationMs);
@@ -1198,16 +1213,24 @@ public class TestOrchestrator {
             return Long.compare(this.timestamp, other.timestamp);
         }
 
-        /** A case of a suite lets the others go first. One that runs alone does not: its time is limited. */
-        private boolean yields() {
-            return regression && !alone;
+        /**
+         * The lowest goes first. It changes while a case waits, and the queue does not sort again for that: {@link #head}
+         * looks at all of them.
+         */
+        private int turn(long now) {
+            if (!regression || alone) return NORMAL;   // one that runs alone lets nobody go first: its time is limited
+            return now - timestamp > LONG_WAIT_NANOS ? WAITED_LONG : SUITE;
         }
+
+        private static final int WAITED_LONG = 0;
+        private static final int NORMAL = 1;
+        private static final int SUITE = 2;
     }
 
     /**
-     * The waiting test whose turn it is: the longest, but the cases of a regression suite after all others. While a slow
-     * disk holds the regression cases back, or those of them that run alone, the others do not wait behind them; null
-     * when nothing else waits then.
+     * The waiting test whose turn it is: the longest, but the cases of a regression suite after all others, and before
+     * them once they have waited two hours. While a slow disk holds the regression cases back, or those of them that run
+     * alone, the others do not wait behind them; null when nothing else waits then.
      */
     public static QueueToken head(java.util.Collection<QueueToken> waiting, java.util.function.Predicate<QueueToken> diskHolds) {
         QueueToken head = null;

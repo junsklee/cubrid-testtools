@@ -229,6 +229,12 @@ public class RunnerClientTest {
         check(c.infraMaxTries == 4 && c.aloneBudgetMinutes == 240 && c.infraWaitMinutes == 120 && c.aloneMaxPerTester == 1
             && c.repeats == 2 && !c.aloneTimeouts && c.extraExcludes.equals(Collections.singletonList("shell/_25_unstable")), "config: the defaults of section 4");
         check(!c.toString().contains("secret-pwd"), "config: no password in its text");
+        check(c.toString().contains("a failed case again 2 time(s), a timeout never, 60 minutes for a case, at once on a tester as many as it takes"),
+            "config: the values that decide verdicts are in the log " + c);
+        Properties old = conf();
+        old.setProperty("alone_timeouts", "yes");
+        old.setProperty("max_per_tester", "16");
+        check(RunnerConfig.of(old, env()).toString().contains("a timeout once, 60 minutes for a case, at once on a tester 16,"), "config: ... as they are set");
 
         JSONObject r = c.request("s1", Arrays.asList("shell/a/cases/a.sh"), c.testers, false);
         JSONObject reg = r.getJSONObject("regression");

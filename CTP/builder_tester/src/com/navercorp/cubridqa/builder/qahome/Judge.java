@@ -128,9 +128,12 @@ public final class Judge {
         this.rules = rules;
     }
 
-    /** The judge of a run whose plan has these rules. Runs begun before a plan had any repeated a failure once at most. */
+    /**
+     * The judge of a run whose plan has these rules. Runs begun before a plan had any repeated a failure once at most, and
+     * a timeout too: one that went to shell_retry_log then must not count as the last run now. A re-run repeats nothing.
+     */
     Judge forPlan(JSONObject kept) {
-        return new Judge(kept == null ? new Rules(rules.infraMaxTries, Math.min(1, rules.repeats), rules.aloneTimeouts)
+        return new Judge(kept == null ? new Rules(rules.infraMaxTries, Math.min(1, rules.repeats), rules.aloneTimeouts || rules.repeats > 0)
             : new Rules(rules.infraMaxTries, kept.getInt("repeats"), kept.getBoolean("aloneTimeouts")));
     }
 

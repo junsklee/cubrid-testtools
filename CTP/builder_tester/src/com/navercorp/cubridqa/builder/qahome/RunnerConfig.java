@@ -311,7 +311,9 @@ public final class RunnerConfig {
     @Override
     public String toString() {
         return "build " + build + " (" + category + ", " + buildType() + "), message " + msgId + ", testcases " + tcBranch + "@"
-            + tcCommit.substring(0, 10) + ", Builder " + builderUrl + ", testers " + testers + ", CUBRID's settings " + cubridConf;
+            + tcCommit.substring(0, 10) + ", Builder " + builderUrl + ", testers " + testers + ", a failed case again " + repeats
+            + " time(s), a timeout " + (aloneTimeouts ? "once" : "never") + ", " + caseTimeoutMinutes + " minutes for a case, at once on a tester "
+            + (maxPerTester == 0 ? "as many as it takes" : "" + maxPerTester) + ", CUBRID's settings " + cubridConf;
     }
 
     // ------------------------------------------------------------------ plumbing

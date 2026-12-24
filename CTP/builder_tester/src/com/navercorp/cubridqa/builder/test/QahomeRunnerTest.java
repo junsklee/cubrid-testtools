@@ -1040,9 +1040,18 @@ public class QahomeRunnerTest {
             File refused = new File(state, "msg-refused");
             refused.mkdirs();
             boolean aged = true;
-            for (String f : new String[] {"message.env", "report.txt", "runner.log"}) {
-                Files.write(new File(refused, f).toPath(), new byte[] {'x'});
-                aged &= new File(refused, f).setLastModified(System.currentTimeMillis() - 15 * 86_400_000L);
+            File settings = new File(state, "msg-settings");   // what a version without this file in its list left of a run
+            settings.mkdirs();
+            for (String f : new String[] {"msg-refused/message.env", "msg-refused/report.txt", "msg-refused/runner.log", "msg-refused/shell_docker.conf",
+                    "msg-old/shell_docker.conf", "msg-old/message.env.tmp", "msg-settings/shell_docker.conf"}) {
+                Files.write(new File(state, f).toPath(), new byte[] {'x'});
+                aged &= new File(state, f).setLastModified(System.currentTimeMillis() - 15 * 86_400_000L);
+            }
+            File kept = new File(state, "msg-kept");   // a file that is not a run's
+            kept.mkdirs();
+            for (String f : new String[] {"run.jsonl", "no_open_requests", "notes"}) {
+                Files.write(new File(kept, f).toPath(), new byte[0]);
+                aged &= new File(kept, f).setLastModified(System.currentTimeMillis() - 15 * 86_400_000L);
             }
             check(aged && journal.setLastModified(System.currentTimeMillis() - 15 * 86_400_000L) && mine.setLastModified(1_000_000_000_000L), "earlier runs: made old");
             Run r3 = new Run("msg-new3", shared);
@@ -1050,6 +1059,8 @@ public class QahomeRunnerTest {
                 r3.go();
                 check(!old.exists() && new File(state, "msg-new2").isDirectory() && mine.isDirectory(), "earlier runs: deleted after state_keep_days, only runs");
                 check(!refused.exists(), "earlier runs: one that never started, too");
+                check(!settings.exists(), "earlier runs: and what is left of one, the copy of the settings with the database's password");
+                check(new File(kept, "notes").isFile(), "earlier runs: a file that is not a run's stays, with its directory");
             } finally {
                 r3.stop();
             }

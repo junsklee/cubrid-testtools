@@ -628,6 +628,10 @@ abstract class BuilderRun {
     /** In a run's directory: none of its Builder requests is open. */
     private static final String NO_OPEN_REQUESTS = "no_open_requests";
 
+    /** All that a run's directory can have: the runner's files and those of run_shell_docker.sh. A directory with another file stays. */
+    private static final String[] FILES_OF_A_RUN = {"run.jsonl", "report.txt", "message.env", "message.env.tmp", "runner.log",
+        "shell_docker.conf", NO_OPEN_REQUESTS, "lock"};
+
     private static void noOpenRequests(File dir, PrintStream out) {
         try {
             Files.write(new File(dir, NO_OPEN_REQUESTS).toPath(), (stamp(System.currentTimeMillis()) + "\n").getBytes(StandardCharsets.UTF_8));
@@ -647,8 +651,10 @@ abstract class BuilderRun {
             File journal = new File(d, "run.jsonl");
             // One that did not start has no ledger, only its log and the reason
             boolean started = journal.isFile();
-            long last = started ? journal.lastModified()
-                : Math.max(new File(d, "runner.log").lastModified(), new File(d, "report.txt").lastModified());
+            long last = journal.lastModified();
+            for (String f : started ? new String[0] : new String[] {"runner.log", "report.txt", "shell_docker.conf"}) {
+                last = Math.max(last, new File(d, f).lastModified());
+            }
             if (d.getName().equals(cfg.runDir().getName()) || last == 0) continue;
             boolean old = System.currentTimeMillis() - last > cfg.stateKeepDays * 24L * 3_600_000L;
             boolean closed = !started || new File(d, NO_OPEN_REQUESTS).exists();
@@ -662,9 +668,7 @@ abstract class BuilderRun {
                 try {
                     if (!closed) closed = cancelOpenRequests(builder, d, journal, out);
                     if (closed && old) {
-                        for (String f : new String[] {"run.jsonl", "report.txt", "message.env", "runner.log", NO_OPEN_REQUESTS, "lock"}) {
-                            Files.deleteIfExists(new File(d, f).toPath());
-                        }
+                        for (String f : FILES_OF_A_RUN) Files.deleteIfExists(new File(d, f).toPath());
                         Files.delete(d.toPath());
                         log("the state of run " + d.getName() + " is older than " + cfg.stateKeepDays + " days: deleted");
                     }

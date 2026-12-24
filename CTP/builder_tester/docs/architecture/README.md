@@ -90,7 +90,7 @@ The system implements a dual logging approach:
 ## Result detection
 
 - Tester derives result filename from the test script base: `csql_hist.sh` → `csql_hist.result`
-- PASS if result file contains `OK` or `PASS`; FAIL if it contains `NOK` or `FAIL`
+- FAIL if the result file contains `NOK` or is blank; everything else is a PASS, as in CTP (`ShellVerdict`). A PASS without any `OK` or `PASS` line is shown as `PASS*`
 
 ## Build orchestration
 

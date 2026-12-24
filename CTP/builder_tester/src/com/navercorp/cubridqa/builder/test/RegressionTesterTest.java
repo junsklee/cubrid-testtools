@@ -394,6 +394,17 @@ public class RegressionTesterTest {
         check(TestOrchestrator.head(Arrays.asList(shortCase, alone, longCase, devLong), t -> t == alone) == devLong, "nor does a developer's test");
         check(TestOrchestrator.head(Arrays.asList(shortCase, alone, longCase, devLong), t -> true) == devLong, "with many: neither starts");
         check(TestOrchestrator.head(Collections.<TestOrchestrator.QueueToken>emptyList(), t -> true) == null, "nothing waits");
+
+        // The Builder gives a case up that has no answer for hours, so nobody may go first for ever
+        long now = System.nanoTime();
+        long minute = 60_000_000_000L;
+        TestOrchestrator.QueueToken waits = new TestOrchestrator.QueueToken("6", "waits", true, false, 900_000, now - 110 * minute);
+        TestOrchestrator.QueueToken tooLong = new TestOrchestrator.QueueToken("7", "too long", true, false, 900, now - 121 * minute);
+        TestOrchestrator.QueueToken longest = new TestOrchestrator.QueueToken("8", "longest", true, false, 800, now - 130 * minute);
+        check(TestOrchestrator.head(Arrays.asList(longCase, waits, devShort), t -> false) == devShort, "after 110 minutes a case of a suite still lets the others go");
+        check(TestOrchestrator.head(Arrays.asList(longCase, tooLong, alone, devLong), t -> false) == tooLong, "after two hours it goes first, short as it is");
+        check(TestOrchestrator.head(Arrays.asList(tooLong, longCase, longest, devLong), t -> false) == longest, "of two the one that waits longer");
+        check(TestOrchestrator.head(Arrays.asList(tooLong, devLong, longCase), t -> true) == devLong, "a slow disk holds it as before, and nobody waits behind it");
     }
 
     static void sleep(long ms) {
