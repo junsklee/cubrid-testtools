@@ -849,6 +849,16 @@ public class RegressionTesterTest {
                 && "\nx-1 : OK\n".equals(a.result), "kill -" + signal + " 0: " + a.fault() + ", exit " + a.console.exitCode() + " [" + a.console.console() + "] ["
                 + a.result + "]");
         }
+        // A case that ignores the signal goes on, and is waited for: what it writes later counts
+        for (String signal : new String[] {"TERM", "HUP"}) {
+            Container c = new Container(root.resolve("ignores_" + signal));
+            write(c.cases.resolve("x.sh"), "trap '' " + signal + "\necho 'x-1 : OK' >> x.result\nkill -" + signal + " 0\nsleep 1\necho 'x-2 : NOK' >> x.result\n");
+            c.ctp("");
+            check(c.start().waitFor(60, TimeUnit.SECONDS), "the script ends");
+            RegressionAnswer a = c.answer(c.crashes(3));
+            check(a.fault() == null && a.console.done() && a.console.exitCode() == 0 && "\nx-1 : OK\nx-2 : NOK\n".equals(a.result),
+                "ignores " + signal + ": " + a.fault() + ", exit " + a.console.exitCode() + " [" + a.result + "]");
+        }
         // An image without what the session needs is a fault of the system, not of its cases
         Container old = new Container(root.resolve("old"));
         write(old.cases.resolve("x.sh"), "echo 'x-1 : OK' >> x.result\n");

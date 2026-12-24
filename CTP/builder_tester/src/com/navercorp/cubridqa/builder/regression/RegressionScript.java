@@ -96,8 +96,10 @@ public final class RegressionScript {
         s.append("printf '@@QDR-START %s@@\\n' '").append(token).append("'\n");
         // In the foreground, as CTP runs it (a background job would ignore SIGINT); exec keeps the pid. When the case's shell is
         // killed, as after a timeout, this one says so on its stderr: not a word of the case. The case gets a shell and a session
-        // around it as from sshd: "kill 0" in a case ends its process group, which must not be this script's
-        s.append("{ setsid -w bash -c 'sh -c '\\''echo $$ > \"$1\"; shift; exec sh \"$@\" 2>&1'\\'' regression-case \"$@\"; exit $?' regression-session \"$QDR_OUT/")
+        // around it as from sshd: "kill 0" in a case ends its process group, which must not be this script's. A case that ignores
+        // the signal goes on, and so must that shell, or the case counts as over: its traps do nothing, and no program inherits them
+        s.append("{ setsid -w bash -c 'trap : HUP INT QUIT USR1 USR2 PIPE ALRM TERM; ")
+            .append("sh -c '\\''echo $$ > \"$1\"; shift; exec sh \"$@\" 2>&1'\\'' regression-case \"$@\"; exit $?' regression-session \"$QDR_OUT/")
             .append(CASE_PID_FILE).append("\" '").append(testScript).append("' <&8 8>&-; QDR_EXIT=$?; } 2>/dev/null\n");
         s.append("exec 8>&-\n");
         s.append("printf '\\n@@QDR-END %s %s@@\\n' '").append(token).append("' \"$QDR_EXIT\"\n");
