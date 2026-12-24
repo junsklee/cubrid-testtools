@@ -6,6 +6,8 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.nio.file.Files;
 import java.sql.Timestamp;
 import java.util.ArrayList;
@@ -43,6 +45,7 @@ public class RunnerTroubleTest {
             endTime();
             databaseAwayAtStart();
             imports();
+            importWithoutAnswer();
             onlyTheImportLeft();
             warningKept();
             requestsLeftBehind();
@@ -572,7 +575,7 @@ public class RunnerTroubleTest {
         QahomeRunnerTest.Run late = run("msg-import-late");
         try {
             late.import_ = url -> {
-                if (late.imports.get() < 4) throw new IOException("Connection refused");
+                if (late.imports.get() < 4) throw new ConnectException("Connection refused");
                 late.imported(id(url), 1);
                 return "HTTP 200 [Success] Data Import Complete!";
             };
@@ -580,6 +583,67 @@ public class RunnerTroubleTest {
             check(o == QahomeRunner.Outcome.IMPORTED && late.imports.get() == 4 && !late.report().contains("Why:"), "QAHome restarts: called until it answers: " + o + " " + late.imports);
         } finally {
             late.stop();
+        }
+    }
+
+    /** QAHome hangs before it writes its first row: it cannot refuse a second call then, and would import the run twice. */
+    private static void importWithoutAnswer() throws Exception {
+        for (String how : new String[] {"killed", "timeout", "gateway"}) {
+            QahomeRunnerTest.Run r = run("msg-import-hangs-" + how);
+            try {
+                r.import_ = url -> {
+                    later(() -> {
+                        until(400, () -> false);
+                        r.imported(id(url), 1);
+                    });
+                    if (how.equals("killed")) throw new QahomeRunner.Crash();
+                    if (how.equals("timeout")) throw new SocketTimeoutException("Read timed out");
+                    return "HTTP 504 <html>Gateway Time-out</html>";
+                };
+                boolean died = false;
+                QahomeRunner.Outcome o = null;
+                try {
+                    o = r.go();
+                } catch (QahomeRunner.Crash e) {
+                    died = true;
+                    o = r.go();
+                }
+                check(died == how.equals("killed") && o == QahomeRunner.Outcome.IMPORTED && r.imports.get() == 1 && r.db.table("verify_main").size() == 1,
+                    "QAHome hangs, " + how + ": one call, one import: " + o + " " + r.imports + " " + r.db.table("verify_main") + "\n" + r.log());
+                check(!r.report().contains("Accounting problem"), "QAHome hangs, " + how + ": nothing to say");
+            } finally {
+                r.stop();
+            }
+        }
+        // the call was lost with QAHome: the next one comes when the time is over
+        QahomeRunnerTest.Run lost = run("msg-import-lost");
+        try {
+            lost.timing.importUnknownMs = 1_500;
+            long[] calls = new long[3];
+            lost.import_ = url -> {
+                int n = lost.imports.get();
+                calls[n] = System.currentTimeMillis();
+                if (n == 1) throw new IOException("Unexpected end of file from server");
+                lost.imported(id(url), 1);
+                return "HTTP 200 [Success] Data Import Complete!";
+            };
+            QahomeRunner.Outcome o = lost.go();
+            check(o == QahomeRunner.Outcome.IMPORTED && lost.imports.get() == 2 && calls[2] - calls[1] >= 1_500, "a lost call: the next one waits: " + o + " " + (calls[2] - calls[1]));
+        } finally {
+            lost.stop();
+        }
+        // two imports all the same, as by somebody's hand at the same moment
+        QahomeRunnerTest.Run twice = run("msg-import-twice");
+        try {
+            twice.import_ = url -> {
+                twice.imported(id(url), 1);
+                twice.imported(id(url), 1);
+                return "HTTP 200 [Success] Data Import Complete!";
+            };
+            QahomeRunner.Outcome o = twice.go();
+            check(o == QahomeRunner.Outcome.IMPORTED && twice.report().contains("\nAccounting problem: QAHome has imported this run 2 times"), "two imports: the report says so: " + o + "\n" + twice.report());
+        } finally {
+            twice.stop();
         }
     }
 

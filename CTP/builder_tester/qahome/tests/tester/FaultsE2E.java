@@ -47,6 +47,7 @@ public class FaultsE2E extends LabClient {
         ALL.put("memory", FaultsE2E::memory);
         ALL.put("database", FaultsE2E::database);
         ALL.put("qahome", FaultsE2E::qahome);
+        ALL.put("import", FaultsE2E::importCall);
         ALL.put("nobody", FaultsE2E::nobody);
         ALL.put("package", FaultsE2E::badPackage);
         ALL.put("two", FaultsE2E::two);
@@ -328,6 +329,30 @@ public class FaultsE2E extends LabClient {
             sh("bash", sh, "start");
         }
         r.end("QAHome was away");
+        onceEach();
+    }
+
+    /**
+     * QAHome stands still when the import is called, and the runner dies while it waits for the answer. QAHome refuses a second
+     * import only once the first has written its row: called again now, it would import the run twice.
+     */
+    static void importCall() throws Exception {
+        String pid = read(new File(qahomeDir, "tomcat.pid")).trim();
+        check(sh("bash", "-c", "tr '\\0' ' ' < /proc/" + pid + "/cmdline").contains("catalina.base=" + qahomeDir), "the local QAHome is process " + pid);
+        Run r = begin("shell");
+        File ledger = new File(lab, "ctp/result/shell_docker/" + r.msg + "/run.jsonl");
+        sh("kill", "-STOP", pid);
+        try {
+            waitFor("the import call", 300, () -> read(ledger).contains("\"e\":\"import\""));
+            Thread.sleep(1_500);
+            check(imports(r.main) == 0 && sh("bash", "-c", "pkill -9 -f '[q]ahome_runner.jar' && echo killed").contains("killed"), "the runner's java killed while it waits for QAHome's answer");
+            waitFor("the next runner", 60, () -> log(r).contains("nobody knows how the last call of the import ended"));
+            Thread.sleep(6_000);    // it has looked again by now
+        } finally {
+            sh("kill", "-CONT", pid);
+        }
+        r.end("QAHome stood still and the runner died");
+        check(read(ledger).split("\"e\":\"import\"", -1).length == 2, "the import was called once");
         onceEach();
     }
 

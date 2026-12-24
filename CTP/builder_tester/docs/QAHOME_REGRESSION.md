@@ -364,6 +364,10 @@ whether a row is already there. The writer (`QahomeWriter`) writes the same rows
   10 s, up to every 5 minutes, for `infra_wait_minutes`), so a QAHome that is restarted costs a minute. An import
   that stopped half-way cannot be repeated, because QAHome refuses a second one: the mail says which rows to
   delete before it is called by hand.
+- **No second call while the first may be at work.** QAHome refuses a second import only once the first has written its
+  row. When it hangs before that, two calls import the run twice. So the ledger notes each call and its end. After a call
+  that nobody knows the end of (no answer in time, or the runner died in it) the runner only looks for the row, and calls
+  again after 30 minutes at the earliest. If there are two imports all the same, the report and a mail say so.
 - **A lock costs minutes, not the night.** A statement ends after 2 minutes and is tried again.
 
 How equality with CTP is checked:
@@ -464,7 +468,7 @@ list alone a VM run tests 3,923. Without `_25_unstable` (88 cases) the Docker ru
 | QAHome's cancel | Builder: lease ends; or the next run | The request is cancelled |
 | Database down | Runner | Results wait in the ledger; the run goes on. Away at the start or at the end for `infra_wait_minutes`: the runner stops and is started again |
 | Database refuses a row (a lock) | Runner | Tried 5 times, and once more at the end; then the run stops, and its next start writes what is missing, first failures too |
-| Import without a clear answer, or QAHome is away | Runner | It looks for the run in `verify_main`, and calls again only when it is not there |
+| Import without a clear answer, or QAHome is away | Runner | It looks for the run in `verify_main`, and calls again only when it is not there; 30 minutes later when the last call may still be at work |
 | Import stopped half-way | Runner: `verify_main` without `num_new_fail` | Report and mail say what to delete and to call |
 | CTP updated itself and lost the edits of `apply.sh` | `run_shell_docker.sh` | The run goes on; a mail says that re-runs are not taken |
 | Disk of a tester fills up | Tester: free-disk floor (`admission_disk_free_min_gb`), health facts | No new cases there; cases hit by it are system faults |

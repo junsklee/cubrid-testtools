@@ -87,6 +87,8 @@ abstract class BuilderRun {
         public long importPauseMs = 5 * 60_000L;
         /** An import that is not through after this long stopped half-way. */
         public long importMs = 30 * 60_000L;
+        /** After a call of the import that nobody knows the end of, no other one for this long. */
+        public long importUnknownMs = 30 * 60_000L;
         /** A progress line at most this often. */
         public long progressMs = 5 * 60_000L;
         /** Tests only: the runner dies (an Error) before it appends its n-th event; 0: never. */

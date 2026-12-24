@@ -172,6 +172,7 @@ public class RunnerRandomTest {
             timing.pollWaitMs = 20 + rnd.nextInt(80);
             timing.testerCheckMs = rnd.nextBoolean() ? 30 : 60_000;
             timing.importMs = 60_000;
+            timing.importUnknownMs = 3_000;
             timing.packageWaitMs = rerun == null ? 100 : 1_000;   // a re-run takes a tenth of it
             if (killer) {
                 timing.infraWaitMs = 5_000;
@@ -254,7 +255,7 @@ public class RunnerRandomTest {
                 things.put("the database", away -> daily.db.away = away);
                 things.put("QAHome", away -> daily.importWorks = !away);
                 maybe(3, "connection breaks at step", 12 * cases.size(), n -> daily.db.breakAt(n, rnd.nextBoolean()));
-                maybe(2, "import of kind", 3, n -> daily.import_ = url -> qahomesImport(n, url));
+                maybe(2, "import of kind", 5, n -> daily.import_ = url -> qahomesImport(n, url));
                 String some = new ArrayList<>(cases.keySet()).get(rnd.nextInt(cases.size()));
                 // in two starts at most: in the third the runner would import without the row, and say so
                 if (refusals < 2) maybe(3, some + " refused in table", 2, n -> {
@@ -297,11 +298,22 @@ public class RunnerRandomTest {
             story.append(what).append(' ').append(n).append(", ");
         }
 
-        /** 1: the import is through, but its answer gets lost; 2: a gateway says 502 first; 3: it is slow, and the gateway gives up. */
+        /**
+         * 1: the import is through, but its answer gets lost; 2: a gateway says 502 first; 3: it is slow, and the gateway gives up;
+         * QAHome hangs before its first row, 4: and the answer does not come in time, 5: and the runner dies meanwhile.
+         */
         private String qahomesImport(int n, String url) throws IOException {
             int id = Integer.parseInt(url.replaceAll(".*main_id=", ""));
             if (!daily.db.table("verify_main").isEmpty()) return "HTTP 200 [Fail] The imported data exist! srcId=" + id;
             if (n == 2 && daily.imports.get() % 3 != 0) return "HTTP 502 <html>Bad Gateway</html>";
+            if (n > 3) {
+                later(() -> {
+                    until(100, () -> false);
+                    daily.imported(id, 2);
+                });
+                if (n == 5) throw new QahomeRunner.Crash();
+                throw new IOException("Read timed out");
+            }
             daily.imported(id, n == 3 ? null : (Integer) 2);
             if (n == 1) throw new IOException("Read timed out");
             if (n == 2) return "HTTP 200 [Success] Data Import Complete! srcId=" + id;

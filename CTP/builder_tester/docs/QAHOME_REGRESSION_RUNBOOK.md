@@ -720,6 +720,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `Failed cases waited ... for a tester whose disk is not slow` | 30 minutes at most | |
 | `Write given up: ...` * | The database refused a row for good | Give the line to the developers of builder-tester. QAHome lacks this row |
 | `Accounting problem: ...` * | Rows are missing in QAHome's database, also after two more starts | The same. The run was imported without them |
+| `Accounting problem: QAHome has imported this run N times ...` * | Two calls of the import were at work at the same moment, for example one by hand. Each failure stands in QAHome's list twice | The statements of 1.8 show both rows. Delete the one with the higher `id`, `verify_item` first |
 
 ### 5.3 The runner's log
 
@@ -776,6 +777,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `import ...: ...` with anything else | QAHome's answer. The call is repeated, every 5 minutes in the end, for two hours | 7.5 |
 | `reading verify_main: ...` | QAHome's database does not answer | 7.4 |
 | `QAHome has begun with the import and is not through with it` | 30 minutes at most | |
+| `nobody knows how the last call of the import ended, ...` | QAHome did not answer, or the runner died before the answer came. The runner looks for the import in QAHome and calls again only if it is not there after 30 minutes. Don't call it by hand meanwhile: QAHome could import the run twice | |
 | `imported before` | A run was started again after its import. Fine | |
 | `IMPORT_FAILED: ...` | | 1.8 |
 | `STOPPED: ...: stopping; run again to go on` | The runner is started again | 1.3 |

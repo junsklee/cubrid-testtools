@@ -8,8 +8,12 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.NoRouteToHostException;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.sql.Connection;
@@ -49,6 +53,10 @@ public final class QahomeRunner extends BuilderRun {
     private long startTime;
     private int mainId;
     private boolean imported;
+    /** Until then QAHome may be at work on a call of the import that nobody knows the end of. */
+    private long quietUntil = now();
+    /** How often QAHome has imported the run, when it was asked last. */
+    private int importRows;
     /** How often this run stopped because QAHome did not have all its rows. */
     private int gaps;
     /** Restarts that may write what is missing; then the run is imported as it is. */
@@ -328,7 +336,9 @@ public final class QahomeRunner extends BuilderRun {
 
     /**
      * The import, once: verify_main tells before each call, and after one without a clear answer, whether it is there.
-     * As long as it is not, the call is repeated (QAHome may be restarting). QAHome itself refuses a second import.
+     * As long as it is not, the call is repeated (QAHome may be restarting). QAHome refuses a second import only once the
+     * first has written its row: after a call that nobody knows the end of (no answer, or the runner died before it came),
+     * the next one waits.
      */
     private Outcome importOnce() throws IOException, InterruptedException {
         if (imported) {
@@ -341,25 +351,42 @@ public final class QahomeRunner extends BuilderRun {
         long until = now() + timing.infraWaitMs;
         long pause = timing.pauseMs;     // doubles: a QAHome that restarts is back within a minute
         long begun = 0;
+        boolean waits = false;
         String last = "";
         while (true) {
             Import there = null;     // null: the database does not say
             boolean over = false;    // our own call was answered: that import is not at work any more
+            long nap = pause;
             try {
                 there = importState();
-                if (there == Import.NONE) {
+                if (there == Import.NONE && now() < quietUntil) {
+                    if (!waits) {
+                        waits = true;
+                        if (last.isEmpty()) last = "an earlier call without an answer";
+                        log("nobody knows how the last call of the import ended, QAHome may be at work on it: looking for its row in"
+                            + " verify_main, the next call in " + minutes(quietUntil - now()));
+                    }
+                    nap = Math.min(nap, quietUntil - now());
+                } else if (there == Import.NONE) {
                     append(new JSONObject().put("e", "import").put("at", System.currentTimeMillis()));
                     String answer;
+                    boolean known = true;    // that call does nothing more
                     try {
                         answer = importer.get(importCall());
                         // not over: a gateway's 502 or 504, or QAHome's refusal while an earlier call is at work
                         over = answer.matches("(?s)HTTP (200|500) .*") && !answer.contains("imported data exist");
+                        known = !answer.startsWith("HTTP 504 ");
                     } catch (IOException e) {
                         answer = "no answer: " + e.getMessage();
+                        known = neverSent(e);
                     }
                     last = oneLine(answer);
                     log("import " + importCall() + ": " + last);
-                    there = answer.contains("[Success]") ? Import.THROUGH : importState();
+                    boolean success = answer.contains("[Success]");
+                    if (known && !success) append(new JSONObject().put("e", "import-over"));
+                    quietUntil = now() + (known ? 0 : timing.importUnknownMs);
+                    waits = false;
+                    there = success ? Import.THROUGH : importState();
                 }
             } catch (SQLException e) {
                 there = null;
@@ -379,20 +406,35 @@ public final class QahomeRunner extends BuilderRun {
                         + ", its failure list is not complete: delete the row of verify_main with src_id " + mainId
                         + " and src_tb 'shell_main' and its rows in verify_item, then call once: " + importCall());
                 }
-                pause = Math.min(pause, timing.importMs / 10);
+                nap = Math.min(nap, timing.importMs / 10);
             } else if (now() >= until) {
                 return there == null ? end(Outcome.STOPPED, "QAHome's database is away: " + last)
                     : end(Outcome.IMPORT_FAILED, "the import did not go through for " + minutes(timing.infraWaitMs) + " (" + last
                         + "); call it by hand once: " + importCall());
             } else {
-                pause = Math.min(pause, until - now());
+                nap = Math.min(nap, until - now());
             }
-            Thread.sleep(Math.max(1, pause));
+            Thread.sleep(Math.max(1, nap));
             pause = Math.min(2 * pause, timing.importPauseMs);
         }
         imported = true;
         append(new JSONObject().put("e", "imported").put("at", System.currentTimeMillis()));
+        try {
+            importState();
+            if (importRows > 1) {
+                accountingProblems.add("QAHome has imported this run " + importRows + " times and shows each failure as often: delete all but one"
+                    + " of its rows of verify_main (src_id " + mainId + ", src_tb 'shell_main'), and their rows of verify_item");
+            }
+        } catch (SQLException e) {
+            log("reading verify_main: " + e.getMessage());
+        }
         return Outcome.IMPORTED;
+    }
+
+    /** Whether nothing took the call at QAHome's address. */
+    private static boolean neverSent(IOException e) {
+        return e instanceof ConnectException || e instanceof NoRouteToHostException || e instanceof UnknownHostException
+            || e instanceof SocketTimeoutException && String.valueOf(e.getMessage()).contains("onnect");   // not "Read timed out"
     }
 
     /** QAHome's import writes its row of verify_main first, and num_new_fail there when all the failures are in. */
@@ -401,8 +443,13 @@ public final class QahomeRunner extends BuilderRun {
              PreparedStatement st = c.prepareStatement("select num_new_fail, id from verify_main where src_id=? and src_tb='shell_main'")) {
             st.setInt(1, mainId);
             try (ResultSet rs = st.executeQuery()) {
-                if (!rs.next()) return Import.NONE;
-                return rs.getString(1) == null ? Import.BEGUN : Import.THROUGH;
+                Import there = Import.NONE;
+                importRows = 0;
+                while (rs.next()) {
+                    importRows++;
+                    if (there != Import.BEGUN) there = rs.getString(1) == null ? Import.BEGUN : Import.THROUGH;
+                }
+                return there;
             }
         }
     }
@@ -416,7 +463,11 @@ public final class QahomeRunner extends BuilderRun {
             case "main": mainId = e.getInt("mainId"); break;
             case "imported": imported = true; break;
             case "gap": gaps++; break;
-            default: break;   // "import": an attempt; verify_main tells whether it went through
+            case "import":
+                quietUntil = now() + timing.importUnknownMs - Math.max(0, System.currentTimeMillis() - e.getLong("at"));
+                break;
+            case "import-over": quietUntil = now(); break;
+            default: break;
         }
     }
 

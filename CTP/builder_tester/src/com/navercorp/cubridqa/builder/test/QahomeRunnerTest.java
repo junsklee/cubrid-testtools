@@ -14,6 +14,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
+import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -437,6 +438,7 @@ public class QahomeRunnerTest {
             timing.writePauseMs = 5;
             timing.importPauseMs = 50;
             timing.importMs = 600;
+            timing.importUnknownMs = 60_000;
         }
 
         /** QAHome's import: its row of verify_main first, num_new_fail there when it is through. */
@@ -449,7 +451,7 @@ public class QahomeRunnerTest {
             FakeQahomeDb.Client own = db.new Client();
             QahomeRunner r = new QahomeRunner(cfg, new BuilderClient(cfg.builderUrl, 2_000, 10_000), own, own, url -> {
                 imports.incrementAndGet();
-                if (!importWorks) throw new IOException("Connection refused");
+                if (!importWorks) throw new ConnectException("Connection refused");
                 if (import_ != null) return import_.get(url);
                 int id = Integer.parseInt(url.replaceAll(".*main_id=", ""));
                 imported(id, 1);
@@ -916,9 +918,11 @@ public class QahomeRunnerTest {
                 "import fails: the report says how to go on: " + r.report());
             r.importWorks = true;
             r.imports.set(1);
+            long t = System.currentTimeMillis();
             o = r.go();
             check(o == QahomeRunner.Outcome.IMPORTED && r.imports.get() == 2 && r.db.table("verify_main").size() == 1,
                 "import fails: the next start imports once: " + o + " " + r.imports.get());
+            check(System.currentTimeMillis() - t < 30_000, "import fails: the refused calls are over, the next start calls at once");
             // imported, but the runner died before it wrote so: verify_main says it, no second call
             File ledger = new File(r.cfg.runDir(), "run.jsonl");
             List<String> lines = new ArrayList<>(Files.readAllLines(ledger.toPath()));
