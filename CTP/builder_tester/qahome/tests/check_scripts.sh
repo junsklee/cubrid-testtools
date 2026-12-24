@@ -77,7 +77,7 @@ ok "$rc $(seen TC_PIN env)" "0 0" "not from another message"
 ctp queues
 script TC_PIN_BRANCH=develop TC_PIN_COMMIT=0123
 mkdir "$ctp/common/sched/status"
-echo > "$ctp/common/sched/status/QUEUE_BEFORE"
+echo MSG_ID:msg-9 > "$ctp/common/sched/status/QUEUE_BEFORE"    # another queue's open message is not ours
 printf 'MSG_ID:msg-1\nBUILD_IS_FROM_GIT:1\nSTART_TIME:2026-12-24 00:34:12 KST\n' > "$ctp/common/sched/status/QUEUE_SHELL"
 cp "$ctp/env" "$work/env"
 script MSG_ID= BUILD_ID= BUILD_SCENARIOS= url= -- YES

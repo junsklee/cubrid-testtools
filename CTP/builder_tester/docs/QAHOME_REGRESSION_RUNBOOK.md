@@ -142,7 +142,7 @@ grep 'no configuration' ~/nohup.out | tail -n 1
 | `no runner ...` | CTP was replaced and the new parts are gone: 3.4, step 2 |
 | `no configuration ...` (no mail comes for this one) | The same |
 | `BUILD_SCENARIOS=...: only shell and shell_debug run here`, `BUILD_TYPE=coverage: ...` | The message belongs to another queue. Whoever sent it must use one whose consumer can run it; for coverage that is `run_shell` on a VM |
-| `CTP has lost message ...` | The consumer was stopped in the first seconds of the run, and then another queue of its line had its turn, which empties CTP's message file. Send the message again (6.4) |
+| `CTP has lost message ...` | The consumer was stopped in the first seconds of the run, and then another queue of its line had its turn, which empties CTP's message file. Send the message again (6.4). Its build: `grep -a 'MSG_ID=<message id>' ~/nohup.out \| grep -aoE 'BUILD_(ID\|SCENARIOS)=[^ ]+' \| sort -u` |
 | `cannot start: ...` | The message or `conf/shell_docker.conf` is wrong: 5.4 |
 
 When the cause is gone, run the build again (6.4).
