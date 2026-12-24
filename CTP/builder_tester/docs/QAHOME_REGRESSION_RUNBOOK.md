@@ -239,7 +239,7 @@ While cases are open, `runtime.log` gets a `progress:` line every 5 minutes. `SU
 | `DONE` grows | It works | Wait. The usual times are in 4.1 |
 | `the request waits for others in the Builder's queue` | A developer's full suite is first, because only one big request runs at a time. Small requests do not hold the run up, nor the run them | Wait. The Builder's page shows which requests run and how far they are, but not whose they are: if it takes too long, ask the developers. After 24 hours the run gives up its open cases; no mail comes before |
 | `in flight N`, `DONE` stays the same | A few long cases are left | Wait. A case ends after 60 minutes at the latest |
-| `DONE` grows slowly, and a tester runs fewer cases than it may | Its disk is slow, and it holds back new cases until fewer than 4 run: `[DiskProbe]` in its log (5.8) | Wait. In every run: `regression_disk_slow_ms` in its settings (1000 in `qahome/conf`; without the line 200, too low for cases on the disk) |
+| `DONE` grows slowly, and a tester runs fewer cases than it may | Its disk is slow, and it holds back new cases until fewer than 4 run: `[DiskProbe]` in its log (5.8) | Wait. In every run: `regression_disk_slow_ms` in its settings must be 10000, as in `qahome/conf` |
 | `ALONE=N` goes down slowly | Failed cases run one at a time on each tester | Wait. It ends after 4 hours at the latest; time in which they wait for a slow disk counts, too |
 | `writes waiting N (...)`, N grows | QAHome's database does not take the rows | 7.4 |
 | `waiting for ...` | Something is missing at the start or the end of the run | Section 7 |
@@ -744,7 +744,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `Tester ...: crash archives are not kept there (...)` * | The tester cannot write to `ERROR_BACKUP` | The same |
 | `Tester ...: QAHome may not find its crash archives (...)` * | The address in the crash links is wrong | `regression_ssh_host` in the tester's settings (3.3), then restart the tester |
 | `Left out ...: ...` * | This tester got no cases at the last look: it does not answer, its disk hangs or is full, or it runs old code | 7.2 |
-| `Disk of ...: slow at N of K looks; ...` | How often the disk was slow. -1 ms: not measured yet | Slow at more than a quarter of the looks: `regression_disk_slow_ms` must be 1000 in the tester's settings. If it is, tell the owner of the storage |
+| `Disk of ...: slow at N of K looks; ...` | How often the disk was slow. -1 ms: not measured yet | Slow at more than a quarter of the looks: `regression_disk_slow_ms` must be 10000 in the tester's settings. If it is, tell the owner of the storage |
 | `Failed cases waited ... for a tester whose disk is not slow` | 30 minutes at most | |
 | `Write given up: ...` * | The database refused a row for good | Give the line to the developers of builder-tester. QAHome lacks this row |
 | `Accounting problem: ...` * | Rows are missing in QAHome's database, also after two more starts | The same. The run was imported without them |
@@ -769,7 +769,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `earlier run ...: ...` | Tidying up did not work; the text says why. Often a file that somebody put into the directory | Remove that file |
 | `testers: using ...; left out: ...`, `testers: none usable; left out: ...` | The testers of this run | Left out: 7.2 |
 | `tester ...: core files are not found there ...` | As in the report | 3.2, step 5 |
-| `tester ...: its disk is slow (a synced 4 KB write takes N ms)`, `... fast enough again ...` | Normal is 5 to 60 ms, and 200 to 900 ms while the longest cases write. Slow is `regression_disk_slow_ms` and more, 1000 in `qahome/conf` | Often: tell the owner of the storage |
+| `tester ...: its disk is slow (a synced 4 KB write takes N ms)`, `... fast enough again ...` | Normal is 5 to 60 ms, and 1 to 9 s while the longest cases write. Slow is `regression_disk_slow_ms` and more, 10000 in `qahome/conf` | Often: tell the owner of the storage |
 | `waiting for a usable tester: ...` | 120 minutes, then the runner stops and is started again (1.3) | 7.2 |
 | `waiting for the other testers: ...` | 10 minutes at most, then the run starts without them | 7.2 |
 | `waiting for the package: ...` | `HTTP 404`: ten minutes, then the run ends (1.5). Else 120 minutes, then as above | 7.6 |

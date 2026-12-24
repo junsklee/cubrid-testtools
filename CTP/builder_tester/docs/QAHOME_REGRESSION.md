@@ -282,6 +282,9 @@ fault** in the answer, and the runner sends the case elsewhere.
   answers, and tries again every 10 minutes.
 - **CTP** comes from the repository at the commit the Builder fixed for the request (`shell_ctp_from_repo`), whatever
   the tester's own `ctp_sql_pin` says. When it cannot be had, that is a system fault: another CTP could change a verdict.
+  All cases share one directory per commit (`SharedCtp`, `ctp_regression_<port>_...` in the work directory): the container
+  has it read-only, and the case writes to a layer of its own above it. A copy for each case was two thirds of all files that
+  were made and removed around it. A commit that no case asked for in two days goes, and so does what an earlier process left.
 - **The checkout** is in the container where the CTP nodes have it, `/home/shell/cubrid-testcases-private-ex`:
   a case's path is in its console and its `.result`, and QAHome recognises a testcase file by
   `.../cubrid-testcases-private-ex/` in front of it. With `tc_checkout_mode=shared`, as both configurations of
@@ -321,14 +324,15 @@ fault** in the answer, and the runner sends the case elsewhere.
   for it, in the console, the result or a log of the case's servers. When less than 40 GB were free at some time, that is
   a fault too. With more room the case ran into a limit of its own, `/dev/shm` for example, and its verdict counts.
 - **The disk's speed** (`DiskProbe`). Every 10 s the tester writes 4 KB to its work directory and waits until
-  the disk has it. Normal is 5 to 60 ms, on the array's worst quarter of an hour 70 to 320 ms, and 200 to 900 ms
-  for minutes while the longest cases of a full run write.
-  - Median of the last 12 at `regression_disk_slow_ms` or more: the disk is *slow*. No new regression case starts while
-    4 or more tests run; tests of others do not wait behind it. The settings in `qahome/conf` say 1,000 ms. The
-    default, 200 ms, cost the first full run on func45 37 of 141 minutes and spared no failure: cases beside
-    slow and beside fast writes failed as rarely and took as long.
-  - One write waiting 10 s or more: the disk *hangs*. The tester is unusable meanwhile, and section 4 applies to
-    the cases that ran.
+  the disk has it. Normal is 5 to 60 ms. That write waits for a flush of the whole virtual disk, which takes 1 to 9 s for
+  minutes, and 25 at most, while the longest cases of a full run write. The cases do not wait for it:
+  `shell_overlay_volatile` drops their own flushes.
+  - Median of the last 12 at `regression_disk_slow_ms` (10 s) or more: the disk is *slow*. No new regression case starts
+    while 4 or more tests run; tests of others do not wait behind it. Lower limits cost time and spared no failure: 200 ms
+    took 37 of the 141 minutes of the first full run on func45, and with 1 s only 9 to 16 of 24 cases ran in the first
+    quarter of an hour of a debug run at night. Cases beside slow and beside fast writes failed as rarely and took as long.
+  - One write waiting `regression_disk_stall_ms` (60 s) or more: the disk *hangs*. The tester is unusable meanwhile, and
+    section 4 applies to the cases that ran.
 - **Memory.** Regression cases take part in the tester's memory eviction (`shell_evict_mem_avail_floor_mb`):
   short of memory, the tester ends the case that frees the most and runs it again later, before the kernel
   kills a server. The ended run counts nowhere. A case that is over, or whose check found a crash, is not taken.
@@ -404,8 +408,8 @@ finds crashes only through `FATAL ERROR` lines.
 **CTP's own functions find them.** CTP looks for crashes in three places: `do_check_more_errors` after
 the case, the same function inside a case (CTP's `cubrid` wrapper calls it before every `deletedb`), and
 `do_save_snapshot_by_type` after a failed server start or `checkdb`. `crash_check.sh` runs these functions
-from the case's own CTP, in the container, in a shell of its own; the case's copy of `shell_utils.sh`
-sends the calls inside the case there too. So detection, stacks, SUMMARY lines, links and the text in
+from the run's CTP, in the container, in a shell of its own; the `shell_utils.sh` that the cases read
+sends the calls inside a case there too. So detection, stacks, SUMMARY lines, links and the text in
 `.result` are CTP's. At present only a case that calls the last one itself gets there (`bug_bts_9603`), on the VMs too:
 CTP's list of failures to ignore (`recovery_ignore_item.conf`) has an empty line, and with that `grep -f` ignores every
 failure. What differs is around the functions:
@@ -571,7 +575,7 @@ Everything stays on the disk; no RAM disk (`scratch=disk`). Skipping a case's ow
 | A case is ended and run again under | 7,168 MB | 3,072 MB |
 | No new case under | 40 GB of free disk | 40 GB |
 | Old crash archives go under | 60 GB of free disk | 60 GB |
-| The disk counts as slow from | 1,000 ms for a synced 4 KB write | 1,000 ms |
+| The disk counts as slow from | 10 s for a synced 4 KB write | 10 s |
 
 All testers name the same test image by its content (`docker_test_image=cubridci/cubridci@sha256:...`): the tag moves, and
 every start of a tester pulls it. A case's answer names its image, and the run's report says when they differ.
