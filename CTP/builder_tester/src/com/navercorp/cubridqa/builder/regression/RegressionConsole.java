@@ -47,6 +47,7 @@ public final class RegressionConsole {
     private volatile boolean closed;
     private long startedNanos;
     private long endedNanos;
+    private long doneNanos;
 
     public RegressionConsole(String token, int maxConsoleBytes) {
         this.start = ("@@QDR-START " + token + "@@").getBytes(StandardCharsets.US_ASCII);
@@ -133,6 +134,7 @@ public final class RegressionConsole {
         }
         if (part == Part.AFTER && equal(l, done)) {
             part = Part.DONE;
+            doneNanos = System.nanoTime();
             return;
         }
         for (byte b : l) {
@@ -222,6 +224,8 @@ public final class RegressionConsole {
     public synchronized long startedNanos() { return startedNanos; }
     /** When the end marker was read (System.nanoTime), 0 before. */
     public synchronized long endedNanos() { return endedNanos; }
+    /** When the done marker was read (System.nanoTime), 0 before. */
+    public synchronized long doneNanos() { return doneNanos; }
     /** Bytes of console the case printed. */
     public synchronized long consoleBytes() { return caseBytes + (heldNewline ? 1 : 0); }
     /** Console bytes not kept. */

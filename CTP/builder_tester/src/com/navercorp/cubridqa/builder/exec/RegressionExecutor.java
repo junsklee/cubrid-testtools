@@ -435,8 +435,21 @@ public final class RegressionExecutor {
         metrics.durationMs(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs));
         b.executionMetrics(metrics.build());
         log.info("Regression case " + request.getTestPath() + ": " + (fault != null ? "fault: " + fault
-            : "ran, timedOut=" + a.timedOut + ", " + a.elapseMs + " ms"));
+            : "ran, timedOut=" + a.timedOut + ", " + a.elapseMs + " ms" + aroundTheCase(startNs, a)));
         return b.build();
+    }
+
+    /** Where the time of an attempt went that is not the case's own; empty when a part of it is not known. */
+    private static String aroundTheCase(long startNs, RegressionAnswer a) {
+        RegressionConsole c = a.console;
+        if (c == null || !c.done() || a.launchedNanos == 0 || a.goneNanos == 0) return "";
+        return String.format("; around it, in ms: host %d, set-up %d, after-case check %d, container's end %d, clean-up %d",
+            ms(startNs, a.launchedNanos), ms(a.launchedNanos, c.startedNanos()), ms(c.endedNanos(), c.doneNanos()),
+            ms(c.doneNanos(), a.goneNanos), ms(a.goneNanos, System.nanoTime()));
+    }
+
+    private static long ms(long from, long to) {
+        return TimeUnit.NANOSECONDS.toMillis(to - from);
     }
 
     /** Returns null when the case ran (its verdict decides), else the status to answer. left: its container, when Docker did not remove it. */
@@ -582,6 +595,7 @@ public final class RegressionExecutor {
         Process client = null;   // docker run, while there may be a container
         try {
             health.start();
+            a.launchedNanos = System.nanoTime();
             Process process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
             client = process;
             Thread reader = new Thread(() -> {
@@ -643,6 +657,7 @@ public final class RegressionExecutor {
                 process.destroyForcibly();
             }
             client = null;
+            a.goneNanos = System.nanoTime();
             reader.join(10_000);
         } finally {
             if (client != null) {

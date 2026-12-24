@@ -38,6 +38,9 @@ public final class RegressionAnswer {
     public Integer finalCheckExit;
     public volatile boolean timedOut;
     public long elapseMs;
+    /** When docker run was started, and when the container was gone (System.nanoTime), 0 before; only for the tester's log. */
+    public long launchedNanos;
+    public long goneNanos;
     public long diskFreeMinMb = -1;
     public String diskFreeMinPath;
     public long floorMb;
