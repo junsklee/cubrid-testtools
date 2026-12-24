@@ -588,6 +588,11 @@ work on func45 (`docs/perf/PLAN.md`):
   seconds. A whole release suite needs only about 13 core-hours.
 - **The disk needs room at the start.** The longest cases start first and together. One case writes up to
   64 GB, 15 cases 20 GB or more. A machine should have 200 GB free before a full run.
+- **What the storage writes without a pause sets the pace.** A case writes 0.6 to 0.7 GB on average, most of it the volumes
+  of its databases, which are formatted and soon deleted again; 24 cases write 200 to 400 MB/s. On func45 the same cases
+  came at 34 a minute in the evening and at 20 to 22 in the night of 24 December 2026, when the storage under it wrote only 160 MB/s.
+  Nothing on the machine changes that: a file system of its own for the cases' files and a longer write-back
+  (`vm.dirty_*`) brought nothing, because 31 GB of memory cannot hold the databases of 24 cases until they are deleted.
 - One tester process on func45 serves developers and the regression, because only then do its limits hold for
   the sum of both. A second process there would count its own cases only.
 

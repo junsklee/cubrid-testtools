@@ -413,6 +413,13 @@ made at that size (one that is grown from a small image keeps a journal of 10 MB
 swap, a synchronised clock, Docker, git and the Java 8 JDK (`java-1.8.0-openjdk-devel`). It must reach the Builder's
 network, `192.168.1.91:8080`, `github.com`, Docker Hub once, and `jira.cubrid.org` if crashes are reported from QAHome.
 
+Its storage must write 200 MB/s for minutes, not only into a cache. Look before the machine is in use, for the test keeps
+the disk busy until all is written:
+
+```
+dd if=/dev/zero of=/home/dd.test bs=16M count=2560 oflag=direct conv=fdatasync; rm /home/dd.test     # 40 GB: at most 200 s
+```
+
 **As root:**
 
 ```
@@ -684,7 +691,7 @@ Then look at the failures in QAHome as before. These cases behave differently th
 | `_35_cherry/issue_21654_server_side_loaddb/stat_info` | Passes in release, but checks nothing: it looks at the counters of a load before there are any. The report names it (5.2) |
 | `_06_issues/_24_1h/cbrd_25369`, `_35_cherry/issue_21654_server_side_loaddb/with_dml_1`, `_01_utility/_40_broker/_enhance_b2` | Fail now and then while other cases run beside them, and pass when they run again alone |
 | `_06_issues/_17_1h/cbrd_20759/hide_cubrid_replay`, `.../hide_broker_log_runner` | Look every 0.05 s, with `ps`, for a program that lives 0.05 to 0.14 s and hides its password after its start. When the last look comes too early they see the password and fail, now and then also in every repeat. On the VMs 6 and 1 of 214 runs had to repeat them |
-| `_35_cherry/issue_21654_server_side_loaddb/cbrd_23372`, `_06_issues/_24_2h/cbrd_25511`, `_06_issues/_24_1h/cbrd_25232`, `_06_issues/_11_2h/bug_bts_6327` | Look a moment too early for a lock, for the port of the CUBRID manager, or for a line of the broker's log. With 24 cases at once they fail now and then at first and pass when repeated |
+| `_35_cherry/issue_21654_server_side_loaddb/cbrd_23372`, `_06_issues/_24_2h/cbrd_25511`, `_06_issues/_24_1h/cbrd_25232`, `_06_issues/_25_2h/cbrd_26159`, `_06_issues/_25_1h/cbrd_26020`, `_06_issues/_11_2h/bug_bts_6327` | Look a moment too early for a lock, for the port of the CUBRID manager, or for a line of the broker's log. With 24 cases at once they fail now and then at first and pass when repeated |
 | `_06_issues/_11_2h/bug_bts_5295` | The console says `python: command not found`. It changes nothing: the check that needs `python` (2) looks for an error in the output, where the program never writes one, so it cannot fail on the VMs either |
 | `_06_issues/_26_2h/cbrd_26777`, `cbrd_27831` | Four checks more in debug than on the VMs: there the group may write to `$CUBRID` itself (mode 0775), and the cases leave these checks out. With that mode they do so here too |
 
