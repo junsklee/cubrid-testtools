@@ -211,8 +211,8 @@ public final class CtpCheck {
             x = x.replaceFirst("(?s)=+ CONSOLE OUTPUT =+\n.*", "");
             y = y.replaceFirst("(?s)=+ CONSOLE OUTPUT =+\n.*", "");
         }
-        String[] a = plain(x).split("\n", -1);
-        String[] b = plain(y).split("\n", -1);
+        String[] a = linksSorted(plain(x)).split("\n", -1);
+        String[] b = linksSorted(plain(y)).split("\n", -1);
         if (Arrays.equals(a, b)) return;
         out.add(what + "text of " + x.length() + "/" + y.length() + " bytes, " + a.length + "/" + b.length + " lines");
         // the lines between the common beginning and the common end
@@ -247,7 +247,34 @@ public final class CtpCheck {
             .replaceAll("\\d\\d:\\d\\d:\\d\\d", "<time>")
             .replaceAll("\\b1[789]\\d{8}\\b", "<seconds>")   // what date +%s prints
             .replaceAll("time=\\d+", "time=<seconds>")
-            .replaceAll("\\d{4}-\\d\\d-\\d\\d", "<day>");
+            .replaceAll("\\d{4}-\\d\\d-\\d\\d", "<day>")
+            .replaceAll("_\\d{8}_\\d{4}\\.", "_<minute>.")   // a server's log names the minute it started
+            // CTP's $CUBRID/log keeps the directories that the cases before made; here every case begins with a fresh one
+            .replaceAll("(?m)^\\+ rm -rf <CUBRID>/log/\\w+( <CUBRID>/log/\\w+)*$", "+ rm -rf <CUBRID>/log/*");
+    }
+
+    /**
+     * Links in a row without a stack between them (files whose names begin with "core" but are no cores, such as the logs of a
+     * database "coredb") in one order: CTP writes them in the order "find" meets them, the order of their making in a small
+     * directory, and that differs from run to run on both sides.
+     */
+    static String linksSorted(String s) {
+        String[] lines = s.split("\n", -1);
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < lines.length; ) {
+            int j = i;
+            while (j < lines.length && lines[j].startsWith("<!--HTMLESCAPESTART--><a class=SHELLCORE ")) j++;
+            if (j - i > 1) {
+                String[] group = Arrays.copyOfRange(lines, i, j);
+                Arrays.sort(group);
+                for (String l : group) out.append(l).append('\n');
+                i = j;
+            } else {
+                out.append(lines[i]).append('\n');
+                i++;
+            }
+        }
+        return out.substring(0, out.length() - 1);
     }
 
     private static Map<String, Case> cases(int main, String side, File log) throws Exception {

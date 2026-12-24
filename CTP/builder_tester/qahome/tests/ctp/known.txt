@@ -8,6 +8,7 @@ a_directory      text       -          the repeats find the directory in the pla
 b_rm_dir         text       -          the repeats of CTP do not find the script
 b_rm_case        text       -          the repeats of CTP do not find the script
 b_mv_dir         text       -          the repeats of CTP do not find the script
+d_no_dir         text       -          the repeats of CTP do not find the script (it removes its own directory)
 b_damage2        NOK/2/N/N  OK/0/N/N   b_damage1 removed a directory of $CUBRID and left files in $HOME and /tmp
 e_left_helps     OK/1/N/N   NOK/2/N/N  the repeat finds a file of the first run
 e_left_hurts     NOK/2/N/N  OK/1/N/N   the repeat finds a file of the first run

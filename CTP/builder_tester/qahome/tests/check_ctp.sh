@@ -70,7 +70,9 @@ bash "$here/lab.sh" tc "$lab/tc-src"
 bash "$here/lab.sh" build "$QDR_BUILD" "$QDR_ENGINE" "$QDR_PACKAGES"
 bash "$here/lab.sh" builder start
 bash "$here/lab.sh" tester start 1
-bash "$here/lab.sh" conf testers=127.0.0.1:18191 case_timeout_minutes=$minutes testcase_retry_num=2 lease_minutes=5 infra_wait_minutes=5 tester_wait_minutes=1 \
+# crash_full_archives: CTP archives every crash. Ours links the fourth crash of a run with the same SUMMARY to the first archive (design,
+# section 8; check_tester.sh crash), and the made-up crashes all have one SUMMARY
+bash "$here/lab.sh" conf testers=127.0.0.1:18191 case_timeout_minutes=$minutes testcase_retry_num=2 lease_minutes=5 infra_wait_minutes=5 tester_wait_minutes=1 crash_full_archives=1000 \
     "feedback_notice_qahome_url=http://127.0.0.1:$import_port/import?main_id=<MAINID>"
 mkdir -p "$lab/node/conf" "$lab/node/out"
 : > "$lab/node/conf/core_excludes"
