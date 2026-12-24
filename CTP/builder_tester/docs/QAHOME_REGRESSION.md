@@ -435,7 +435,7 @@ core was there is a text that names the first archive. Its link opens the first 
 core, because `analyze_failure.sh` looks a core up by name. It is counted per tester because the link and the
 archive must be on the same host. A repeat that comes while the first archive is still being written keeps
 a link to its own stacks. A crash without a core goes by its first `FATAL ERROR` line, a snapshot by its
-kind and case.
+kind and case, and a core without a SUMMARY (a file that only has such a name, too) by its case.
 
 **A crash always counts.** Its text is in the `.result` before the archive is written; only the text of a failed server
 start or `checkdb` comes after it, as in CTP. Until the text is complete, a line like CTP's own stands in for it:

@@ -283,10 +283,15 @@ public final class CrashStore {
         return (a >= 0 && b > a ? title.substring(a + 1, b) : title).trim();
     }
 
-    /** What makes a crash a repeat of another: its SUMMARYs; a snapshot only repeats one of the same case. */
+    /** What makes a core a repeat of another: its SUMMARY; one without a SUMMARY only repeats one of the same case. */
+    private static String key(Crash c, String test) {
+        return c.summary.isEmpty() ? "(no summary) in " + test : c.summary;
+    }
+
+    /** The keys of all that a crash consists of; a snapshot, too, only repeats one of the same case. */
     private static Set<String> keys(List<Crash> crashes, String result, String asked, String test) {
         Set<String> keys = new LinkedHashSet<>();
-        for (Crash c : crashes) keys.add(c.summary.isEmpty() ? "(no summary)" : c.summary);
+        for (Crash c : crashes) keys.add(key(c, test));
         Matcher m = SNAPSHOT.matcher(asked);
         if (m.matches()) keys.add(m.group(1) + " error in " + test);
         if (keys.isEmpty()) {
@@ -515,9 +520,8 @@ public final class CrashStore {
         if (!"full".equals(kept)) {
             JSONArray links = new JSONArray();
             for (Crash x : c.crashes) {
-                String key = x.summary.isEmpty() ? "(no summary)" : x.summary;
-                for (Kept first : complete(c.run, key)) {
-                    String core = coreOf(first, x.summary);
+                for (Kept first : complete(c.run, key(x, c.test))) {
+                    String core = coreOf(first, x);
                     if (core == null) continue;
                     links.put(new JSONObject().put("core", x.core).put("toArchive", first.name).put("toCore", core));
                     break;
@@ -528,11 +532,15 @@ public final class CrashStore {
         return out;
     }
 
-    private static String coreOf(Kept k, String summary) {
+    /** The core of k that x repeats: of several with its SUMMARY the one with its name, but for the pid. */
+    private static String coreOf(Kept k, Crash x) {
+        String any = null;
         for (Crash c : k.crashes) {
-            if (c.summary.equals(summary)) return c.core;
+            if (!c.summary.equals(x.summary)) continue;
+            if (c.core.replaceAll("[0-9]+", "").equals(x.core.replaceAll("[0-9]+", ""))) return c.core;
+            if (any == null) any = c.core;
         }
-        return null;
+        return any;
     }
 
     /** The result text with the links of a repeat's cores opening the first archive ({@code links} of finish). */

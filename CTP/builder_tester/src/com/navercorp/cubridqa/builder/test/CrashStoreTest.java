@@ -105,6 +105,7 @@ public class CrashStoreTest {
     }
 
     private static final class Case {
+        String test = "shell/_01/x/cases/x.sh";
         String name;
         String text;
         CrashStore.Claim claim;
@@ -113,7 +114,10 @@ public class CrashStoreTest {
 
     /** A case that crashed: what its container asks. */
     private Case crash(CrashStore store, String run, String... coreAndSummary) {
-        Case c = new Case();
+        return crash(new Case(), store, run, coreAndSummary);
+    }
+
+    private Case crash(Case c, CrashStore store, String run, String... coreAndSummary) {
         c.name = String.format("AUTO_11.5.0.2856-1b26459_20261224_10%02d%02d", asked / 60, asked % 60);
         asked++;
         c.text = result(c.name, coreAndSummary);
@@ -122,7 +126,7 @@ public class CrashStoreTest {
     }
 
     private void ask(CrashStore store, String run, Case c) {
-        c.claim = store.ask(run, 3, c.name, 5 * 1024 * 1024, c.text, work, "shell/_01/x/cases/x.sh");
+        c.claim = store.ask(run, 3, c.name, 5 * 1024 * 1024, c.text, work, c.test);
         c.text = c.text.replace(c.name, c.claim.name);
     }
 
@@ -228,7 +232,19 @@ public class CrashStoreTest {
         Case odd = done(s, crash(s, "r", "/opt/cubrid/core.1", "a[1] at b[2].c"));
         check(odd.crash.getJSONArray("crashes").getJSONObject(0).getString("summary").equals("a[1] at b[2].c"), "outermost brackets: " + odd.crash);
         Case empty = done(s, crash(s, "r", "/opt/cubrid/core.1", ""));
-        check(empty.crash.getJSONArray("keys").getString(0).equals("(no summary)"), "no summary: " + empty.crash);
+        check(empty.crash.getJSONArray("keys").getString(0).equals("(no summary) in shell/_01/x/cases/x.sh"), "no summary: " + empty.crash);
+        // Files named core* that are no cores, too: a repeat only within its case, and each opens its own counterpart
+        String[] files = {"/w/core.12", "", "/w/coredb_createdb.err", "", "/w/coredb_deletedb.err", ""};
+        for (int i = 0; i < 4; i++) {
+            Case other = new Case();
+            other.test = "shell/_01/y/cases/y.sh";
+            done(s, crash(other, s, "r", files));
+            check("full".equals(other.crash.getString("kept")) == i < 3, "no summary, another case, run " + i + ": " + other.crash);
+            if (i == 3) {
+                check(other.text.contains("'/w/coredb_deletedb.err', 'AUTO_") && other.text.contains("'/w/coredb_createdb.err', 'AUTO_")
+                    && !other.text.contains("', '" + other.claim.name + "'"), "each link opens the same file of the case's first archive: " + other.text);
+            }
+        }
         for (int i = 0; i < 4; i++) {
             Case fatal = new Case();
             fatal.name = "AUTO_11.5.0.2856-1b26459_20261224_11000" + i;
