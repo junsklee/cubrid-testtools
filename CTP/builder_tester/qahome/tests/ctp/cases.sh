@@ -400,6 +400,10 @@ before=$(od -An -c $r)
 } >> $r 2>&1
 nok 1 "to see the text"
 X
+    t b_env <<'X'
+{ env | sort; echo "open files: $(ls /proc/$$/fd | tr '\n' ' ')"; ulimit -a; } >> $r
+nok 1 "to see the text"
+X
     # ------------------------------------------------------------ e: repeats
     t e_pass2 <<'X'
 echo "run $n"; [ $n -ge 2 ] && ok 1 || nok 1 "in run $n"
@@ -622,6 +626,8 @@ X
 
 crashes() {
     local core='core_of() { gcore -o "$2" $(pgrep -u $(id -u) -x "$1" | head -n 1) > /dev/null 2>&1; }'
+    # CTP's "init" puts its own "cubrid" in front, which looks for crashes before a deletedb and after a failed start
+    local ctps='export PATH=$init_path:$PATH'
     # quick to make: the core of a program that does nothing, under a name of its own
     local nap='cp /bin/sleep ./qdr_nap; ./qdr_nap 300 & sleep 0.5'
     t d_none <<'X'
@@ -686,20 +692,22 @@ core_of cub_server \$CUBRID/core; core_of cub_cas \$CUBRID/core; ls \$CUBRID/cor
 X
     t d_in_check <<X
 $core
+$ctps
 # CTP looks for cores before a database is deleted, too: in the case, and again after it
 cub_master; sleep 1; core_of cub_master \$CUBRID/core
 cubrid createdb --db-volume-size=20M --log-volume-size=20M coredb en_US.utf8 > /dev/null 2>&1
 cubrid deletedb coredb; ls \$CUBRID/core.* 2> /dev/null | wc -l; ok 1
 X
-    t d_in_check_elsewhere <<'X'
+    t d_in_check_elsewhere <<X
+$ctps
 # CTP takes the directory of the moment for the case's: what its check finds there goes into a .result that nobody reads
-echo x > $CUBRID/core.4711
+echo x > \$CUBRID/core.4711
 cubrid createdb --db-volume-size=20M --log-volume-size=20M coredb en_US.utf8 > /dev/null 2>&1
-(cd $CUBRID/databases && cubrid deletedb coredb); ls $CUBRID/core.* 2> /dev/null | wc -l; ok 1
+(cd \$CUBRID/databases && cubrid deletedb coredb); ls \$CUBRID/core.* 2> /dev/null | wc -l; ok 1
 X
     # A checkdb or a server's start that fails with words that are not on CTP's list (recovery_ignore_item.conf) leaves a
     # snapshot, and a line in the .result
-    local fails='fails_with() { mv $CUBRID/bin/cubrid $CUBRID/bin/cubrid.real; printf "%s\n" "#!/bin/bash" "echo \"$1\"; exit 3" > $CUBRID/bin/cubrid; chmod +x $CUBRID/bin/cubrid; }
+    local fails=$ctps$'\n''fails_with() { mv $CUBRID/bin/cubrid $CUBRID/bin/cubrid.real; printf "%s\n" "#!/bin/bash" "echo \"$1\"; exit 3" > $CUBRID/bin/cubrid; chmod +x $CUBRID/bin/cubrid; }
 mended() { mv -f $CUBRID/bin/cubrid.real $CUBRID/bin/cubrid; }'
     t d_checkdb_fails <<X
 $fails
@@ -722,13 +730,22 @@ X
 $fails
 fails_with "words that nobody knows"; cubrid server stop anydb; echo "exit \$?"; mended; ok 1
 X
+    # CTP_CORE_EXCLUDE_FILE has the word "qdr_skip", and the analysis of a core names its path
     t d_excluded <<X
 $core
-cp /bin/sleep ./qdr_skip; ./qdr_skip 300 & sleep 0.5; core_of qdr_skip ./core; ls core.* | wc -l; ok 1
+$nap; mkdir qdr_skip; core_of qdr_nap ./qdr_skip/core; ls qdr_skip | wc -l; ok 1
 X
     t d_excluded_one <<X
 $core
-cp /bin/sleep ./qdr_skip; ./qdr_skip 300 & sleep 0.5; core_of qdr_skip ./core; echo x > core.4711; ls core.* | wc -l; ok 1
+$nap; mkdir qdr_skip; core_of qdr_nap ./qdr_skip/core; echo x > core.4711; ls qdr_skip | wc -l; ok 1
+X
+    t d_excluded_server <<X
+$core
+# when all cores of servers are on the list, the others do not count either
+sed -i 's/^data_buffer_size.*/data_buffer_size=32M/' \$CUBRID/conf/cubrid.conf
+cubrid createdb --db-volume-size=20M --log-volume-size=20M coredb en_US.utf8 > /dev/null 2>&1
+cubrid server start coredb > /dev/null 2>&1
+mkdir \$CUBRID/qdr_skip; core_of cub_server \$CUBRID/qdr_skip/core; echo x > \$CUBRID/core.4711; ls \$CUBRID/qdr_skip | wc -l; ok 1
 X
     t d_fatal <<'X'
 mkdir -p $CUBRID/log/server; echo "Time: 12/24/26 01:02:03.000 - FATAL ERROR *** file x.c, line 1 the case" >> $CUBRID/log/server/x.err; ok 1
@@ -764,16 +781,19 @@ X
 echo "FATAL ERROR" > x.err; echo "FATAL ERROR"; ok 1
 X
     t d_fatal_in_check <<'X'
+export PATH=$init_path:$PATH
 echo "FATAL ERROR" > $CUBRID/log/x.err
 cubrid createdb --db-volume-size=20M --log-volume-size=20M coredb en_US.utf8 > /dev/null 2>&1
 cubrid deletedb coredb; cat $CUBRID/log/qa_fatal_error_count.log; ok 1
 X
     t d_fatal_in_check_more <<'X'
+export PATH=$init_path:$PATH
 echo "FATAL ERROR" > $CUBRID/log/x.err
 cubrid createdb --db-volume-size=20M --log-volume-size=20M coredb en_US.utf8 > /dev/null 2>&1
 cubrid deletedb coredb; echo "FATAL ERROR again" >> $CUBRID/log/x.err; ok 1
 X
     t d_no_server <<'X'
+export PATH=$init_path:$PATH
 cubrid server start no_such_db; ok 1
 X
     t d_nok_then <<'X'
