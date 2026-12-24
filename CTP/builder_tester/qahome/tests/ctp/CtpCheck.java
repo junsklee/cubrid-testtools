@@ -230,7 +230,7 @@ public final class CtpCheck {
             .replaceAll("/home/shell/CUBRID|/root/CUBRID", "<CUBRID>")
             .replaceAll("/home/shell/CTP|/workspace/CTP", "<CTP>")
             .replaceAll("[^ '(\n]{0,99}/ERROR_BACKUP/", "<archives>/")
-            .replaceAll("AUTO_([0-9.]+-[0-9a-f]+)_\\d{8}_\\d{6}", "AUTO_$1_<time>")
+            .replaceAll("AUTO_([A-Z_-]*[0-9.]+-[0-9a-f]+)_\\d{8}_\\d{6}", "AUTO_$1_<time>")
             .replaceAll("on host [0-9.]+ ?\\(", "on host <host>(")
             .replaceAll("(<time>'), '[0-9.]+', '\\d+', '[^']*'", "$1, <account>")
             .replaceAll("core\\.\\d+", "core.<pid>")

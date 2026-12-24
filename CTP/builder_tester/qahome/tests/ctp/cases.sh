@@ -690,6 +690,37 @@ cub_master; sleep 1; core_of cub_master \$CUBRID/core
 cubrid createdb --db-volume-size=20M --log-volume-size=20M coredb en_US.utf8 > /dev/null 2>&1
 cubrid deletedb coredb; ls \$CUBRID/core.* 2> /dev/null | wc -l; ok 1
 X
+    t d_in_check_elsewhere <<'X'
+# CTP takes the directory of the moment for the case's: what its check finds there goes into a .result that nobody reads
+echo x > $CUBRID/core.4711
+cubrid createdb --db-volume-size=20M --log-volume-size=20M coredb en_US.utf8 > /dev/null 2>&1
+(cd $CUBRID/databases && cubrid deletedb coredb); ls $CUBRID/core.* 2> /dev/null | wc -l; ok 1
+X
+    # A checkdb or a server's start that fails with words that are not on CTP's list (recovery_ignore_item.conf) leaves a
+    # snapshot, and a line in the .result
+    local fails='fails_with() { mv $CUBRID/bin/cubrid $CUBRID/bin/cubrid.real; printf "%s\n" "#!/bin/bash" "echo \"$1\"; exit 3" > $CUBRID/bin/cubrid; chmod +x $CUBRID/bin/cubrid; }
+mended() { mv -f $CUBRID/bin/cubrid.real $CUBRID/bin/cubrid; }'
+    t d_checkdb_fails <<X
+$fails
+fails_with "words that nobody knows"; cubrid checkdb anydb; echo "exit \$?"; mended; ok 1
+X
+    t d_start_fails <<X
+$fails
+fails_with "words that nobody knows"; cubrid server start anydb; echo "exit \$?"; mended; nok 1; ok 2
+X
+    t d_start_fails_known <<X
+$fails
+fails_with "Cannot find the index on t"; cubrid server start anydb; echo "exit \$?"; mended; ok 1
+X
+    t d_start_fails_skip <<X
+$fails
+export SKIP_CHECK_RECOVERY_ERROR=TRUE
+fails_with "words that nobody knows"; cubrid server start anydb; echo "exit \$?"; mended; ok 1
+X
+    t d_stop_fails <<X
+$fails
+fails_with "words that nobody knows"; cubrid server stop anydb; echo "exit \$?"; mended; ok 1
+X
     t d_excluded <<X
 $core
 cp /bin/sleep ./qdr_skip; ./qdr_skip 300 & sleep 0.5; core_of qdr_skip ./core; ls core.* | wc -l; ok 1
