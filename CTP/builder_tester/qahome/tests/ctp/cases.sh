@@ -639,7 +639,7 @@ X
 $core
 cub_master; sleep 1; core_of cub_master \$CUBRID/core; ls \$CUBRID/core.* | wc -l; ok 1
 X
-    t d_in_cases <<X
+    t d_in_own_dir <<X      # never "cases" in a script's own name: CTP cuts the path at the last one, its thread dies, and the run hangs (Test.java, runAll)
 $core
 $nap; core_of qdr_nap ./core; ok 1
 X
