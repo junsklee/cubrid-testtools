@@ -233,7 +233,11 @@ public final class CtpCheck {
             .replaceAll("AUTO_([0-9.]+-[0-9a-f]+)_\\d{8}_\\d{6}", "AUTO_$1_<time>")
             .replaceAll("on host [0-9.]+ ?\\(", "on host <host>(")
             .replaceAll("(<time>'), '[0-9.]+', '\\d+', '[^']*'", "$1, <account>")
-            .replaceAll("core\\.\\d+", "core.<pid>");
+            .replaceAll("core\\.\\d+", "core.<pid>")
+            .replaceAll("\\bpid \\d+", "pid <pid>")
+            .replaceAll("\\d\\d:\\d\\d:\\d\\d", "<time>")
+            .replaceAll("time=\\d+", "time=<seconds>")
+            .replaceAll("\\d{4}-\\d\\d-\\d\\d", "<day>");
     }
 
     private static Map<String, Case> cases(int main, String side, File log) throws Exception {

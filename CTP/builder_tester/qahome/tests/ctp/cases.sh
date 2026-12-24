@@ -170,6 +170,9 @@ X
     t a_late0 <<'X'
 ( sleep 0.3; ok 1 ) > /dev/null 2>&1 &
 X
+    t a_late_deleted <<'X'
+rm -f $r; ( sleep 0.4; ok 1 ) > /dev/null 2>&1 &
+X
     t a_late1 <<'X'
 ( sleep 1; ok 1 ) > /dev/null 2>&1 &
 X
@@ -311,6 +314,31 @@ X
     t b_ctp_marker <<'X'
 echo before; echo ALL_COMPLETED; echo after; sleep 12; ok 1
 X
+    # With CTP's functions, as real cases are written: a server, a client, a configuration that is changed, and a console with "set -x"
+    for i in b_real_ok b_real_nok; do
+        t $i <<'X'
+. $init_path/init.sh
+init test
+set -x
+change_db_parameter "data_buffer_size=32M"
+cubrid_createdb realdb --db-volume-size=20M --log-volume-size=20M
+cubrid server start realdb
+cubrid broker start
+csql -u dba realdb -c "create table t (a int primary key, b varchar(10)); insert into t values (1, 'x'), (2, null); select * from t order by a" > t.log 2>&1
+sed -i 's/(.* sec)//' t.log
+cat t.log
+printf 'a\nb\n' > t.answer
+[ "$(grep -c "row" t.log)" -gt 0 ] && write_ok || write_nok t.log
+[ $c = b_real_ok ] || write_nok t.log
+[ $c = b_real_ok ] || write_nok "a reason"
+[ $c = b_real_ok ] || compare_result_between_files t.log t.answer
+grep -v '^#' $CUBRID/conf/cubrid.conf | grep -v '^$'
+cubrid server status
+cubrid server stop realdb
+cubrid deletedb realdb
+finish
+X
+    done
     # Twins: each leaves a mess and must not find the other's
     local i
     for i in 1 2; do
