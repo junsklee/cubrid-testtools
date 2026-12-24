@@ -541,11 +541,11 @@ public class RegressionTesterTest {
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 
-    /** What CTP's analyzer prints of a core (AnalyzerMain, Analyzer.showCoreInformation), for printf: without "-f" and with it. */
+    /** What CTP's analyzer prints of a core (AnalyzerMain, Analyzer.showCoreInformation), for printf: without "-f" (and without conf/common.conf) and with it. */
     static final String BRIEF_STACK = "=================================== CORE ANALYZER ===================================\\n"
         + "\\tCORE FILE   : [core.77]\\n\\tPROCESS NAME: [cub_server]\\n\\tSUMMARY     : [Core dumped in f() at src/a.c:1]\\n\\tDETAIL STACK:\\n"
         + "--------------------------------------------------------\\n#0  f() at src/a.c:1\\n#1  main() at src/m.c:2\\n"
-        + "--------------------------------------------------------\\n\\tSTACK DIGEST:\\nf()\\nmain()\\n<END>\\n\\n";
+        + "--------------------------------------------------------\\n\\tSTACK DIGEST:\\nf()\\nmain()\\n<END>\\n\\n==> Skip common properties initialization\\n";
     static final String FULL_STACK = "SUMMARY:Core dumped in f() at src/a.c:1\\n#0  f() at src/a.c:1\\n        x = 1\\n#1  main() at src/m.c:2\\nNo locals.\\n";
 
     /** A container's directories below root, and its script; CTP's shell_utils.sh and the case are stand-ins. */
@@ -885,6 +885,9 @@ public class RegressionTesterTest {
             });
             RegressionAnswer a = c.answer(crashes);
             check(a.fault() == null && a.crashes.length() == 1 && a.result.contains("Core dumped in f() at src/a.c:1"), "a crash: " + a.fault() + " " + a.result);
+            // as in the rows of the VMs, word for word
+            check(a.result.replace("\n\n", "\n").contains("main()\n<END>\n--------------------------------------------------------\n\tISSUE RESULT: NEW ISSUE\n"
+                + "\tDESCRIPTION : Please report it to BTS.\n"), "the end of a stack: " + a.result);
             String name = a.crashes.getJSONObject(0).getString("archive");
             Process t = new ProcessBuilder("tar", "xzf", c.root.resolve("host/ERROR_BACKUP/" + name + ".tar.gz").toString(), "-C", c.root.toString())
                 .inheritIO().start();

@@ -204,14 +204,15 @@ qdr_full_stack() {
 }
 
 # CTP's analyzer ends a brief stack with what QAHome's table core_issue knows of it. Without the database settings
-# (conf/common.conf) that lookup fails; then its answer for an unknown crash, the only one real runs show, is added.
+# (conf/common.conf) that lookup fails; then its answer for an unknown crash, the only one real runs show, is added, and
+# what it says of the missing file, which no row of a node has, is left out.
 analyzer.sh() {
     local text
     if [ "$1" = "-f" ]; then
         qdr_full_stack "$2"
         return
     fi
-    text=$(command analyzer.sh "$@")
+    text=$(command analyzer.sh "$@" | command grep -avxF '==> Skip common properties initialization')
     printf '%s\n' "$text"
     case "$text" in
         *"ISSUE RESULT:"*) ;;
