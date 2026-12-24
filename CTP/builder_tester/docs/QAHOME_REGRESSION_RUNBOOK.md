@@ -193,8 +193,8 @@ delete from verify_main where id=<that id>;
      `the request waits for others in the Builder's queue`: 1.12.
    - It names another build: messages are done one after the other. Wait.
    - No such file: go on with 2.
-2. Is the consumer there, and with the right script? `ps -u $USER -f | grep '[s]tart_consumer.sh'` must show
-   `-exec run_shell_docker`. Nothing there: start it (6.1).
+2. Is the consumer there, and with the right script? `ps -u $USER -f | grep '[s]tart_consumer.sh'` must show the line
+   of 3.4, step 5, with `run_shell_docker`. Nothing there: start it (6.1).
 3. The consumer is there and idle: the message never came, or somebody deleted it. QAHome's page
    `monitor/activeTest.nhn?buildId=<build>` lists the messages of a build that still wait. Nothing there: look at the
    producer (`message@192.168.1.91`), or send the message by hand (6.4).
@@ -433,9 +433,18 @@ image by its content. As `jun2` on func45:
 grep ^docker_test_image= ~/cubrid-testtools/CTP/builder_tester/conf/tester.conf      # good: cubridci/cubridci@sha256:...
 ```
 
-Use it in the line `docker pull` above and set `docker_test_image=` to it. (The `docker tag` is for `core_gdb.sh`, 6.8.) For a
-newer image: set the new one on all testers, developers' tests on func45 get it as well, and start them again. When the images
-differ all the same, the run's report says so (5.2).
+Use it in the line `docker pull` above and set `docker_test_image=` to it. (The `docker tag` is for `core_gdb.sh`, 6.8.)
+When the images differ all the same, the run's report says so (5.2).
+
+For a newer image, on func45:
+
+```
+docker pull cubridci/cubridci:test_rl8.10
+docker image inspect --format '{{index .RepoDigests 0}}' cubridci/cubridci:test_rl8.10      # another one than above: there is a newer image
+```
+
+Between two runs, set it on every tester as `docker_test_image=` (on func45 in `builder.conf` too: developers' tests get it as
+well), do the `docker pull` and `docker tag` with it on the others, and start the testers again.
 
 In `~/bt_settings/tester.conf` set `regression_ssh_host=<address of this machine>`, the one QAHome's web server reaches.
 Without it the crash links name what the machine's own name stands for, often `127.0.0.1`. Leave the line
@@ -512,31 +521,38 @@ cp -p ~/start_test.sh ~/start_test_vm.sh
 ```
 
 In the line of `QUEUE_CUBRID_QA_SHELL_LINUX`, change `-exec run_shell` to `-exec run_shell_docker` and add
-`--without-sync`:
+`--without-sync`. Leave everything else as it is:
 
 ```
 nohup start_consumer.sh -q QUEUE_CUBRID_QA_SHELL_LINUX -exec run_shell_docker --without-sync &
 ```
 
-Leave everything else as it is, also other options and lines for other queues. If the line names several queues, give
-this queue a line of its own: after a stop CTP takes the message to go on with from one file for all queues of a
-consumer, and that may be the wrong one. `--without-sync` keeps CTP from updating itself, which would undo step 2. You
-can leave it out once the changes of `apply.sh` are in CTP's `develop`.
+An account can have only one consumer, for all its queues: CTP refuses a second one (`ERROR: duplicated starting`). So when
+the line names several queues, keep them all, and change only the script of this queue. It has the same place behind `-exec` as
+the queue has behind `-q`:
+
+```
+nohup start_consumer.sh -q QUEUE_ONE,QUEUE_CUBRID_QA_SHELL_LINUX -exec run_one,run_shell_docker --without-sync &
+```
+
+As before, the consumer works on one message at a time: the runs of its queues wait for each other.
+
+`--without-sync` keeps CTP from updating itself, which would undo step 2. You can leave it out once the changes of
+`apply.sh` are in CTP's `develop`.
 
 **Step 6. Change over.** Only when no run goes on, because a consumer that finds an open message goes on with it, and
 the other script cannot do that.
 
 ```
 ls ~/CTP/common/sched/status/STATUS.TXT                                       # good: No such file or directory
-grep MSG_ID ~/CTP/common/sched/status/QUEUE_CUBRID_QA_SHELL_LINUX             # good: nothing
+grep MSG_ID ~/CTP/common/sched/status/*                                       # good: nothing
 cd ~/CTP/common/script && sh stop_consumer.sh
 ps -u $USER -f | grep '[s]tart_consumer.sh'                                   # good: nothing
 cd ~ && bash ~/start_test.sh
-ps -u $USER -f | grep '[s]tart_consumer.sh'                                   # good: the line has -exec run_shell_docker
-tail -n 3 ~/nohup.out                                                         # good: No build, while the queue is empty
+ps -u $USER -f | grep '[s]tart_consumer.sh'                                   # good: the line of step 5
+grep start_consumer.sh ~/start_test_vm.sh                                     # good: no queue here that is not in that line
+tail -n 3 ~/nohup.out                                                         # good: No build, while the queues are empty
 ```
-
-`stop_consumer.sh` stops every consumer of this account, for all queues.
 
 ### 3.5 Check the chain without QAHome
 
@@ -620,7 +636,7 @@ left out by their `LINUX_NOT_SUPPORTED` line and 97 by the exclusion list. 88 of
 | The same line | `writes waiting` below 20 and nothing behind it in brackets |
 | `grep -c 'system fault, again' runtime.log` | A handful. Hundreds mean that a tester is broken |
 | Tester check (1.1) | No `PROBLEM`, more than 60,000 MB free |
-| `ps -u $USER -f \| grep '[s]tart_consumer.sh'` | One consumer, with `-exec run_shell_docker` |
+| `ps -u $USER -f \| grep '[s]tart_consumer.sh'` | The consumer, with `run_shell_docker` behind `-exec` |
 
 ### 4.3 In the morning
 
@@ -876,7 +892,7 @@ cd ~/CTP/common/script && sh stop_consumer.sh        # pause; the run stops at o
 cd ~ && bash ~/start_test.sh                         # continue; the same run goes on where it was
 ```
 
-The pause also stops the consumers of other queues in this account. Results stay. The Builder works on for up to 30
+The pause holds for every queue in the consumer's line. Results stay. The Builder works on for up to 30
 minutes without a runner; those results are not lost either. A rerun that was going on is not resumed: press its button
 again.
 
@@ -885,9 +901,7 @@ To stop **after** the current run, wait until `STATUS.TXT` is gone (1.1), then s
 ### 6.2 Cancel a run
 
 In QAHome: **Test Machines**, the row of the queue, **cancel**, **Yes**. This stops the consumer with its runner,
-forgets the message, and starts the consumer again. It stops every consumer of this account, but starts only one again:
-if there are others, look afterwards (`ps -u $USER -f | grep '[s]tart_consumer.sh'`) and start the missing ones. What
-QAHome has of the run stays, without an import.
+forgets the message, and starts the consumer again as it was. What QAHome has of the run stays, without an import.
 
 The Builder ends the request at the latest after 30 minutes, or when the next run starts. At once:
 

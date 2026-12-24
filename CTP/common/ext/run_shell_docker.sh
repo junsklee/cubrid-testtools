@@ -6,7 +6,7 @@
 # start_consumer.sh calls it as it calls run_shell.sh: no argument for a new message, YES in continue mode.
 # init.sh has exported the message's keys (BUILD_ID, BUILD_SCENARIOS, url, MSG_ID) and the testcase commits
 # (TC_PIN_*). The runner keeps its own state per message, so both modes do the same: a new message starts,
-# a known one goes on where its runner stopped.
+# a known one goes on where its runner stopped. The consumer may have other queues besides this one.
 #
 #   run_shell_docker.sh --resume MSG_ID     by hand, in the controller's account: goes on with a run whose runner
 #                                           gave up, or whose import did not go through
@@ -108,6 +108,22 @@ function save_message()
     done > "$dir/message.env.tmp" && mv "$dir/message.env.tmp" "$dir/message.env"
 }
 
+# The message in continue mode. CTP has it in one file for all queues of a consumer, and empties that before it asks any of
+# them for a new one: of several queues only the first surely finds its own there after a stop. The queue's status file
+# still names it, and this run's own note (message.env) has what the runner needs of it.
+function take_message()
+{
+    local status=$CTP_HOME/common/sched/status file open
+    ! grep -qsxF "MSG_ID:$MSG_ID" "$status"/* || return 0
+    for file in "$status"/*; do
+        open=$(sed -n 's/^MSG_ID://p' "$file" 2>/dev/null)
+        [ -n "$open" ] && [ -f "$(MSG_ID=$open run_dir)/message.env" ] || continue
+        unset url ${!BUILD_@} ${!TC_PIN_@}
+        . "$(MSG_ID=$open run_dir)/message.env"
+        return
+    done
+}
+
 # The testcase commits in continue mode: start_consumer.sh exports what it noted when the message came. Killed before
 # it did, it exports none; then this run's own note has them, or the message, into which init.sh writes them.
 function take_pins()
@@ -204,5 +220,7 @@ if [ "$1" == "--resume" ]; then
     . "$(run_dir)/message.env"
     is_continue_mode=YES
     by_hand=YES
+elif [ "$1" == "YES" ]; then
+    take_message
 fi
 run_shell_docker

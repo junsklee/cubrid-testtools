@@ -74,6 +74,22 @@ printf 'MSG_ID:msg-2\nTC_PIN_BRANCH:develop\n' > "$ctp/common/sched/result/consu
 script -- YES
 ok "$rc $(seen TC_PIN env)" "0 0" "not from another message"
 
+ctp queues
+script TC_PIN_BRANCH=develop TC_PIN_COMMIT=0123
+mkdir "$ctp/common/sched/status"
+echo > "$ctp/common/sched/status/QUEUE_BEFORE"
+printf 'MSG_ID:msg-1\nBUILD_IS_FROM_GIT:1\nSTART_TIME:2026-12-24 00:34:12 KST\n' > "$ctp/common/sched/status/QUEUE_SHELL"
+cp "$ctp/env" "$work/env"
+script MSG_ID= BUILD_ID= BUILD_SCENARIOS= url= -- YES
+ok "$rc $(lines starts) $(diff "$work/env" "$ctp/env")" "0 2 " "continue mode, the queue is not the consumer's first and its message is gone: from the run's own note"
+script MSG_ID=msg-7 BUILD_ID=11.5.0.2-def BUILD_SCENARIOS=ha_repl BUILD_TYPE=coverage url=http://store.example/y.tar.gz TC_PIN_COMMIT=4567 TC_PIN_ERROR=x -- YES
+ok "$rc $(lines starts) $(diff "$work/env" "$ctp/env")" "0 3 " "... or another queue's message is in its place"
+printf 'MSG_ID:msg-2\n' > "$ctp/common/sched/status/QUEUE_SHELL_2"
+script MSG_ID=msg-2 -- YES
+ok "$rc $(lines starts) $(seen '^MSG_ID=msg-2$' env)" "0 4 1" "... but a message that is open is the right one"
+script MSG_ID=msg-3
+ok "$rc $(lines starts) $(seen '^MSG_ID=msg-3$' env)" "0 5 1" "... and so is a new one"
+
 ctp restarts runner_restarts=2
 script STUB_RC=3
 ok "$rc $(lines starts)" "3 3" "a runner that stops is started again, twice at most"

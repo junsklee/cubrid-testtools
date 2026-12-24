@@ -12,7 +12,8 @@
 #                                    database, and its row in the testcase pin table (develop as it is now)
 #   lab.sh conf KEY=VALUE ...        lines of the controller's shell_docker.conf
 #   lab.sh send shell|shell_debug BUILD     the daily message, as CTP's producer sends and records it
-#   lab.sh consumer start|stop|kill  CTP's start_consumer.sh for run_shell_docker
+#   lab.sh consumer start|stop|kill  CTP's start_consumer.sh for run_shell_docker; "start QUEUE": with that queue, which stays
+#                                    empty, before ours in its line
 #   lab.sh cancel                    what QAHome's queue monitor does to cancel the run (CancelRunningTaskAction)
 #   lab.sh producer                  one pass of CTP's start_rerun_producer.sh
 #   lab.sh builder start|stop|kill   a real Builder on port ${QDR_BUILDER_PORT:-18089}
@@ -288,10 +289,10 @@ CONF
 
 consumer() {
     case "$1" in
-        start) controller_up consumer bash "$lab/ctp/common/script/start_consumer.sh" -q $queue -exec run_shell_docker -s china --without-sync ;;
+        start) controller_up consumer bash "$lab/ctp/common/script/start_consumer.sh" -q ${2:+$2,}$queue -exec ${2:+run_shell,}run_shell_docker -s china --without-sync ;;
         stop) down consumer ;;
         kill) down consumer KILL ;;
-        *) die "consumer start|stop|kill" ;;
+        *) die "consumer start [QUEUE]|stop|kill" ;;
     esac
 }
 

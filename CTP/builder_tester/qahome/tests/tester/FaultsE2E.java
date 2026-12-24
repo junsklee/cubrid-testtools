@@ -190,14 +190,17 @@ public class FaultsE2E extends LabClient {
         onceEach();
     }
 
-    /** The whole controller dies while cases run, and its consumer is started again. */
+    /**
+     * The whole controller dies while cases run, and its consumer is started again: with another queue before ours, whose turn
+     * empties the file that had our message.
+     */
     static void consumer() throws Exception {
         Run r = begin("shell");
         napAt(1);
         lab("consumer", "kill");
         check(sh("bash", "-c", "pgrep -f '[q]ahome_runner.jar' || echo none").contains("none"), "no runner is left");
         Thread.sleep(3_000);
-        lab("consumer", "start");
+        lab("consumer", "start", "QUEUE_QDR_BEFORE");
         r.end("the controller restarted");
         check(log(r).contains("continue=YES"), "in the consumer's continue mode");
         onceEach();
