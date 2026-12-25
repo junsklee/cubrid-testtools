@@ -1105,6 +1105,14 @@ public class BuilderConfig {
     }
 
     /**
+     * regression_beat_seconds (Builder): how often a tester sends a sign of life on the connection of a regression case that still
+     * runs, so that no router on the way forgets it. 0: never.
+     */
+    public int getRegressionBeatSeconds() {
+        return intProperty("regression_beat_seconds", 60, 0, 3600);
+    }
+
+    /**
      * regression_tester_rest_seconds (Builder): how long a tester gets no case of a regression request after three
      * system faults of it in a row there (300 by default). After that it gets up to three cases to try.
      */

@@ -19,13 +19,11 @@ public class TestHandler implements HttpHandler {
     private final Config config;
     private final TestOrchestrator orchestrator;
     private final Logger logger;
-    private final HttpResponseWriter responseWriter;
 
     public TestHandler(Config config, TestOrchestrator orchestrator, Logger logger) {
         this.config = config;
         this.orchestrator = orchestrator;
         this.logger = logger;
-        this.responseWriter = new HttpResponseWriter();
     }
 
     @Override
@@ -41,10 +39,12 @@ public class TestHandler implements HttpHandler {
 
         JSONObject responsePayload = null;
         int httpStatus = 200;
+        AnswerBeat beat = new AnswerBeat(exchange, logger);
 
         try {
             String requestBody = HttpUtils.readRequestBody(exchange);
             JSONObject request = new JSONObject(requestBody);
+            beat.start(request.optInt(AnswerBeat.FIELD, 0) * 1000L);
 
             // Extract request ID if provided
             String requestId = request.optString("requestId", null);
@@ -118,7 +118,7 @@ public class TestHandler implements HttpHandler {
         }
 
         try {
-            responseWriter.sendJson(exchange, httpStatus, responsePayload);
+            beat.answer(httpStatus, responsePayload);
         } catch (IOException ioe) {
             String msg = ioe.getMessage() == null ? "" : ioe.getMessage();
             if (HttpUtils.isClientAbort(ioe) || msg.contains("insufficient bytes written")) {
@@ -131,6 +131,7 @@ public class TestHandler implements HttpHandler {
             logger.log(Level.SEVERE, "Failed to send response", e);
             exchange.close();
         } finally {
+            beat.close();
             RequestContext.clear();
         }
     }

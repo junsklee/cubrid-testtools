@@ -159,6 +159,42 @@ public class TesterWatchTest {
         later(w, 60);
         check(e3.lost() != null && e3.lost().equals("tester e:1 has not answered for 60 s"), "no connection right after an answer: gone, after the short time: " + e3.lost());
         e3.close();
+        // f answers all the time, but the connection of its case dies: a router on the way forgot it
+        health.put("f:1", "13:00");
+        TesterWatch.Sent f0 = w.sent("f:1", () -> closed.add("f0"));   // an older tester, which sends no signs of life
+        TesterWatch.Sent f1 = w.sent("f:1", () -> closed.add("f1"));
+        TesterWatch.Sent f2 = w.sent("f:1", () -> closed.add("f2"));
+        later(w, 15);
+        f1.beats(60_000);
+        f2.beats(60_000);
+        for (int i = 0; i < 9; i++) {
+            later(w, 30, 30);
+            f2.heard();
+        }
+        check(f1.lost() == null, "nine minutes without a sign of life: not yet: " + f1.lost());
+        later(w, 60);
+        check(f1.lost() == null, "ten: once more, for the Builder may have stood still itself: " + f1.lost());
+        later(w, 15);
+        check(f1.lost() != null && f1.lost().equals("tester f:1 answers, but the connection of the case is dead: no sign of life on it for 615 s") && closed().contains("f1"),
+            "still none: the case is lost: " + f1.lost());
+        check(f2.lost() == null && f0.lost() == null, "not the one whose signs come, nor the one that never had any: " + f2.lost() + ", " + f0.lost());
+        // the Builder stood still for an hour; what came meanwhile is read right after the first look
+        now += 3_600_000;
+        w.look();
+        f2.heard();
+        later(w, 15, 15);
+        check(f2.lost() == null, "the Builder stood still, not the connection: " + f2.lost());
+        // the tester stands still for nine minutes and more: its signs of life do, too, and it has ten minutes from its first answer on
+        health.put("f:1", TesterWatch.SILENT);
+        later(w, 300, 285);
+        health.put("f:1", "13:00");
+        later(w, 15, 15, 300);
+        check(f2.lost() == null, "it stood still, and answers again: its cases have time to say so: " + f2.lost());
+        later(w, 285, 15);
+        check(f2.lost() != null, "but not for ever: " + f2.lost());
+        f0.close();
+        f1.close();
+        f2.close();
         question();
 
         // its thread

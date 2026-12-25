@@ -6,6 +6,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -32,10 +33,15 @@ import java.util.logging.Logger;
  * connection and gives no answer, or says that its disk hangs, is there, but stands still: later it goes on with its
  * cases, and their results are good. They are lost only after silentAfterMs. The connection of a lost case is closed,
  * and it is a system fault like any other.
+ *
+ * <p>A connection can die alone: a router on the way forgets it, and the tester's answer goes nowhere. A tester that sends signs
+ * of life on it ({@link Sent#beats}) tells: when none has come for {@value #DEAD_BEATS} times their interval, although the tester
+ * answers all that time, the case is lost too.
  */
 public final class TesterWatch implements AutoCloseable {
     private static final Logger LOG = Logger.getLogger(TesterWatch.class.getName());
     private static final long LOOK_MS = TimeUnit.SECONDS.toMillis(15);
+    private static final int DEAD_BEATS = 10;
 
     /** What {@link Health} says of a tester that takes the connection and gives no answer. */
     public static final String SILENT = "";
@@ -55,12 +61,38 @@ public final class TesterWatch implements AutoCloseable {
         private final Runnable disconnect;
         private String process;
         private String lost;
+        private long beatMs;
+        private long heard;
+        private long doubted = -1;
 
         private Sent(String node, String process, long since, Runnable disconnect) {
             this.node = node;
             this.process = process;
             this.since = since;
             this.disconnect = disconnect;
+        }
+
+        /** The tester has said that a sign of life comes this often until the answer. */
+        public void beats(long everyMs) {
+            synchronized (TesterWatch.this) {
+                beatMs = everyMs;
+                heard = clock.getAsLong();
+            }
+        }
+
+        /** Something came on the connection. */
+        public void heard() {
+            synchronized (TesterWatch.this) {
+                heard = clock.getAsLong();
+            }
+        }
+
+        /** Whether the connection is dead, at a look at which the tester answered. True at the second look only: when the Builder itself stood still, what came meanwhile is read first. */
+        private boolean dead(long now, long answersSince) {
+            if (beatMs <= 0 || now - Math.max(heard, answersSince) < DEAD_BEATS * beatMs) return false;
+            boolean again = doubted == heard;
+            doubted = heard;
+            return again;
         }
 
         /** Why its connection was closed; null when it was not. */
@@ -85,6 +117,7 @@ public final class TesterWatch implements AutoCloseable {
     private final LongSupplier clock;
     private final List<Sent> sent = new ArrayList<>();
     private final Map<String, Long> answered = new HashMap<>();
+    private final Map<String, Long> answersSince = new HashMap<>();   // without a look in between at which it did not
     private final Map<String, String> processes = new HashMap<>();
     // Testers that stand still, and how that shows. They stay here until they answer: a process that stands still does not
     // empty its queue of connections, and once that is full it looks like a host that is gone
@@ -191,6 +224,9 @@ public final class TesterWatch implements AutoCloseable {
                 String process = process(node, said);
                 if (process != null) {
                     answered.put(node, now);
+                    answersSince.putIfAbsent(node, now);
+                } else {
+                    answersSince.remove(node);
                 }
                 String still = silent.get(node);
                 long limit = still == null ? lostAfterMs : silentAfterMs;
@@ -203,6 +239,8 @@ public final class TesterWatch implements AutoCloseable {
                             s.process = process;
                         } else if (!s.process.equals(process)) {
                             s.lost = "tester " + node + " is another process than the one that took the case (started " + process + ")";
+                        } else if (s.dead(now, answersSince.get(node))) {
+                            s.lost = "tester " + node + " answers, but the connection of the case is dead: no sign of life on it for " + (now - s.heard) / 1000 + " s";
                         }
                     } else if (now - Math.max(s.since, answered.getOrDefault(node, s.since)) >= limit) {
                         s.lost = "tester " + node + (still == null ? " has not answered" : still) + " for " + limit / 1000 + " s";
@@ -222,9 +260,26 @@ public final class TesterWatch implements AutoCloseable {
     }
 
     /**
-     * Closes a connection to a tester in a thread of its own. Java's disconnect() waits for the thread that reads
-     * an answer; when the tester stopped in the middle of it, that one waits until the read timeout, which is hours.
+     * Closes a connection, also while another thread reads an answer from it. Java's disconnect() waits for that thread, and
+     * when the tester stopped in the middle of the answer, that one waits until the read timeout, which is hours. So its socket
+     * goes first, which Java 8 gives only this way; where there is no such way, disconnect() has to do.
      */
+    public static void close(HttpURLConnection conn) {
+        try {
+            Field field = Class.forName("sun.net.www.protocol.http.HttpURLConnection").getDeclaredField("http");
+            field.setAccessible(true);
+            Object client = field.get(conn);
+            if (client != null) {
+                client.getClass().getMethod("setDoNotRetry", boolean.class).invoke(client, true);   // or it sends the case again
+                client.getClass().getMethod("closeServer").invoke(client);
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            LOG.warning("Cannot close the socket of " + conn.getURL() + ": " + e);
+        }
+        conn.disconnect();
+    }
+
+    /** Closes a connection to a tester in a thread of its own: it may have to wait for another thread, see {@link #close}. */
     public static void disconnect(String node, Runnable disconnect) {
         Thread t = new Thread(() -> {
             try {

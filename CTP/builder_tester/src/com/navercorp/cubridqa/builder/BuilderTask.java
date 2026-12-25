@@ -30,6 +30,7 @@ import com.navercorp.cubridqa.builder.git.TcSelection;
 import com.navercorp.cubridqa.builder.regression.RegressionOptions;
 import com.navercorp.cubridqa.builder.regression.RegressionRequest;
 import com.navercorp.cubridqa.builder.regression.TesterWatch;
+import com.navercorp.cubridqa.builder.tester.AnswerBeat;
 
 /**
  * BuilderTask - Builds CUBRID at multiple commits and runs tests
@@ -646,7 +647,7 @@ public class BuilderTask {
 
     private void closeInFlightConnections() {
         for (HttpURLConnection conn : inflightConnections) {
-            TesterWatch.disconnect(conn.getURL().getAuthority(), conn::disconnect);
+            TesterWatch.disconnect(conn.getURL().getAuthority(), () -> TesterWatch.close(conn));
         }
     }
 
@@ -2361,7 +2362,7 @@ public class BuilderTask {
     private JSONObject runTest(String commit, String buildPackage, String testPath,
                                String workerIp, String baselineKey, String buildType, TestInstance testInstance) {
         HttpURLConnection conn = null;
-        // True once the tester answered with a status line: it releases the slot before responding.
+        // True once the tester's answer began: it releases the slot before responding.
         boolean responded = false;
         TesterWatch.Sent watched = null;
         try {
@@ -2620,6 +2621,7 @@ public class BuilderTask {
 
             if (regression != null) {
                 testRequest.put(RegressionOptions.FIELD, regression.options.forTester());
+                testRequest.put(AnswerBeat.FIELD, config.getRegressionBeatSeconds());
             }
 
             checkCancelled("before_test_request_send");
@@ -2724,14 +2726,18 @@ public class BuilderTask {
                 }
 
                 if (testerWatch != null) {
-                    watched = testerWatch.sent(host + ":" + port, conn::disconnect);
+                    HttpURLConnection sentOn = conn;
+                    watched = testerWatch.sent(host + ":" + port, () -> TesterWatch.close(sentOn));
                 }
                 try (OutputStream os = conn.getOutputStream()) {
                     os.write(requestBody);
                 }
 
                 httpStatus = conn.getResponseCode();
-                responded = true;
+                // While the case runs, a tester may send blanks: signs of life, not the answer yet (AnswerBeat)
+                int beatSeconds = conn.getHeaderFieldInt(AnswerBeat.HEADER, 0);
+                responded = beatSeconds <= 0;
+                if (beatSeconds > 0 && watched != null) watched.beats(beatSeconds * 1000L);
                 contentType = conn.getHeaderField("Content-Type");
                 ByteArrayOutputStream bodyBuffer = new ByteArrayOutputStream();
                 try (InputStream is = (httpStatus >= 200 && httpStatus < 300) ? conn.getInputStream() : conn.getErrorStream()) {
@@ -2739,6 +2745,16 @@ public class BuilderTask {
                         byte[] buffer = new byte[8192];
                         int bytesRead;
                         while ((bytesRead = is.read(buffer)) != -1) {
+                            if (!responded) {
+                                if (watched != null) watched.heard();
+                                int blanks = 0;
+                                while (blanks < bytesRead && buffer[blanks] == ' ') blanks++;
+                                if (blanks == bytesRead) continue;
+                                responded = true;
+                                bodyBuffer.write(buffer, blanks, bytesRead - blanks);
+                                continue;
+                            }
+                            if (watched != null) watched.heard();
                             bodyBuffer.write(buffer, 0, bytesRead);
                         }
                     }
@@ -2810,6 +2826,7 @@ public class BuilderTask {
                     responseJson = new JSONObject().put("status", httpStatus >= 200 && httpStatus < 300 ? "unknown" : "execution_error")
                                                   .put("message", "Tester returned HTTP " + httpStatus);
                 }
+                httpStatus = responseJson.optInt(AnswerBeat.STATUS, httpStatus);
             }
             // If tester returned non-2xx, mark as execution_error unless a status is provided
             if (httpStatus < 200 || httpStatus >= 300) {
