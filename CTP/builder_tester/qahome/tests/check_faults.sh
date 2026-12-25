@@ -7,6 +7,7 @@
 #                                              comes back; its host is gone for good; its host stands still without a word
 #   builder runner consumer cancel power       each part killed in mid-run; QAHome's cancel; everything at once
 #   disk slowdisk memory slowdocker            a case fills a tester's disk; its disk is slow; its memory is short, and Docker slow
+#   slowio                                     the disk of Builder and testers stands still again and again (ten minutes; needs gcc)
 #   database qahome import                     QAHome's database or web server is away; the runner dies during the import call
 #   nobody package two                         no tester is left; the build's package is broken; two messages in the queue
 #

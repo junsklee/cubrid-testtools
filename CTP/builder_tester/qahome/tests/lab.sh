@@ -22,6 +22,8 @@
 #   lab.sh tester stop|kill N        kill: SIGKILL, its containers go on running
 #   lab.sh tester freeze|thaw N      the process stands still, its connections stay open: as a host that lost its power
 #                                    testerN/docker.fail: the tester's "docker run" fails as often as the number in it says
+#   lab.sh slowio on|off             a Builder and testers started after "on" have a disk that a check can stop: whatever they do
+#                                    with a file of the lab, and Docker for them, waits until the time in run/slowio.ctl (lab/slowio.c)
 #
 # The test cases' containers reach $QDR_COUNTER_PORT (31618) of the Docker bridge: "GET /NAME" answers how often NAME was
 # asked for, and log/hub.log has the time of each. So a case can tell its first run from its second, and a test how
@@ -62,6 +64,11 @@ controller() {
 
 # lab_java CLASS_AND_ARGS: Lab.java, with the controller's conf/
 lab_java() { controller java -cp "$lab/classes/lab:$lab/ctp/common/sched/lib/cubridqa-scheduler.jar" Lab "$@"; }
+
+# for what is started next: lab.sh slowio
+slow_disk() {
+    [ ! -f "$lab/run/slowio.ctl" ] || export LD_PRELOAD=$lab/classes/slowio.so SLOWIO_CTL=$lab/run/slowio.ctl SLOWIO_DIR=$lab SLOWIO_NOT=$lab/classes
+}
 
 alive() { local p; p=$(cat "$lab/run/$1.pid" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
 
@@ -223,6 +230,7 @@ builder() {
     case "$1" in
         start)
             [ -d "$lab/builder/tc" ] || git clone -q -o upstream "$lab/git/cubrid-testcases-private-ex.git" "$lab/builder/tc"
+            slow_disk
             up builder java -Dfile.encoding=UTF-8 "-Duser.home=$lab/builder/home" -cp "$(cat "$lab/classes/bt.cp")" com.navercorp.cubridqa.builder.Builder "$lab/builder/builder.conf"
             local i
             for i in $(seq 1 100); do curl -sf "http://127.0.0.1:$builder_port/health" > /dev/null && return; alive builder || break; sleep 0.3; done
@@ -256,6 +264,10 @@ fi
 if [ -s "$d/docker.slow" ]; then
     case "\$1" in kill|rm|stats) $(command -v docker) "\$@"; rc=\$?; sleep "\$(cat "$d/docker.slow")"; exit \$rc ;; esac
 fi
+# slowio: this script is on the slow disk itself, so all begins late; the answers come late too
+if [ -n "\$SLOWIO_CTL" ] && [ "\$1" != run ]; then
+    $(command -v docker) "\$@"; rc=\$?; : >> "$d/docker.touch"; exit \$rc
+fi
 exec $(command -v docker) "\$@"
 SH
             chmod +x "$d/bin/docker"
@@ -281,6 +293,7 @@ regression_container_prefix=qdr-lab$n
 regression_finish_minutes=3
 CONF
                 printf '%s\n' "${@:3}"; } > "$d/tester.conf"
+            slow_disk
             PATH=$d/bin:$PATH up "tester$n" nice java -Xmx512m -Dfile.encoding=UTF-8 "-Duser.home=$d/home" "-Dtester.project.root=$d" -cp "$(cat "$lab/classes/bt.cp")" com.navercorp.cubridqa.builder.Tester "$d/tester.conf"
             for i in $(seq 1 200); do curl -sf "http://127.0.0.1:1819$n/health" > /dev/null && return; alive "tester$n" || break; sleep 0.3; done
             tail -n 30 "$lab/log/tester$n.log"; die "no tester $n" ;;
@@ -358,5 +371,8 @@ case "$cmd" in
     producer) controller bash "$lab/ctp/common/script/start_rerun_producer.sh" --once ;;
     builder) builder "$1" ;;
     tester) tester "$@" ;;
+    slowio)
+        rm -f "$lab/run/slowio.ctl"
+        [ "$1" != on ] || { gcc -O2 -shared -fPIC -o "$lab/classes/slowio.so" "$here/lab/slowio.c" -ldl && head -c 8 /dev/zero > "$lab/run/slowio.ctl"; } ;;
     *) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

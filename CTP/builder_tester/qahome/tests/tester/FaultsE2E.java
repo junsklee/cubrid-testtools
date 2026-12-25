@@ -1,6 +1,10 @@
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -9,6 +13,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -48,6 +53,7 @@ public class FaultsE2E extends LabClient {
         ALL.put("slowdisk", FaultsE2E::slowDisk);
         ALL.put("memory", FaultsE2E::memory);
         ALL.put("slowdocker", FaultsE2E::slowDocker);
+        ALL.put("slowio", FaultsE2E::slowIo);
         ALL.put("database", FaultsE2E::database);
         ALL.put("qahome", FaultsE2E::qahome);
         ALL.put("import", FaultsE2E::importCall);
@@ -316,6 +322,62 @@ public class FaultsE2E extends LabClient {
             check(ev[0].getLong("longestCheckGapMs") < 5_000 && ev[0].getLong("longestFreeMs") < 15_000, "but no check did, and the memory was back at once");
         } finally {
             Files.delete(slow.toPath());
+        }
+    }
+
+    /**
+     * The disk under Builder and testers stands still again and again, for up to 45 s, and moves for a few seconds in between:
+     * whatever they do with a file waits, and Docker with them. That costs time and nothing else: no tester counts as dead (the
+     * lab's Builder gives one up after 20 s), no case runs twice for it.
+     */
+    static void slowIo() throws Exception {
+        for (String t : new String[] {"1", "2"}) lab("tester", "stop", t);
+        lab("builder", "stop");
+        lab("slowio", "on");
+        File ctl = new File(lab, "run/slowio.ctl");
+        long[] stood = new long[3];   // how often, for how many ms in all, at the longest
+        Thread storm = new Thread(() -> {
+            Random random = new Random(11);
+            try {
+                for (long ms = 45_000; ; ms = 10_000 + random.nextInt(35_000)) {
+                    standStill(ctl, System.currentTimeMillis() + ms);
+                    stood[0]++;
+                    stood[1] += ms;
+                    stood[2] = Math.max(stood[2], ms);
+                    Thread.sleep(ms + 1_000 + random.nextInt(4_000));
+                }
+            } catch (InterruptedException | IOException end) {
+                // the storm is over
+            }
+        });
+        storm.setDaemon(true);
+        try {
+            lab("builder", "start");
+            for (String t : new String[] {"1", "2"}) lab("tester", "start", t, "regression_disk_probe_seconds=1");
+            Run r = begin("shell");
+            napAt(1);
+            storm.start();
+            // failed cases run alone once the disk is quiet; until then it is not
+            waitFor("the suite's end", 1200, () -> count("select count(*) from shell_items where case_file like '%/nap%' and is_skipped='0' and main_id=" + r.main) == 5);
+            storm.interrupt();
+            standStill(ctl, 0);
+            r.end("a disk that stands still");
+            System.out.println("        it stood still " + stood[0] + " times, " + stood[1] / 1000 + " s in all, " + stood[2] / 1000 + " s at the longest");
+            check(r.faults(1) == 0 && r.faults(2) == 0, "no system fault: " + r.line("On ") + " " + r.line("System fault"));
+            onceEach();
+        } finally {
+            storm.interrupt();
+            standStill(ctl, 0);
+            lab("slowio", "off");
+            for (String t : new String[] {"1", "2"}) lab("tester", "stop", t);
+            lab("builder", "stop");
+        }
+    }
+
+    /** Whatever Builder and testers do with files waits until then. */
+    static void standStill(File ctl, long until) throws IOException {
+        try (RandomAccessFile f = new RandomAccessFile(ctl, "rw")) {
+            f.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(until).array());
         }
     }
 
