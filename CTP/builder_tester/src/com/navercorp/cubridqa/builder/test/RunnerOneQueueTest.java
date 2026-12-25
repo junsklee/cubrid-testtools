@@ -229,17 +229,32 @@ public final class RunnerOneQueueTest {
         } finally {
             killed.stop();
         }
-        // it is back before the suite ends; another request of the suite that knows nothing does not count
-        for (boolean back : new boolean[] {true, false}) {
-            QahomeRunnerTest.Run some = suite("msg-spoils-back-" + back, 2, "flaky_01", "fault_01", "flaky_02", "flaky_03", "fail");
-            try {
-                some.builder.spoils = (id, tester) -> ONE.equals(tester) && "req_1".equals(id) && (!back || some.builder.executions.get() < 30) ? why : null;
-                whole(some, some.go(), "spoils, back");
-                check(testersOfRepeats(some).toString().contains(ONE) == back && some.log().contains("tester " + ONE + " no longer spoils cases") == back,
-                    "spoils, back " + back + ": " + testersOfRepeats(some) + "\n" + some.log());
-            } finally {
-                some.stop();
-            }
+        // it is back before the suite ends
+        QahomeRunnerTest.Run back = suite("msg-spoils-back", 2, "flaky_01", "flaky_02", "flaky_03", "fail");
+        try {
+            back.builder.spoils = (id, tester) -> ONE.equals(tester) && back.builder.executions.get() < 30 ? why : null;
+            whole(back, back.go(), "spoils, back");
+            check(testersOfRepeats(back).toString().contains(ONE) && back.log().contains("tester " + ONE + " no longer spoils cases"), "spoils, back: "
+                + testersOfRepeats(back) + "\n" + back.log());
+        } finally {
+            back.stop();
+        }
+        // another request of the suite has the tester, too, and has seen nothing: that does not count
+        QahomeRunnerTest.Run two = suite("msg-spoils-two", 3, "fault_01", "flaky_01", "flaky_02", "flaky_03", "fail");
+        two.builder.lastMs = 500;
+        try {
+            String[] ill = new String[1];
+            two.builder.spoils = (id, tester) -> {
+                QahomeRunnerTest.FakeBuilder.Req other = two.builder.requests.get("req_2");
+                if (other == null || !"req_1".equals(id) || !tester.equals(other.nodes.get(0))) return null;
+                ill[0] = tester;
+                return why;
+            };
+            whole(two, two.go(), "spoils, two requests");
+            check(ill[0] != null && !testersOfRepeats(two).isEmpty() && !testersOfRepeats(two).toString().contains(ill[0]) && !two.log().contains("no longer spoils"),
+                "spoils, two requests: " + ill[0] + ", " + testersOfRepeats(two) + "\n" + two.log());
+        } finally {
+            two.stop();
         }
         // all of them: one is better than none
         QahomeRunnerTest.Run all = suite("msg-spoils-all", 2, "flaky_01", "flaky_02");
