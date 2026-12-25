@@ -30,8 +30,14 @@ public class DockerImageBuilder {
     private final Map<String, String> imageCache = new ConcurrentHashMap<>();
     private final Map<String, Long> imageBuildTime = new ConcurrentHashMap<>();
     private final int maxCachedImages;
-    private final Object buildLock = new Object();
-    /** Deletes, one after another: all tests of a new build wait for the build lock, and on a busy disk Docker deletes for minutes. */
+    /**
+     * The images that are being made, by name. The tests that want one of them wait for it and get the same answer, a failure too: each of them
+     * would only make it again, minutes for each, while its tester's places are taken. A test that asks later tries anew.
+     */
+    private final Map<String, FutureTask<Boolean>> building = new ConcurrentHashMap<>();
+    /** Images of several builds are made side by side, so that one that fails or hangs does not hold up the others; more than two would only share the disk. */
+    private final Semaphore builds = new Semaphore(2, true);
+    /** Deletes, one after another: all tests of a new build wait for its image, and on a busy disk Docker deletes for minutes. */
     private final ExecutorService cleanup = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "image-cleanup");
         t.setDaemon(true);
@@ -234,33 +240,67 @@ public class DockerImageBuilder {
             return imageName;
         }
 
-        // Build new image under lock to prevent concurrent builds of same image
-        synchronized (buildLock) {
-            // Double-check after acquiring lock
-            if (imageExists(imageName)) {
-                updateCacheEntry(imageKey, imageName);
-                lastOperationCacheHit.set(Boolean.TRUE);
-                return imageName;
+        // Without a package (hasImage saw an image that is gone by now) it cannot be made here, only waited for
+        FutureTask<Boolean> mine = new FutureTask<>(() -> {
+            try {
+                return build(commitHash, baselineHash, imageKey, buildPackage, baseId);
+            } catch (IOException e) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw (InterruptedException) new InterruptedException().initCause(e);
+                }
+                throw e;
             }
-
-            // Only when the image hasImage found is gone as well (evicted) is there nothing to build from
-            if (buildPackage == null) {
-                throw new IOException("No Docker image " + imageName + " and no build package to build it from");
-            }
-
-            logger.info("Building Docker image for commit " + commitHash + " on baseline " + baselineHash);
-            buildImageFromPackage(imageKey, buildPackage, baseId);
-            lastOperationCacheHit.set(Boolean.FALSE);
-            
-            // Clean old images if needed
-            if (imageCache.size() > maxCachedImages) {
-                evictOldestImage();
+        });
+        FutureTask<Boolean> task = buildPackage == null ? building.get(imageName) : building.putIfAbsent(imageName, mine);
+        if (task == null) {
+            task = mine;
+            try {
+                mine.run();
+            } finally {
+                building.remove(imageName, mine);
             }
         }
-        
+        try {
+            boolean made = task.get();
+            lastOperationCacheHit.set(task != mine || !made);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while waiting for the image " + imageName, e);
+        } catch (ExecutionException e) {
+            Throwable why = e.getCause();
+            if (why instanceof InterruptedException) {
+                if (task != mine) {
+                    // Its test was cancelled; that says nothing about the image, and this test is not cancelled
+                    return getOrBuildImage(commitHash, baselineHash, buildPackage);
+                }
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while making the image " + imageName, why);
+            }
+            throw new IOException(why.getMessage() == null ? why.toString() : why.getMessage(), why);
+        }
+        updateCacheEntry(imageKey, imageName);
         return imageName;
     }
-    
+
+    /** Makes the image; false when it is there by now: a test that saw none may come here after the one that made it has gone. */
+    private boolean build(String commitHash, String baselineHash, String imageKey, Path buildPackage, String baseId) throws IOException, InterruptedException {
+        builds.acquire();
+        try {
+            if (imageExists("cubrid-test:" + imageKey)) {
+                return false;
+            }
+            if (buildPackage == null) {
+                throw new IOException("No Docker image cubrid-test:" + imageKey + " and no build package to build it from");
+            }
+            logger.info("Building Docker image for commit " + commitHash + " on baseline " + baselineHash);
+            buildImageFromPackage(imageKey, buildPackage, baseId);
+            evictOldestImage();
+            return true;
+        } finally {
+            builds.release();
+        }
+    }
+
     /**
      * Backward compatibility method - use with caution as it may reuse images incorrectly
      * @deprecated Use getOrBuildImage(String, String, Path) instead to specify baseline
@@ -493,8 +533,8 @@ public class DockerImageBuilder {
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.redirectErrorStream(true);
         Process process = pb.start();
-        // Every image build runs under one lock, so a hung provisioning container used to stall all
-        // image builds (and every test waiting for one) indefinitely. A watchdog stops it; killing
+        // A hung provisioning container used to stall all image builds (and every test waiting for
+        // one) indefinitely; it still holds one of their two places. A watchdog stops it; killing
         // the docker client alone would leave the named container running, so it is removed too.
         int nameIdx = command.indexOf("--name");
         final String containerName = nameIdx >= 0 && nameIdx + 1 < command.size() ? command.get(nameIdx + 1) : null;
@@ -639,7 +679,7 @@ public class DockerImageBuilder {
     /**
      * Evict oldest Docker image based on build time
      */
-    private void evictOldestImage() {
+    private synchronized void evictOldestImage() {
         if (imageCache.size() <= maxCachedImages) {
             return;
         }

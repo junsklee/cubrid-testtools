@@ -70,6 +70,7 @@ public class RegressionExecutorTest {
             noCheckout(root.resolve("checkout"));
             ctpOfTheRun(root.resolve("ctp"));
             newImage(root.resolve("image"));
+            badImage(root.resolve("badimage"));
             noDocker(root.resolve("nodocker"));
             clientGone(root.resolve("client"));
             filesInRam(root.resolve("ram"));
@@ -626,6 +627,17 @@ public class RegressionExecutorTest {
             "the containers in which images are made are the tester's, too: " + text(dir.resolve("runs")));
     }
 
+    /** A build whose image cannot be made: its cases get that answer together, and the cases of another build do not wait for them. */
+    private static void badImage(Path dir) throws Exception {
+        stage(dir, "");
+        write(dir.resolve("bin/docker"), "#!/bin/bash\ncd " + dir + "\ncase \"$1\" in\n"
+            + "image) case \"$5\" in cubrid-test:*) [ -f \"$5\" ];; esac || { echo Error: No such image: $5; exit 1; }; echo sha256:0123456789abcdef;;\n"
+            + "commit) touch \"${@: -1}\";;\n"
+            + "run) case \"$3\" in cubrid_img_bad_*) echo x >> tries; for i in {1..1200}; do [ ! -f go ] || break; sleep 0.05; done; [ ! -f mends ] || { [ $(wc -l < tries) = 2 ] && exit 0; }; echo no mirror; exit 1;; esac;;\n"
+            + "esac\n");
+        check(run("badimage", dir) == 0, "one try for all who wait");
+    }
+
     private static String image(String build) {
         return "cubrid-test:" + build + "_v_0123456789ab";
     }
@@ -928,6 +940,47 @@ public class RegressionExecutorTest {
                     why = e.getMessage();
                 }
                 check(why.endsWith("docker did not answer in 5 s"), "a Docker that hangs holds no case for ever: " + why);
+                break;
+            }
+            case "badimage": {
+                DockerImageBuilder images = new DockerImageBuilder(new Config(dir.resolve("tester.conf").toString()));
+                Path pkg = dir.resolve("package"), tries = dir.resolve("tries");
+                List<String> bad = java.util.Collections.synchronizedList(new ArrayList<>()), good = java.util.Collections.synchronizedList(new ArrayList<>());
+                List<Thread> cases = new ArrayList<>();
+                for (int i = 0; i < 4; i++) cases.add(gets(images, "bad", pkg, bad));
+                for (int i = 0; i < 600 && !Files.exists(tries); i++) Thread.sleep(50);
+                // the others wait, for the image (awaitDone) or, as it was once, for a lock
+                for (int i = 0; i < 200 && cases.stream().filter(t -> t.getState() == Thread.State.BLOCKED
+                    || Arrays.stream(t.getStackTrace()).anyMatch(e -> e.getMethodName().equals("awaitDone"))).count() < 3; i++) Thread.sleep(50);
+                gets(images, "good", pkg, good).join(20_000);
+                check(good.equals(Arrays.asList(image("good"))) && bad.isEmpty(), "another build has its image while this one is tried: " + good + bad);
+                write(dir.resolve("go"), "");
+                for (Thread t : cases) t.join(30_000);
+                check(bad.size() == 4 && new java.util.HashSet<>(bad).size() == 1 && bad.get(0).contains("no mirror"), "all four have the one answer: " + bad);
+                check(text(tries).equals("x\n"), "one try, not one for each: " + text(tries));
+                gets(images, "bad", pkg, bad).join(30_000);
+                check(bad.size() == 5 && text(tries).equals("x\nx\n"), "who asks later tries anew: " + text(tries));
+                // the case that makes the image is cancelled: the one that waits for it makes it itself
+                Files.delete(dir.resolve("go"));
+                Files.delete(tries);
+                List<String> cut = java.util.Collections.synchronizedList(new ArrayList<>());
+                Thread maker = gets(images, "bad", pkg, cut);
+                for (int i = 0; i < 600 && !Files.exists(tries); i++) Thread.sleep(50);
+                Thread waits = gets(images, "bad", pkg, cut);
+                for (int i = 0; i < 200 && Arrays.stream(waits.getStackTrace()).noneMatch(e -> e.getMethodName().equals("awaitDone")); i++) Thread.sleep(50);
+                maker.interrupt();
+                write(dir.resolve("mends"), "");
+                write(dir.resolve("go"), "");
+                maker.join(30_000);
+                waits.join(30_000);
+                check(cut.size() == 2 && cut.get(0).contains("Interrupted") && cut.get(1).equals(image("bad")), "who waited for a cancelled case makes it: " + cut);
+                String none = "";
+                try {
+                    images.getOrBuildImage("none", "v", null);
+                } catch (IOException e) {
+                    none = e.getMessage();
+                }
+                check(none.equals("No Docker image " + image("none") + " and no build package to build it from"), "nothing to build from: " + none);
                 break;
             }
             case "goes": {
