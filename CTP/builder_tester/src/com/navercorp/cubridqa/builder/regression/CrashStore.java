@@ -339,21 +339,25 @@ public final class CrashStore {
         List<Crash> crashes = crashes(result, asked);
         Set<String> keys = keys(crashes, result, asked, test);
         long need = needKb * 1024;
-        long wanted;
-        synchronized (this) {
-            wanted = refused(run, max, keys) == null && noRoom(need, work) != null ? floorBytes + reservedBytes + need : 0;
-        }
-        if (wanted > 0) freeSpace(wanted);
-        synchronized (this) {
-            String no = refused(run, max, keys);
-            if (no == null) no = noRoom(need, work);
-            String name = uniqueName(asked);
-            long reserve = no == null ? need : 0;
-            if (no == null) {
-                for (String k : keys) writing.computeIfAbsent(run + "|" + k, x -> new ArrayList<>()).add(name);
-                reservedBytes += reserve;
+        long made = 0;
+        while (true) {
+            long wanted;
+            synchronized (this) {
+                String no = refused(run, max, keys);
+                wanted = no == null ? floorBytes + reservedBytes + need : 0;
+                if (no == null) no = noRoom(need, work);
+                if (no == null || wanted <= made) {
+                    String name = uniqueName(asked);
+                    long reserve = no == null ? need : 0;
+                    if (no == null) {
+                        for (String k : keys) writing.computeIfAbsent(run + "|" + k, x -> new ArrayList<>()).add(name);
+                        reservedBytes += reserve;
+                    }
+                    return new Claim(run, test, name, no == null, no == null ? "" : no, crashes, keys, reserve);
+                }
             }
-            return new Claim(run, test, name, no == null, no == null ? "" : no, crashes, keys, reserve);
+            freeSpace(wanted);   // without the lock: another crash may take the room made here, then there is more to make
+            made = wanted;
         }
     }
 

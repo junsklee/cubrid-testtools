@@ -41,6 +41,8 @@ public class CrashStoreTest {
     /** Free bytes with an empty archive directory; every archive there counts as 1 GB. */
     private final AtomicLong disk = new AtomicLong(100 * GB);
     private int asked;
+    /** A deletion of the {@link #busy} store says deleted, and ends when it may go on. */
+    private final Semaphore deleted = new Semaphore(0), goOn = new Semaphore(0);
 
     private CrashStoreTest(Path root) throws IOException {
         home = Files.createTempDirectory(root, "home");
@@ -61,6 +63,7 @@ public class CrashStoreTest {
             new CrashStoreTest(root).afterAStart();
             new CrashStoreTest(root).otherFileSystem();
             new CrashStoreTest(root).slowDeletion();
+            new CrashStoreTest(root).twoNeedRoom();
             new CrashStoreTest(root).retention();
             new CrashStoreTest(root).restart();
             new CrashStoreTest(root).lostArchives();
@@ -79,7 +82,27 @@ public class CrashStoreTest {
     }
 
     private CrashStore store(String instance) {
-        return new CrashStore(dir, instance, 15, 20 * GB, p -> disk.get() - archives().size() * GB, now::get, LOG);
+        return store(instance, LOG);
+    }
+
+    private CrashStore store(String instance, Logger log) {
+        return new CrashStore(dir, instance, 15, 20 * GB, p -> disk.get() - archives().size() * GB, now::get, log);
+    }
+
+    /** One on a busy disk, where an archive takes its time to go. */
+    private CrashStore busy() {
+        Logger log = Logger.getAnonymousLogger();
+        log.setUseParentHandlers(false);
+        log.addHandler(new Handler() {
+            @Override public void publish(LogRecord r) {
+                if (!r.getMessage().contains(" deleted: ")) return;
+                deleted.release();
+                goOn.acquireUninterruptibly();
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        });
+        return store("8090", log);
     }
 
     private List<String> archives() {
@@ -371,19 +394,7 @@ public class CrashStoreTest {
 
     /** On a busy disk an archive takes minutes to go: no case that starts waits for it, nor /health, nor a crash that needs no room. */
     private void slowDeletion() throws Exception {
-        Semaphore deleted = new Semaphore(0), goOn = new Semaphore(0);
-        Logger log = Logger.getAnonymousLogger();
-        log.setUseParentHandlers(false);
-        log.addHandler(new Handler() {
-            @Override public void publish(LogRecord r) {
-                if (!r.getMessage().contains(" deleted: ")) return;
-                deleted.release();
-                goOn.acquireUninterruptibly();
-            }
-            @Override public void flush() { }
-            @Override public void close() { }
-        });
-        CrashStore s = new CrashStore(dir, "8090", 15, 20 * GB, p -> disk.get() - archives().size() * GB, now::get, log);
+        CrashStore s = busy();
         Case old = done(s, crash(s, "old", "/opt/cubrid/core.1", "f()"));
         now.addAndGet(16 * DAY);
         Case over = done(s, crash(s, "over", "/opt/cubrid/core.1", "f()"));
@@ -423,6 +434,29 @@ public class CrashStoreTest {
                 && store().names().equals(s.names()), d[1] + ": it is gone, and the index knows what is there: " + s.names());
         }
         check(needs.claim.full, "a crash that made room for itself has it");
+    }
+
+    /** Two crashes find the disk full at the same time: old archives go for both, not only for the one that is first. */
+    private void twoNeedRoom() throws Exception {
+        CrashStore s = busy();
+        for (int i = 0; i < 12; i++) done(s, crash(s, "over", "/opt/cubrid/core.1", "f" + i + "()"));
+        now.addAndGet(4 * HOUR);
+        disk.set(33 * GB);
+        Case one = new Case(), two = new Case();
+        Thread first = new Thread(() -> crash(one, s, "new", "/opt/cubrid/core.1", "g()"));
+        Thread second = new Thread(() -> crash(two, s, "new", "/opt/cubrid/core.1", "h()"));
+        first.setDaemon(true);
+        second.setDaemon(true);
+        first.start();
+        check(deleted.tryAcquire(20, TimeUnit.SECONDS), "two need room: one makes it");
+        second.start();
+        for (int i = 0; i < 2000 && second.getState() != Thread.State.BLOCKED; i++) Thread.sleep(10);
+        check(second.getState() == Thread.State.BLOCKED, "two need room: the other one waits for that");
+        goOn.release(12);
+        first.join();
+        second.join();
+        check(one.claim.full && two.claim.full, "two need room: both have it: " + one.claim.reason + two.claim.reason);
+        check(archives().size() == 3, "two need room: no more goes than that takes: " + archives());
     }
 
     /** From another filesystem an archive is copied; the tester's /health does not wait for that. */
