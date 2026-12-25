@@ -18,6 +18,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
@@ -39,6 +40,7 @@ public class RegressionRequestTest {
             journalWakesItsReader(dir);
             testersRestAfterFaults(dir);
             quickDisksFirst(dir);
+            testersWithoutACase(dir);
             resultsOfEveryState(dir);
             keysAreTakenOnce(dir);
             leaseCancels(dir);
@@ -49,6 +51,37 @@ public class RegressionRequestTest {
             }
         }
         System.out.println("\n=== RegressionRequestTest: " + passed + " checks passed ===");
+    }
+
+    /** What /results says about cases that wait and testers that have some: by it a runner uses the free testers. */
+    private static void testersWithoutACase(Path dir) throws Exception {
+        try (ResultJournal j = ResultJournal.open(dir.resolve("free.jsonl").toFile())) {
+            RegressionRequest r = new RegressionRequest("free", RegressionOptions.of(request()), j, 5 * MIN, 0);
+            r.started();
+            check(!r.results(0, 0, 1000).has("waiting"), "nothing is known before the cases are ready to go");
+            r.offered(3, Arrays.asList("a", "b", "c"));
+            check(free(r).equals("3 {a=0, b=0, c=0}"), "all wait: " + free(r));
+            int first = r.sent("a");
+            int second = r.sent("b");
+            check(free(r).equals("1 {a=1, b=1, c=0}"), "one waits: " + free(r));
+            r.finished("a", "t1", first, seen(true), 1);
+            int third = r.sent("b");
+            check(free(r).equals("0 {a=0, b=2, c=0}"), "none waits, and a and c have none: " + free(r));
+            r.finished("b", "t2", second, unhealthy(), 2);
+            check(free(r).equals("0 {a=0, b=1, c=0}"), "a system fault is an end too, for the case does not come back by itself: " + free(r));
+            r.finished("b", "t3", third, noAnswer(), 3);
+            check(free(r).equals("0 {a=0, b=1, c=0}"), "a tester that gave no answer may have the case still: " + free(r));
+        }
+    }
+
+    private static String free(RegressionRequest r) throws Exception {
+        JSONObject answer = r.results(0, 0, 100_000);
+        Map<String, Integer> running = new TreeMap<>();
+        for (int i = 0; i < answer.getJSONArray("testers").length(); i++) {
+            JSONObject t = answer.getJSONArray("testers").getJSONObject(i);
+            running.put(t.getString("node"), t.getInt("running"));
+        }
+        return answer.getInt("waiting") + " " + running;
     }
 
     private static JSONObject request() {
@@ -334,6 +367,7 @@ public class RegressionRequestTest {
         JSONObject answer = ask(all, "r1", 0);
         check(answer.getString("state").equals("running") && answer.getJSONArray("entries").length() == 1
             && answer.getInt("next") == 1 && answer.getJSONArray("testers").getJSONObject(0).getInt("results") == 1, "running");
+        check(!answer.has("waiting"), "how many cases wait is not known before they are ready to go: " + answer);
         RegressionRequests afterRestart = new RegressionRequests(home.toFile(), 5 * MIN, host);
         answer = ask(afterRestart, "r1", 0);
         check(answer.getString("state").equals("interrupted") && answer.getJSONArray("entries").length() == 1,

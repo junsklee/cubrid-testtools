@@ -17,7 +17,9 @@ import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -130,8 +132,8 @@ abstract class BuilderRun {
     private long lastTesters;
     /** Testers whose disk is too slow for a run alone. */
     private final Set<String> slowDisks = new HashSet<>();
-    /** The testers of the open request; null after a restart, when nobody knows them. */
-    private List<String> asked;
+    /** By open request: its testers; none after a restart, when nobody knows them. */
+    private final Map<String, List<String>> asked = new HashMap<>();
     /** How long they have held the requests of failed cases back for that, as far as it does not count for aloneUsedMs. */
     private long heldMs;
     private long waitingForDisk;
@@ -141,6 +143,8 @@ abstract class BuilderRun {
     /** Requests that gave a case its result, and those cancelled because they gave none for too long. */
     private final Set<String> gave = new HashSet<>();
     private final Set<String> stuck = new HashSet<>();
+    /** By open request: the testers that have a case of it or may still get one. None, or null: that can be any tester. */
+    private final Map<String, Set<String>> taken = new HashMap<>();
     /** Alone requests cancelled because the time for alone runs was up. */
     private final Set<String> overBudget = new HashSet<>();
     private long lastProgressLine;
@@ -282,7 +286,10 @@ abstract class BuilderRun {
         return plan[0];
     }
 
-    /** Submits, follows and decides until every case has its end. One request at a time. */
+    /**
+     * Submits, follows and decides until every case has its end. One request at a time; only testers that it leaves free for
+     * good get another one beside it ({@link #beside}), so a failed case is alone there.
+     */
     void follow() throws IOException, InterruptedException {
         lastTesters = now();
         patience = new Patience(now(), timing.infraWaitMs, timing.pauseMs, timing.maxPauseMs);
@@ -291,8 +298,9 @@ abstract class BuilderRun {
                 lookAtTesters();
             }
             boolean answered = false;
-            for (Map.Entry<String, Integer> r : state.following().entrySet()) {
-                answered = read(r.getKey(), r.getValue());
+            Map<String, Integer> open = state.following();
+            for (Map.Entry<String, Integer> r : open.entrySet()) {
+                answered |= read(r.getKey(), r.getValue(), timing.pollWaitMs / open.size());
             }
             if (!answered) {
                 patience.passed(now(), waitingForDisk != 0 ? Patience.Builder.HELD : Patience.Builder.IDLE);
@@ -327,10 +335,10 @@ abstract class BuilderRun {
     private static final String IN_QUEUE = "the request waits for others in the Builder's queue";
 
     /** Reads a page of a request's journal; false when the Builder did not give it. */
-    private boolean read(String task, int after) throws IOException {
+    private boolean read(String task, int after, long waitMs) throws IOException {
         BuilderClient.Page p;
         try {
-            p = builder.results(task, after, timing.pollWaitMs);
+            p = builder.results(task, after, waitMs);
         } catch (IOException e) {
             trouble = "the Builder does not give the results of " + task + ": " + e.getMessage();
             return false;
@@ -338,13 +346,17 @@ abstract class BuilderRun {
         Judge.Phase phase = state.phaseOfRequest(task);
         Patience.Builder doing = "queued".equals(p.state) ? Patience.Builder.QUEUED
             : stuck.contains(task) ? Patience.Builder.IDLE : Patience.Builder.RUNNING;
-        long ms = patience.passed(now(), doing);
-        if (phase == Judge.Phase.ALONE && doing == Patience.Builder.RUNNING) {
-            if (heldBack()) heldMs += ms;
-            else aloneUsedMs += ms;
+        // Failed cases beside the suite's request cost the run no time: the clock is the suite's, and so is what is lost
+        boolean beside = phase == Judge.Phase.ALONE && suiteRuns();
+        if (!beside) {
+            long ms = patience.passed(now(), doing);
+            if (phase == Judge.Phase.ALONE && doing == Patience.Builder.RUNNING) {
+                if (heldBack(task)) heldMs += ms;
+                else aloneUsedMs += ms;
+            }
+            if (doing == Patience.Builder.QUEUED) trouble = IN_QUEUE;
+            else if (IN_QUEUE.equals(trouble)) trouble = null;
         }
-        if (doing == Patience.Builder.QUEUED) trouble = IN_QUEUE;
-        else if (IN_QUEUE.equals(trouble)) trouble = null;
         for (int i = 0; i < p.entries.size(); i++) {
             for (Judge.Decision d : apply(used(phase, new JSONObject().put("e", "entry").put("taskId", task).put("n", p.numbers.get(i))
                     .put("testers", Math.max(mostTesters, seenUsable.size())).put("entry", readable(p.entries.get(i)))))) {
@@ -353,12 +365,15 @@ abstract class BuilderRun {
                     gave.add(task);
                     trouble = null;
                 } else if (d.action != Judge.Action.IGNORE) {
-                    patience.fault(phase);
+                    if (!beside) patience.fault(phase);
                     trouble = "system fault: " + d.reason;
                 }
             }
         }
+        taken.put(task, testersOf(phase, p));
         if (p.over()) {
+            taken.remove(task);
+            asked.remove(task);
             String how = p.end != null ? p.end.optString("end", p.state) : p.state;
             String message = p.end != null ? p.end.optString("message", p.message) : p.message;
             apply(used(phase, new JSONObject().put("e", "ended").put("taskId", task).put("state", how).put("message", message)));
@@ -368,12 +383,50 @@ abstract class BuilderRun {
             if (!useful && !"done".equals(how)) {
                 trouble = "a request ended " + how + " without any result" + (message.isEmpty() ? "" : ": " + message);
             }
-            patience.ended(now(), phase, useful);
-        } else if (patience.silentMs() > timing.stuckMs && !stuck.contains(task)) {
+            if (!beside) patience.ended(now(), phase, useful);
+            else if (!useful) patience.vain(now(), phase);
+        } else if (!beside && patience.silentMs() > timing.stuckMs && !stuck.contains(task)) {
             log("request " + task + " gave no result for " + minutes(patience.silentMs()) + ": cancelling it");
             if (cancel(task)) stuck.add(task);
         }
         return true;
+    }
+
+    /**
+     * The testers that have a case of an open request or may still get one; null: that can be any. The Builder sends a case
+     * once: when none of them waits any more, a tester without one gets none either. While the suite has cases that wait, no
+     * tester is free, not even one that its request does not name. A Builder that does not say so much: as if some waited.
+     */
+    private static Set<String> testersOf(Judge.Phase phase, BuilderClient.Page p) {
+        if (p.waiting < 0 || p.more || p.testers == null || phase == Judge.Phase.SUITE && p.waiting > 0) return null;
+        Set<String> out = new HashSet<>();
+        for (int i = 0; i < p.testers.length(); i++) {
+            JSONObject t = p.testers.optJSONObject(i);
+            if (t == null || !t.has("running")) return null;
+            if (p.waiting > 0 || t.optInt("running", 1) > 0) out.add(t.optString("node"));
+        }
+        return out;
+    }
+
+    /** The usable testers that no open request has or may still take, with a disk fast enough for a run alone. */
+    private List<String> freeTesters() {
+        if (cfg.testers.size() < 2) return Collections.emptyList();   // one tester: one request after the other, as ever
+        List<String> free = new ArrayList<>(usable);
+        for (String task : state.following().keySet()) {
+            Set<String> of = taken.get(task);
+            if (of == null || !cfg.testers.containsAll(of)) return Collections.emptyList();
+            free.removeAll(of);
+        }
+        free.removeAll(slowDisks);
+        return free;
+    }
+
+    /** Whether a request of the suite is open. */
+    private boolean suiteRuns() {
+        for (String task : state.following().keySet()) {
+            if (state.phaseOfRequest(task) == Judge.Phase.SUITE) return true;
+        }
+        return false;
     }
 
     /**
@@ -382,9 +435,9 @@ abstract class BuilderRun {
      * A disk can be slow in waves: it is one time for all of them. It is the disks of the request's testers that count; when none
      * of those is usable, all.
      */
-    private boolean heldBack() {
+    private boolean heldBack(String task) {
         List<String> on = new ArrayList<>(usable);
-        if (asked != null) on.retainAll(asked);
+        if (asked.containsKey(task)) on.retainAll(asked.get(task));
         return !slowDisks.isEmpty() && slowDisks.containsAll(on.isEmpty() ? usable : on) && heldMs < timing.slowDiskWaitMs;
     }
 
@@ -467,6 +520,37 @@ abstract class BuilderRun {
         return alone && (!suite || patience.stuck(Judge.Phase.SUITE)) ? Judge.Phase.ALONE : null;
     }
 
+    /**
+     * The testers for a request beside the open ones: those that these leave free for good; none when no case waits. The last
+     * look at them can be minutes old, from when they were busy.
+     */
+    private List<String> freeTestersNow() throws LedgerBroken {
+        if (state.following().isEmpty() || state.toSubmit(Judge.Phase.SUITE).isEmpty() && state.toSubmit(Judge.Phase.ALONE).isEmpty()) {
+            return Collections.emptyList();
+        }
+        if (!freeTesters().isEmpty() && now() - lastTesters >= timing.testerCheckMs / 20) lookAtTesters();
+        return freeTesters();
+    }
+
+    /**
+     * The cases of a phase that go to free testers although requests are open. The suite's go first, all that came back with a
+     * system fault from another tester. As long as the suite is not through, there is one failed case for each tester: one of
+     * the suite that comes back later does not wait for more than that. After that the free testers get their part of all, for
+     * the others follow when their cases have ended.
+     */
+    private List<String> beside(Judge.Phase phase, List<String> free) {
+        if (free.isEmpty() || patience.pausing(now(), phase)) return Collections.emptyList();
+        List<String> all = state.nextBatch(phase, free, slowDisks, true);
+        if (phase == Judge.Phase.SUITE || all.isEmpty()) return all;
+        // When the suite's last cases wait for a tester that none of the free ones is, they get all as soon as the open requests end
+        int suite = state.phases().get(Judge.Phase.SUITE);
+        boolean suiteWaits = suite > 0 && suite == state.toSubmit(Judge.Phase.SUITE).size();
+        if (timing.aloneBudgetMs == 0 || state.budgetOver() || suiteWaits) return Collections.emptyList();
+        int on = state.testersFor(all, free, slowDisks).size();
+        int most = suite > 0 ? on : (all.size() * on + usable.size() - 1) / usable.size();
+        return all.subList(0, Math.min(most, all.size()));
+    }
+
     private boolean aloneFirst() {
         return lost(Judge.Phase.ALONE, 2) && !slowDisks.containsAll(usable) || lost(Judge.Phase.ALONE, 3);
     }
@@ -505,18 +589,37 @@ abstract class BuilderRun {
             waitIsOver();
             return;
         }
+        List<String> free = null;   // for a request beside the open ones
         if (state.pending() == null) {
             Judge.Phase phase = next();
-            if (phase == null || again(phase, batch(phase)) && waitsForDisk(phase)) return;
+            List<String> cases;
+            if (phase != null) {
+                if (again(phase, batch(phase)) && waitsForDisk(phase)) return;
+                cases = batch(phase);
+            } else {
+                free = freeTestersNow();
+                phase = Judge.Phase.SUITE;
+                cases = beside(phase, free);
+                if (cases.isEmpty()) {
+                    phase = Judge.Phase.ALONE;
+                    cases = beside(phase, free);
+                }
+                if (cases.isEmpty()) return;
+            }
             waitIsOver();
-            apply(new JSONObject().put("e", "submit").put("key", state.nextKey()).put("phase", phase.name())
-                .put("cases", new JSONArray(batch(phase))));
+            apply(new JSONObject().put("e", "submit").put("key", state.nextKey()).put("phase", phase.name()).put("cases", new JSONArray(cases)));
+        } else if (!state.following().isEmpty()) {
+            // The Builder may not have it yet, and then only a tester without other cases will do. The one it was meant for is
+            // free still: what is open gets nothing new. After a restart it takes a look at every request to know
+            free = freeTesters();
+            if (free.isEmpty()) return;
         }
         RunState.Submission s = state.pending();
         boolean alone = s.phase == Judge.Phase.ALONE;
         boolean again = again(s.phase, s.cases);
         // an older Builder would send them to slow disks, too: it gets the names of the quick ones only
-        List<String> on = again && !builder.quickDiskFirst ? quickOnes(s.cases) : state.testersFor(s.cases, usable, slowDisks);
+        List<String> on = free != null ? state.testersFor(s.cases, free, slowDisks)
+            : again && !builder.quickDiskFirst ? quickOnes(s.cases) : state.testersFor(s.cases, usable, slowDisks);
         JSONObject request = request(s.key, s.cases, on, alone);
         if (on.size() > 1 && again) request.getJSONObject("regression").put("quickDiskFirst", true);
         // CTP as it was when the run began, whatever is merged meanwhile
@@ -531,11 +634,14 @@ abstract class BuilderRun {
                 apply(new JSONObject().put("e", "refused").put("key", s.key).put("message", String.valueOf(e.getMessage())));
                 // One tester that does not answer makes the Builder refuse the whole request. Asked now, and not in some
                 // minutes, it is left out, and the others get the cases at once.
-                if (!lookAtTesters()) patience.ended(now(), s.phase, false);
+                if (!lookAtTesters()) {
+                    if (state.following().isEmpty()) patience.ended(now(), s.phase, false);
+                    else patience.vain(now(), s.phase);   // the time without a result is that of the open ones
+                }
             }
             return;
         }
-        asked = on;
+        asked.put(id, on);
         apply(new JSONObject().put("e", "request").put("key", s.key).put("taskId", id));
         log("request " + id + ": " + s.cases.size() + " cases " + (alone ? "alone" : "in the suite") + " on " + on);
     }

@@ -68,8 +68,9 @@ new `regression` object behaves exactly as before.
 8. **Again, until nothing is open.** Cases that a system fault hit are submitted again, only to testers
    where they have not met one yet while there are such testers. While the disks of all those are slow, a tester
    with a quick one can have a case again whose only fault there was the disk's.
-9. **Alone.** When the suite is through, failed cases run again, up to `testcase_retry_num` (2) times until they
-   pass, `alone_max_per_tester` (1) at a time per tester, and at most `alone_tester_max_tests` (4) tests of anybody
+9. **Alone.** When the suite is through, or on testers that have nothing left of it (section "The runner as
+   built"), failed cases run again, up to `testcase_retry_num` (2) times until they pass, `alone_max_per_tester`
+   (1) at a time per tester, and at most `alone_tester_max_tests` (4) tests of anybody
    run on that tester meanwhile. The plan keeps this rule, so a setting changed between two starts of a run does not
    change its rows.
 10. **Accounting.** Planned = passed + failed + not tested, counted in the database, not in memory. When rows
@@ -95,14 +96,27 @@ the Builder). Every fact goes to the ledger
 before the runner acts on it, so a runner killed at any moment and started again for the same message goes
 on with the same `shell_main` and the same Builder requests. The rules it adds:
 
-- **One Builder request at a time.** It carries all open cases of a phase. Cases that a fault reopened wait
-  for its end; then they make requests of their own, one per group of testers that are left for them. A case
+- **One Builder request at a time**, but for free testers (next rule). It carries all open cases of a phase. Cases
+  that a fault reopened make requests of their own, one per group of testers that are left for them. A case
   that met a fault on every usable tester goes to all of them again. While the disks of all testers that can take
   its cases are slow, such a request waits like the failed cases (section 6): on a bad disk they would use up their
   tries within minutes. Cases that two requests brought nothing for let the others go first.
-- **The suite first.** Failed cases run alone when no case of the suite is left. Only when its rest cannot run
-  (request after request brought nothing, until the pause between them is 5 minutes), a few failed cases at a
-  time go in between. When half of their patience is gone, they all go first: the suite's last case may take the
+- **Free testers.** The Builder sends a case of a request to a tester once. So when none of a request's cases waits there
+  any more (`waiting` 0 in `/results`), a tester without one (`running` 0) gets none from it either: it is free for
+  good. Free testers get further requests at once, beside the open ones: first the cases of the suite that came back
+  with a system fault from another tester, then failed cases, one per tester while the suite has open cases,
+  afterwards the free testers' part of all. A request beside others names free testers only, also when it is sent again
+  because its answer got lost; so a failed case is alone there. Every open request has to say so: before its first
+  answer, while it waits in the Builder's queue, or from an older Builder that does not know `waiting`, no tester is
+  free, and all goes one after the other. So it is with one tester, always. A tester that gave no answer to a case is
+  not free either, for it may have the case still. Nor is one whose disk is too slow for a run alone; the runner does not
+  wait for a quiet one while the suite goes on. What failed cases take or lose beside the suite's request counts
+  neither for `alone_budget_minutes` nor for the patience. The run may have as many requests at the Builder as
+  testers, and one more. The Builder runs `max_concurrent_requests` of the regression's at once, and what is over that
+  waits in its queue.
+- **The suite first.** On testers that are not free, failed cases run alone when no case of the suite is left.
+  Only when its rest cannot run (request after request brought nothing, until the pause between them is
+  5 minutes), a few failed cases at a time go in between. When half of their patience is gone, they all go first: the suite's last case may take the
   only tester away for an hour at every try, and they would be given up although a tester was there in between.
   While all disks are slow, as after an outage, they go first only when three quarters are gone.
 - **One CTP.** The plan names the CTP commit, and every request of the run asks for it: a merge into CTP's
@@ -262,7 +276,7 @@ section 11.
 |---|---|
 | `POST /shell-plan` | Lists the cases of a testcase commit: `run`, `skippedByMacro`, `skippedByList` (section 9), and names `ctpCommit`, the head of CTP's branch now (or the Builder's `ctp_sql_pin`). HTTP 503: a commit cannot be fetched at the moment, or another fetch in the testcase repository takes over a minute; ask again. HTTP 400: the remotes do not have it. With `files` it checks a fix as well: HTTP 400 when it does not fit this commit |
 | `ctpCommit` | Every request of a run names the commit of its plan, so all cases of a run get the same CTP, whatever is merged meanwhile. A request without one gets the head when it starts; when that cannot be found out, no case runs |
-| `GET /results?taskId=&after=&waitMs=` | The journal's entries after number `after` (a page of at most a few MB, `more` when there is more), waiting up to `waitMs` for one. `state`: `queued`, `running`, or how it ended: `done`, `error`, `cancelled`, `interrupted`. Its **last entry is the end** (`{"end": state, "message": ...}`), not a result. While the Builder holds the request, `testers` counts results, faults and rest per tester; afterwards the runner counts from the entries' `node`. An unknown request: `not_found` |
+| `GET /results?taskId=&after=&waitMs=` | The journal's entries after number `after` (a page of at most a few MB, `more` when there is more), waiting up to `waitMs` for one. `waiting`: cases that no tester has got yet (missing until the request's cases are ready to go). `state`: `queued`, `running`, or how it ended: `done`, `error`, `cancelled`, `interrupted`. Its **last entry is the end** (`{"end": state, "message": ...}`), not a result. While the Builder holds the request, `testers` counts results, faults, rest and the cases it has now (`running`) per tester; afterwards the runner counts from the entries' `node`. An unknown request: `not_found` |
 | `GET /testers?ips=a,b` | Each tester's `/health`, or `error` for one that does not answer. `quickDiskFirst`: requests may ask this Builder for it |
 | Journal | `log/regression/<request>.jsonl`, one line per finished case (`test`, `node`, `at`, the tester's whole `result`), written to disk before the result counts anywhere; results that come while the disk is still at the ones before are written together, with one sync. Its own directory: a tester on the Builder's host deletes the request's log directory at a cancel. Compressed after 3 days, and still read when a runner asks; deleted after 14. It survives a Builder restart |
 | `key` | A second request with the same `run` and `key` starts nothing: the answer is `accepted` with the first one's `taskId`, also after a Builder restart (`log/regression/keys/`, kept 14 days). `/queue/remove` takes `run` and `key` too. A request cancelled that way before it is queued does not start |

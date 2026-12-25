@@ -140,6 +140,8 @@ public class RunnerRandomTest {
                 check(end.equals(rerun != null ? "DONE" : "IMPORTED") || hasty && end.equals("NOTHING_TESTED"), "it ends " + end);
                 if (rerun == null) rows(end);
                 else verdicts();
+                // a request that is given up may have cases still when the next one comes
+                check(hasty || rerun != null || builder.notAlone.isEmpty(), "beside a case that runs alone: " + builder.notAlone);
                 // a run that is marked as one without open requests is never looked at again
                 Set<String> left = new TreeSet<>(builder.requests.keySet());
                 left.removeAll(tasks("ended"));
@@ -195,6 +197,10 @@ public class RunnerRandomTest {
                 spoiled = new double[] {0, 0.1, 0.3, 0.7}[rnd.nextInt(4)];
             }
             if (!killer && !builder.aloneHangs) timing.stuckMs = 400;
+            Random free = random("free testers");
+            builder.tells = free.nextInt(2) == 0;
+            builder.lastMs = 100L * free.nextInt(4);
+            if (builder.tells && timing.stuckMs == 400) timing.stuckMs += builder.lastMs;
             Random disks = random("disks");
             boolean slow = disks.nextInt(3) == 0;
             if (slow) {
@@ -203,7 +209,7 @@ public class RunnerRandomTest {
                 builder.disks = n -> new JSONObject[] {disk(1, n / spell), disk(2, n / spell)};
             }
             story.append("plan ").append(builder.plan).append(", ").append(repeats).append(" repeats").append(aloneTimeouts ? ", also of timeouts" : "").append(", limit ").append(timing.infraWaitMs).append(" ms, for runs alone ").append(timing.aloneBudgetMs)
-                .append(builder.aloneHangs ? " ms, and they hang" : " ms").append(builder.coresHidden ? ", cores hidden" : "")
+                .append(builder.aloneHangs ? " ms, and they hang" : " ms").append(builder.tells ? ", free testers known, the suite's last case " + builder.lastMs + " ms longer" : "").append(builder.coresHidden ? ", cores hidden" : "")
                 .append(slow ? ", slow disks, waited for " + timing.slowDiskWaitMs + " ms" : "");
         }
 

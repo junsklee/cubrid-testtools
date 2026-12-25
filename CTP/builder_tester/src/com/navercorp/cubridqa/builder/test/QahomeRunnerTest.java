@@ -51,6 +51,8 @@ public class QahomeRunnerTest {
             normal();
             times();
             repeats();
+            besideTheSuite();
+            besideAndKilled();
             images();
             nothingChecked();
             crashes();
@@ -149,6 +151,17 @@ public class QahomeRunnerTest {
         volatile long killerMs = 2;
         /** An alone request goes on until it is cancelled. */
         volatile boolean aloneHangs;
+        /** Every tester of a request runs one of its cases at a time, and /results says how many wait and what each tester has. */
+        volatile boolean tells;
+        /** With it: the last case of the suite's first request ends when this says so. */
+        volatile java.util.function.BooleanSupplier lastEnds = () -> true;
+        /** With it: the last case of every request of the suite takes so much longer. */
+        volatile long lastMs;
+        /** With it: the requests that came while a case of the suite's first request had no result, with their phase and testers. */
+        final Map<String, String> early = Collections.synchronizedMap(new java.util.LinkedHashMap<>());
+        /** Cases that began beside another one on their tester although one of the two ran alone; not those of cancelled requests. */
+        final List<String> notAlone = Collections.synchronizedList(new ArrayList<>());
+        private final Map<String, List<Req>> onTester = new HashMap<>();
         /** The answer for a HEAD of the package, and a refusal of the plan (HTTP 400), or null. */
         volatile int packageCode = 200;
         /** The answers one after the other, instead of packageCode; null: that. */
@@ -164,7 +177,12 @@ public class QahomeRunnerTest {
             final String id;
             final List<String> tests;
             final boolean alone;
-            /** The first of the request's testers runs everything; with quickDiskFirst the first one whose disk was quick at the last look. */
+            /** The request's testers. */
+            final List<String> nodes = new ArrayList<>();
+            /**
+             * This one runs everything: the first, or with quickDiskFirst the first one whose disk was quick at the last look. When the
+             * Builder tells, all of them do.
+             */
             final String node;
             final List<JSONObject> journal = new ArrayList<>();
             volatile String state = "running";
@@ -172,44 +190,69 @@ public class QahomeRunnerTest {
             String fails;
             boolean hangs;
             boolean capture;
-            private boolean interrupted;
-            private boolean left;
+            private volatile boolean interrupted;
+            private volatile boolean left;
+            private int begun;
+            private int sent;
+            private final Map<String, Integer> running = new java.util.TreeMap<>();
 
-            Req(String id, List<String> tests, boolean alone, String node) {
+            Req(String id, List<String> tests, boolean alone, JSONArray testers, boolean quickDiskFirst) {
                 this.id = id;
                 this.tests = tests;
                 this.alone = alone;
-                this.node = node;
+                for (int i = 0; i < testers.length(); i++) nodes.add(testers.getString(i));
+                this.node = runsOn(testers, quickDiskFirst);
+            }
+
+            /** Cases without a result. */
+            synchronized int open() {
+                int on = 0;
+                for (int n : running.values()) on += n;
+                return tests.size() - sent + on;
+            }
+
+            /** The next case for a tester, or null. */
+            private synchronized String next(String tester) {
+                while (begun < tests.size()) {
+                    String t = tests.get(begun++);
+                    if (neverPlaced.contains(name(t))) {
+                        left |= unplacedIsError;
+                        continue;
+                    }
+                    sent++;
+                    running.merge(tester, 1, Integer::sum);
+                    return t;
+                }
+                return null;
+            }
+
+            private void begins(String t, String tester) {
+                synchronized (onTester) {
+                    List<Req> there = onTester.computeIfAbsent(tester, k -> new ArrayList<>());
+                    for (Req o : there) if ((o.alone || alone) && !o.cancel && !cancel) notAlone.add(name(t) + " of " + id + " beside " + o.id + " on " + tester);
+                    there.add(this);
+                }
+            }
+
+            private void ends(String tester) {
+                synchronized (onTester) {
+                    onTester.get(tester).remove(this);
+                }
             }
 
             void work() {
                 try {
                     while ((hangs || alone && aloneHangs) && !cancel) Thread.sleep(5);
-                    for (String t : tests) {
-                        if (cancel || fails != null) break;
-                        if (neverPlaced.contains(name(t))) {
-                            left |= unplacedIsError;
-                            continue;
-                        }
-                        Thread.sleep(name(t).startsWith("killer") ? killerMs : caseMs);
-                        if (cancel) break;
-                        executions.incrementAndGet();
-                        JSONObject e = new JSONObject().put("test", t).put("node", node).put("at", System.currentTimeMillis())
-                            .put("result", result(name(t), alone, node.replaceAll(":.*", "")));
-                        if (!"".equals(e.getJSONObject("result").getJSONObject("regression").optString("fault"))) faultedAt.add(name(t) + "@" + node);
-                        if (capture) {
-                            e.getJSONObject("result").getJSONObject("regression").put("capture", new JSONObject().put("tgz",
-                                captureTgz != null ? captureTgz : java.util.Base64.getEncoder().encodeToString(("tgz of " + name(t)).getBytes(StandardCharsets.UTF_8))));
-                        }
-                        synchronized (this) {
-                            journal.add(entries == null ? e : entries.apply(e));
-                            notifyAll();
-                        }
-                        if (interruptAfter.get() > 0 && interruptAfter.decrementAndGet() == 0) {
-                            interrupted = true;
-                            break;
-                        }
+                    List<Thread> others = new ArrayList<>();
+                    for (String tester : tells ? nodes : new ArrayList<String>()) {
+                        if (tester.equals(node)) continue;
+                        Thread t = new Thread(() -> work(tester), "fake-" + id + "-" + tester);
+                        t.setDaemon(true);
+                        t.start();
+                        others.add(t);
                     }
+                    work(node);
+                    for (Thread t : others) t.join();
                 } catch (InterruptedException ignore) {
                     // ends
                 }
@@ -221,6 +264,42 @@ public class QahomeRunnerTest {
                 }
             }
 
+            private void work(String node) {
+                try {
+                    for (String t; !cancel && fails == null && !interrupted && (t = next(node)) != null; ) {
+                        begins(t, node);
+                        try {
+                            Thread.sleep(name(t).startsWith("killer") ? killerMs : caseMs);
+                            boolean last = tells && !alone && t.equals(tests.get(tests.size() - 1));
+                            if (last) Thread.sleep(lastMs);
+                            while (last && "req_1".equals(id) && !cancel && !lastEnds.getAsBoolean()) Thread.sleep(2);
+                        } finally {
+                            ends(node);
+                        }
+                        if (cancel) break;
+                        executions.incrementAndGet();
+                        JSONObject e = new JSONObject().put("test", t).put("node", node).put("at", System.currentTimeMillis())
+                            .put("result", result(name(t), alone, node.replaceAll(":.*", "")));
+                        if (!"".equals(e.getJSONObject("result").getJSONObject("regression").optString("fault"))) faultedAt.add(name(t) + "@" + node);
+                        if (capture) {
+                            e.getJSONObject("result").getJSONObject("regression").put("capture", new JSONObject().put("tgz",
+                                captureTgz != null ? captureTgz : java.util.Base64.getEncoder().encodeToString(("tgz of " + name(t)).getBytes(StandardCharsets.UTF_8))));
+                        }
+                        synchronized (this) {
+                            journal.add(entries == null ? e : entries.apply(e));
+                            running.merge(node, -1, Integer::sum);
+                            notifyAll();
+                        }
+                        if (interruptAfter.get() > 0 && interruptAfter.decrementAndGet() == 0) {
+                            interrupted = true;
+                            break;
+                        }
+                    }
+                } catch (InterruptedException ignore) {
+                    // ends
+                }
+            }
+
             synchronized JSONObject page(int after, long waitMs) throws InterruptedException {
                 long until = System.currentTimeMillis() + waitMs;
                 while (journal.size() <= after && "running".equals(state) && System.currentTimeMillis() < until) {
@@ -228,8 +307,14 @@ public class QahomeRunnerTest {
                 }
                 JSONArray e = new JSONArray();
                 for (int i = after; i < journal.size(); i++) e.put(journal.get(i));
-                return new JSONObject().put("taskId", id).put("state", state).put("message", "")
+                JSONObject page = new JSONObject().put("taskId", id).put("state", state).put("message", "")
                     .put("entries", e).put("next", journal.size()).put("more", false);
+                if (tells && "running".equals(state)) {
+                    JSONArray testers = new JSONArray();
+                    for (String n : nodes) testers.put(new JSONObject().put("node", n).put("running", running.getOrDefault(n, 0)));
+                    page.put("waiting", tests.size() - sent).put("testers", testers);
+                }
+                return page;
             }
         }
 
@@ -338,7 +423,12 @@ public class QahomeRunnerTest {
                         List<String> tests = new ArrayList<>();
                         for (int i = 0; i < b.getJSONArray("tests").length(); i++) tests.add(b.getJSONArray("tests").getString(i));
                         id = "req_" + ids.incrementAndGet();
-                        Req r = new Req(id, tests, o.optInt("maxPerTester", 0) == 1, runsOn(b.getJSONArray("workerIps"), o.optBoolean("quickDiskFirst")));
+                        Req r = new Req(id, tests, o.optInt("maxPerTester", 0) == 1, b.getJSONArray("workerIps"), o.optBoolean("quickDiskFirst"));
+                        for (Req other : requests.values()) {
+                            if ("req_1".equals(other.id) && "running".equals(other.state) && other.open() > 0) {
+                                early.put(id, (r.alone ? "ALONE " : "SUITE ") + String.join(",", r.nodes));
+                            }
+                        }
                         if ((r.alone ? failAlone : failSuite).getAndUpdate(n -> Math.max(0, n - 1)) > 0) r.fails = "package download failed: HTTP 503";
                         r.hangs = hang.getAndUpdate(n -> Math.max(0, n - 1)) > 0;
                         r.capture = o.has("capture");
@@ -649,6 +739,129 @@ public class QahomeRunnerTest {
         }
     }
 
+    /** A run whose suite has one long case, the last, while the other tester has nothing to do. */
+    private static Run oneLongCase(String msg, String testers, String... cases) throws Exception {
+        Properties p = new Properties();
+        if (testers != null) p.setProperty("testers", testers);
+        Run r = new Run(msg, p);
+        r.builder.tells = true;
+        r.builder.plan.clear();
+        r.builder.plan.addAll(Arrays.asList(cases));
+        r.builder.plan.add("long");
+        return r;
+    }
+
+    private static final String WHOLE = "{fail=NOK/2/N/N, flaky_01=OK/1/N/N, flaky_02=OK/1/N/N, l1=SKIP2, long=OK/0/N/N, m1=SKIP1, pass=OK/0/N/N}";
+
+    /** All failed cases whose repeats came before the suite's end, each alone on the tester without a case of the suite. */
+    private static void early(Run r, int requests, String what) {
+        check(r.builder.notAlone.isEmpty(), what + ": nothing runs beside a case that runs alone: " + r.builder.notAlone);
+        check(requests < 0 ? r.builder.early.size() > 0 : r.builder.early.size() == requests, what + ": requests beside the suite: " + r.builder.early + "\n" + r.log());
+        for (String on : r.builder.early.values()) check(!on.contains(","), what + ": on the tester without a case only: " + r.builder.early);
+    }
+
+    /** Failed cases run again while the last case of the suite is still going, on testers that have no other case of the run. */
+    static void besideTheSuite() throws Exception {
+        long limit = System.currentTimeMillis() + 60_000;
+        Run r = oneLongCase("msg-beside", null, "flaky_01", "flaky_02", "fail", "pass");
+        try {
+            // every repeat ends before the suite does: two flaky ones, and one that fails three times
+            r.builder.lastEnds = () -> r.builder.executions.get() >= 4 + 4 || System.currentTimeMillis() > limit;
+            QahomeRunner.Outcome o = r.go();
+            check(o == QahomeRunner.Outcome.IMPORTED && r.items().toString().equals(WHOLE), "beside: " + o + " " + r.items() + "\n" + r.log());
+            check(r.retryLog().equals(Arrays.asList("fail", "fail", "flaky_01", "flaky_02")), "beside: the failed runs: " + r.retryLog());
+            early(r, 4, "beside");
+            check(r.builder.requests.size() == 5 && r.builder.executions.get() == 9, "beside: nothing is left when the suite ends: "
+                + r.builder.requests.keySet() + ", " + r.builder.executions + " runs");
+        } finally {
+            r.stop();
+        }
+        // The Builder never got the first request with a failed case: sent again, it goes to a free tester only
+        Run lost = oneLongCase("msg-beside-lost", null, "flaky_01", "flaky_02", "fail", "pass");
+        try {
+            lost.builder.onAccept = () -> {
+                if (lost.builder.bodies.size() == 1) lost.builder.drop.set(2);
+                if (lost.builder.bodies.size() == 4) lost.builder.loseAnswers.set(1);
+            };
+            lost.builder.lastEnds = () -> lost.builder.executions.get() >= 4 + 4 || System.currentTimeMillis() > limit;
+            QahomeRunner.Outcome o = lost.go();
+            check(o == QahomeRunner.Outcome.IMPORTED && lost.items().toString().equals(WHOLE), "beside, lost: " + o + " " + lost.items() + "\n" + lost.log());
+            early(lost, 4, "beside, lost");
+            check(lost.builder.bodies.size() == 8 && lost.builder.executions.get() == 9, "beside, lost: sent again under the same key: " + lost.builder.bodies.size());
+        } finally {
+            lost.stop();
+        }
+        // A case of the suite met a system fault
+        for (int i = 0; i < 6; i++) {
+            Run fault = oneLongCase("msg-beside-fault" + i, null, i % 2 == 0 ? new String[] {"flaky", "fault1"} : new String[] {"fault1", "flaky"});
+            try {
+                fault.builder.lastEnds = () -> fault.builder.early.toString().contains("ALONE") && fault.builder.requests.values().stream()
+                    .allMatch(q -> q.id.equals("req_1") || !"running".equals(q.state)) || System.currentTimeMillis() > limit;
+                QahomeRunner.Outcome o = fault.go();
+                check(o == QahomeRunner.Outcome.IMPORTED && fault.items().get("fault1").equals("OK/0/N/N") && fault.items().get("flaky").equals("OK/1/N/N"),
+                    "beside, fault: " + o + " " + fault.items());
+                String faulted = fault.builder.faultedAt.get(0).replaceAll(".*@", "");
+                String free = fault.builder.early.values().iterator().next().replaceAll(".* ", "");
+                // it goes first where it has met no fault, and else it does not keep the failed one from its run
+                early(fault, faulted.equals(free) ? 1 : 2, "beside, fault");
+                check(fault.builder.early.values().iterator().next().startsWith(faulted.equals(free) ? "ALONE" : "SUITE"), "beside, fault: "
+                    + faulted + " had it, " + fault.builder.early);
+            } finally {
+                fault.stop();
+            }
+        }
+        // One tester: the failed cases wait for the suite's last one, and all go in one request, as ever
+        Run one = oneLongCase("msg-beside-one", "10.0.0.1:8090", "flaky_01", "flaky_02", "pass");
+        try {
+            long until = System.currentTimeMillis() + 1_000;
+            one.builder.lastEnds = () -> System.currentTimeMillis() > until;
+            check(one.go() == QahomeRunner.Outcome.IMPORTED, "beside, one tester: " + one.log());
+            early(one, 0, "beside, one tester");
+            check(one.builder.requests.size() == 2, "beside, one tester: one request for the suite, one for the failed cases: " + one.builder.requests.keySet());
+        } finally {
+            one.stop();
+        }
+        // The free tester's disk is too slow for a run alone
+        Run slow = oneLongCase("msg-beside-slow", null, "flaky_01", "flaky_02", "pass");
+        try {
+            slow.builder.disks = n -> new JSONObject[] {slowForAlone(840), slowForAlone(840)};
+            slow.timing.slowDiskWaitMs = 100;
+            long until = System.currentTimeMillis() + 1_000;
+            slow.builder.lastEnds = () -> System.currentTimeMillis() > until;
+            check(slow.go() == QahomeRunner.Outcome.IMPORTED, "beside, slow: " + slow.log());
+            early(slow, 0, "beside, slow disks");
+        } finally {
+            slow.stop();
+        }
+    }
+
+    /** Killed before any event of such a run and started again: the same rows, each once, and never a case beside one that runs alone. */
+    static void besideAndKilled() throws Exception {
+        int events = Files.readAllLines(new File(root, "state-msg-beside/msg-beside/run.jsonl").toPath()).size();
+        for (int n = 1; n <= events + 1; n++) {
+            Run r = oneLongCase("msg-beside-" + n, null, "flaky_01", "flaky_02", "fail", "pass");
+            try {
+                long limit = System.currentTimeMillis() + 30_000;
+                r.builder.lastEnds = () -> r.builder.executions.get() >= 4 + 4 || System.currentTimeMillis() > limit;
+                r.timing.crashBeforeEvent = n;
+                try {
+                    r.go();
+                } catch (QahomeRunner.Crash c) {
+                    // the next start goes on
+                }
+                r.timing.crashBeforeEvent = 0;
+                QahomeRunner.Outcome o = r.go();
+                String what = "beside, killed before event " + n;
+                check(o == QahomeRunner.Outcome.IMPORTED && r.items().toString().equals(WHOLE), what + ": " + o + " " + r.items() + "\n" + r.log());
+                check(r.retryLog().equals(Arrays.asList("fail", "fail", "flaky_01", "flaky_02")), what + ": the failed runs: " + r.retryLog());
+                early(r, -1, what);
+                check(r.builder.executions.get() == 9, what + ": no case runs again because of it: " + r.builder.executions);
+            } finally {
+                r.stop();
+            }
+        }
+    }
+
     /** A runner that dies before each of its ledger events in turn, then a new runner for the same message. */
     static void crashes() throws Exception {
         int events = Files.readAllLines(new File(root, "state-msg-normal/msg-normal/run.jsonl").toPath()).size();
@@ -857,6 +1070,7 @@ public class QahomeRunnerTest {
         heldBack("msg-budget-waves", 1_500, 1_000, "NOK/0/N/N", false);   // nor again and again
         heldBack("msg-budget-other", 60_000, 5_000, "OK/1/N/N", true);
         heldBack("msg-budget-gone", 60_000, 5_000, "NOK/0/N/N", true);   // the slow one goes, and the other is quick: that is no wait for a disk
+        heldBackOneOfTwo();
     }
 
     /**
@@ -889,6 +1103,34 @@ public class QahomeRunnerTest {
             };
             check(r.go() == QahomeRunner.Outcome.IMPORTED && flaky.equals(r.items().get("flaky")), "held back for a slow disk, at most " + waitMs + " ms: "
                 + r.items() + "\n" + r.log());
+        } finally {
+            r.stop();
+        }
+    }
+
+    /** Two failed cases at once, each at its tester: the disk of the last one's is slow, and the time of the other one counts. */
+    private static void heldBackOneOfTwo() throws Exception {
+        Run r = oneLongCase("msg-budget-two", null, "flaky_01", "flaky_02");
+        try {
+            r.timing.testerCheckMs = 100;
+            r.timing.aloneBudgetMs = 1_000;
+            r.timing.slowDiskWaitMs = 60_000;
+            r.builder.aloneHangs = true;
+            r.builder.lastEnds = () -> r.builder.early.size() == 1;
+            java.util.concurrent.atomic.AtomicLong sent = new java.util.concurrent.atomic.AtomicLong();
+            r.builder.disks = n -> {
+                FakeBuilder.Req second = r.builder.requests.get("req_3");
+                if (second != null) sent.compareAndSet(0, System.nanoTime());
+                boolean slow = sent.get() != 0 && System.nanoTime() - sent.get() < 8_000_000_000L;
+                if (sent.get() != 0 && !slow) r.builder.aloneHangs = false;
+                return new JSONObject[] {slowForAlone(840).put("slowForAlone", slow && second.node.startsWith("10.0.0.1:")),
+                    slowForAlone(700).put("slowForAlone", slow && second.node.startsWith("10.0.0.2:"))};
+            };
+            QahomeRunner.Outcome o = r.go();
+            check(r.builder.requests.size() == 3 && !r.builder.requests.get("req_2").node.equals(r.builder.requests.get("req_3").node),
+                "one of two held back: one failed case at each tester: " + r.log());
+            check(o == QahomeRunner.Outcome.IMPORTED && r.items().get("flaky_01").equals("NOK/0/N/N") && r.items().get("flaky_02").equals("NOK/0/N/N"),
+                "one of two held back: the other one's time counts: " + r.items() + "\n" + r.log());
         } finally {
             r.stop();
         }

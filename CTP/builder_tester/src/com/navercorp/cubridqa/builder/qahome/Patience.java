@@ -81,10 +81,13 @@ public final class Patience {
     /** A request ended, or was refused; gave: whether a case got its result from it. */
     public void ended(long now, Judge.Phase phase, boolean gave) {
         lose(phase, 2);   // so a second request gets its try
-        if (!gave) {
-            inVain.merge(phase, 1, Integer::sum);
-            pauseUntil.put(phase, now + pauseMs(phase));
-        }
+        if (!gave) vain(now, phase);
+    }
+
+    /** A request gave no result: the next one of its phase waits. */
+    public void vain(long now, Judge.Phase phase) {
+        inVain.merge(phase, 1, Integer::sum);
+        pauseUntil.put(phase, now + pauseMs(phase));
     }
 
     private void lose(Judge.Phase phase, int part) {

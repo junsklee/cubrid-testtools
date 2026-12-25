@@ -5341,6 +5341,7 @@ public class BuilderTask {
                 return;
             }
             scheduler.offer(testInstances);
+            if (regression != null) regression.offered(testInstances.size(), schedulerNodes);
 
             // This request runs at most as many tests at once as its testers' peak limits add up to;
             // how many it actually gets is its fair share of the slots (SlotArbiter)

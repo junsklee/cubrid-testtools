@@ -222,8 +222,14 @@ public final class RunState {
      * cases that two requests brought nothing for (a case that no tester takes, say) let the others go first.
      */
     public List<String> nextBatch(Judge.Phase phase, List<String> usable, Set<String> slow) {
+        return nextBatch(phase, usable, slow, false);
+    }
+
+    /** @param elsewhere leaves out the cases that have met a system fault on all of these testers: there are others for them, later */
+    List<String> nextBatch(Judge.Phase phase, List<String> usable, Set<String> slow, boolean elsewhere) {
         Map<List<String>, List<String>> groups = new LinkedHashMap<>();
         for (String t : toSubmit(phase)) {
+            if (elsewhere && cases.get(t).faultNodes.containsAll(usable)) continue;
             groups.computeIfAbsent(testersFor(Collections.singletonList(t), usable, slow), k -> new ArrayList<>()).add(t);
         }
         List<String> best = Collections.emptyList();

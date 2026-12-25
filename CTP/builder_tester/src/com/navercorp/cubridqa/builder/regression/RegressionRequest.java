@@ -34,6 +34,8 @@ public final class RegressionRequest {
         long restsUntil;
         int results;
         int faults;
+        /** Cases that went there and of which the tester has not said that they are over. */
+        int running;
     }
 
     public final String id;
@@ -41,6 +43,8 @@ public final class RegressionRequest {
     private final ResultJournal journal;
     private final long restMs;
     private final Map<String, Node> nodes = new HashMap<>();
+    /** Cases that no tester has got yet; -1: they are not known yet. */
+    private int waiting = -1;
     private volatile long lastAsked;
     private volatile boolean running;
     // set once: how a request that is being taken down will end, and why
@@ -86,10 +90,21 @@ public final class RegressionRequest {
         return own > 0 && nodes.stream().anyMatch(n -> slowDisk.applyAsInt(n) < own && admits(n, 0, now));
     }
 
+    /**
+     * The request's cases are ready to go to these testers. A case goes to a tester once: when none waits any more, a tester
+     * without one gets none from this request, and its runner may use it for something else.
+     */
+    public synchronized void offered(int cases, Collection<String> testers) {
+        waiting = cases;
+        for (String node : testers) nodes.computeIfAbsent(node, k -> new Node());
+    }
+
     /** A case goes to node now. {@link #finished} wants the number back: how many faults of the tester had counted by then. */
     public synchronized int sent(String node) {
-        Node n = nodes.get(node);
-        return n == null ? 0 : n.faultsCounted;
+        Node n = nodes.computeIfAbsent(node, k -> new Node());
+        n.running++;
+        if (waiting > 0) waiting--;
+        return n.faultsCounted;
     }
 
     /** Whether result comes from a tester that did its job, whatever the case's verdict. */
@@ -128,6 +143,14 @@ public final class RegressionRequest {
             }
         }
         keep(new JSONObject().put("test", test).put("node", node).put("at", now).put("result", result));
+        // Not before the journal has it: who sees the tester without a case has seen its results. And a tester that gave no
+        // answer may have the case still
+        if (result.optJSONObject(RegressionOptions.FIELD) != null) {
+            synchronized (this) {
+                Node n = nodes.get(node);
+                n.running = Math.max(0, n.running - 1);
+            }
+        }
         JSONObject small = new JSONObject(result, JSONObject.getNames(result));
         small.remove(RegressionOptions.FIELD);
         return small;
@@ -204,19 +227,21 @@ public final class RegressionRequest {
         if (end != null) {
             answer.put("message", journal.endMessage());
         }
+        // the same for the testers: one that has no case left has all its entries in the journal by now
+        testers(answer);
         ResultJournal.Page page = journal.read(after, maxBytes);
-        return answer.put("entries", page.entries).put("next", page.next).put("more", page.more)
-            .put("testers", testers());
+        return answer.put("entries", page.entries).put("next", page.next).put("more", page.more);
     }
 
-    private synchronized JSONArray testers() {
+    private synchronized void testers(JSONObject answer) {
         JSONArray all = new JSONArray();
         long now = System.currentTimeMillis();
         for (Map.Entry<String, Node> e : nodes.entrySet()) {
             Node n = e.getValue();
-            all.put(new JSONObject().put("node", e.getKey()).put("results", n.results).put("faults", n.faults)
+            all.put(new JSONObject().put("node", e.getKey()).put("results", n.results).put("faults", n.faults).put("running", n.running)
                 .put("restingSeconds", n.faultsInRow >= FAULTS_TO_REST ? Math.max(0, (n.restsUntil - now) / 1000) : 0));
         }
-        return all;
+        answer.put("testers", all);
+        if (waiting >= 0) answer.put("waiting", waiting);
     }
 }

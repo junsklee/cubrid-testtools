@@ -57,9 +57,11 @@ public final class BuilderClient {
         public final boolean more;
         /** Per tester counts while the Builder holds the request, else null. */
         public final JSONArray testers;
+        /** Cases that no tester has got yet; -1: the Builder does not say. */
+        public final int waiting;
 
         Page(List<JSONObject> entries, List<Integer> numbers, JSONObject end, int next, String state, String message,
-             boolean more, JSONArray testers) {
+             boolean more, JSONArray testers, int waiting) {
             this.entries = entries;
             this.numbers = numbers;
             this.end = end;
@@ -68,6 +70,7 @@ public final class BuilderClient {
             this.message = message;
             this.more = more;
             this.testers = testers;
+            this.waiting = waiting;
         }
 
         /** The request is over and this page reached the end of its journal (or it has none). */
@@ -166,7 +169,7 @@ public final class BuilderClient {
             throw new Refused(200, "/results of " + taskId + " after " + after + " gave " + raw.length() + " entries but next " + next);
         }
         return new Page(entries, numbers, end, next, a.getString("state"), a.optString("message", ""), a.optBoolean("more", false),
-            a.optJSONArray("testers"));
+            a.optJSONArray("testers"), a.optInt("waiting", -1));
     }
 
     /** Whether the Builder leaves slow disks out where a request asks for it (quickDiskFirst), as it said with the testers' health: an older one does not. */
