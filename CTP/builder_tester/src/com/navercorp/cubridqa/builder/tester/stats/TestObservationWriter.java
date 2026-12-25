@@ -48,8 +48,13 @@ public final class TestObservationWriter {
     }
 
     public void recordObservation(TestObservation observation) {
-        if (enabled && observation != null) {
+        if (!enabled || observation == null) {
+            return;
+        }
+        try {
             queue.execute(() -> write(observation));
+        } catch (Throwable e) {   // as "unable to create new native thread": the test must get its answer all the same
+            logger.warning("Failed to record test observation: " + e);
         }
     }
 

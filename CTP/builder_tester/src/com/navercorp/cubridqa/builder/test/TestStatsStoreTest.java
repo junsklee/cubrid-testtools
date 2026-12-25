@@ -41,6 +41,7 @@ public class TestStatsStoreTest {
         testWalReplaySkipsOldEntries();
         testLatestJsonCarriesPeaks();
         testNobodyWaitsForTheDisk();
+        testNoThreadForTheWriter();
 
         System.out.println("\n=== All TestStatsStore tests passed! ===");
     }
@@ -308,6 +309,38 @@ public class TestStatsStoreTest {
             assert Files.readAllLines(requests.resolve("req_1.jl")).size() == 1 : "the journal of an ended request";
 
             System.out.println("  ✓ Observations wait for the disk, the tests do not");
+        }
+
+        System.out.println();
+    }
+
+    /** Short of memory no thread can be started. An Error would end the test's request without an answer, and the Builder would wait for hours. */
+    private static void testNoThreadForTheWriter() throws Exception {
+        System.out.println("Test 7: No thread for the writer");
+
+        try (TempStoreDir tempDir = createTempStoreDir("nothread")) {
+            TestObservationWriter writer = new TestObservationWriter(tempDir.walPath(), LOGGER);
+            Throwable[] thrown = new Throwable[1];
+            Thread test = new Thread(() -> writer.recordObservation(createObservation("test 1", 1_000L, Instant.now()))) {
+                @Override
+                public ClassLoader getContextClassLoader() {   // a new thread asks the one that makes it
+                    throw new OutOfMemoryError("unable to create new native thread");
+                }
+            };
+            test.setUncaughtExceptionHandler((t, e) -> thrown[0] = e);
+            test.start();
+            test.join();
+            assert thrown[0] == null : "a test ends with its observation: " + thrown[0];
+
+            writer.recordObservation(createObservation("test 2", 2_000L, Instant.now()));
+            writer.flush(300);
+            try (BufferedReader lines = new BufferedReader(new InputStreamReader(
+                new GZIPInputStream(Files.newInputStream(tempDir.walPath())), StandardCharsets.UTF_8))) {
+                assert "test 2".equals(TestObservation.fromJSON(new JSONObject(lines.readLine())).getTestKey()) && lines.readLine() == null
+                    : "the next one is written";
+            }
+
+            System.out.println("  ✓ An observation gets lost, the test does not");
         }
 
         System.out.println();

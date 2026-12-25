@@ -946,33 +946,43 @@ public class RegressionTesterTest {
             + "printf 'CoreDumping:\\t0\\n' > $QDR_PROC/77/status) < /dev/null > /dev/null 2>&1 &\n";
         for (String mode : new String[] {"after", "inside", "gone", "never"}) {
             Container c = new Container(root.resolve(mode));
-            boolean inside = mode.equals("inside");
+            boolean inside = mode.equals("inside"), never = mode.equals("never");
             write(c.cases.resolve("x.sh"), dies + (inside ? ". $init_path/shell_utils.sh\ndo_check_more_errors $(pwd)\ncat $CUBRID/seen\n" : ""));
             write(c.initPath.resolve("shell_utils.sh"), "function do_check_more_errors { cat $CUBRID/core.* > $CUBRID/seen; }\nfunction do_save_snapshot_by_type { :; }\n");
             CaseCrashes.install(c.initPath, c.out, c.out.toString(), "10.0.0.7", 22, "qa", c.account.toString(), "");
-            if (mode.equals("never")) {
+            if (never) {
                 Path check = c.out.resolve("crash_check.sh");
                 String text = text(check);
-                write(check, text.replace("$SECONDS -lt 1200 ", "$SECONDS -lt 2 "));
+                write(check, text.replace("$SECONDS -lt 1200 ", "$SECONDS -lt 4 "));
                 check(!text(check).equals(text), "its limit");
             }
             // what else is read at the case's end can take minutes, too
             script(c.root.resolve("bin/grep"), until + "case \"$*\" in *'No space left'*) until_ " + c.root + "/read;; esac\nexec /bin/grep \"$@\"\n");
+            script(c.root.resolve("bin/sleep"), "[ $1 != 0.2 ] || touch $CUBRID/waits\nexec /bin/sleep \"$@\"\n");
             Path result = c.out.resolve(RegressionScript.RESULT_FILE), cores = c.out.resolve(RegressionScript.CORES_FILE), seen = c.cubrid.resolve("seen");
             Process p = c.start();
             if (!inside) await("the cores are counted first", () -> has(cores, "0\n"));
+            if (never) {
+                write(c.cases.resolveSibling("file"), "");
+                await("half a core", () -> has(c.cubrid.resolve("core.77"), "half\n"));
+            }
             write(c.root.resolve("read"), "");
-            write(c.cases.resolveSibling("file"), "");
+            if (!never) {
+                // the kernel says that it writes a core before the file is there
+                await("the check waits", () -> Files.exists(c.cubrid.resolve("waits")));
+                check(!has(result, line), mode + ": there is no core yet");
+                write(c.cases.resolveSibling("file"), "");
+            }
             await("half a core counts", () -> has(result, line));
             check(text(result).contains("x-1 : OK") && !Files.exists(seen), mode + ": and is waited for: " + text(result));
             if (mode.equals("gone")) c.gone();
-            else if (!mode.equals("never")) write(c.cases.resolveSibling("end"), "");
+            else if (!never) write(c.cases.resolveSibling("end"), "");
             check(p.waitFor(60, TimeUnit.SECONDS), "the script ends");
             RegressionAnswer a = c.answer(c.crashes(3));
             if (mode.equals("gone")) {
                 check(!a.console.done() && a.fault() == null && shown(a).hasCore(), "it counts when the container goes meanwhile: " + a.fault() + " " + a.result);
             } else {
-                check(text(seen).equals(mode.equals("never") ? "half\n" : "half\nwhole\n") && (!inside || a.console.console().equals("half\nwhole\n")), mode + ": CTP's check gets " + text(seen));
+                check(text(seen).equals(never ? "half\n" : "half\nwhole\n") && (!inside || a.console.console().equals("half\nwhole\n")), mode + ": CTP's check gets " + text(seen));
                 check(a.console.done() && a.fault() == null && a.coresFound == 1, mode + ": the cores are counted once more: " + a.coresFound + " " + a.fault());
             }
             write(c.cases.resolveSibling("end"), "");
