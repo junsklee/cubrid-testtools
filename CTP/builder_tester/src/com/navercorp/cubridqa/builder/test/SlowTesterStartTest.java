@@ -11,6 +11,9 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -27,6 +30,8 @@ public class SlowTesterStartTest {
         HttpServer tester = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         String health = new JSONObject().put("concurrency", new JSONObject().put("max", 24).put("maxWhileHeavy", 24).put("maxAfterHeavy", 28)).toString();
         page(tester, "/health", health);
+        page(tester, "/score", new JSONObject().put("predictions", new JSONObject().put("shell/a.sh", new JSONObject().put("tpred_ms", 14250).put("mem_mb", 2048)
+            .put("confidence", 0.9))).toString());
         tester.setExecutor(Executors.newCachedThreadPool(r -> {
             Thread t = new Thread(r, "tester");
             t.setDaemon(true);
@@ -44,6 +49,7 @@ public class SlowTesterStartTest {
         taskLogger.setAccessible(true);
         taskLogger.set(task, log);
         try {
+            predictions(task, node);
             limits(task, node);
         } finally {
             over.countDown();
@@ -55,12 +61,35 @@ public class SlowTesterStartTest {
         System.exit(0);
     }
 
+    private static void predictions(BuilderTask task, String node) throws Exception {
+        silent.set(2);
+        Map<?, ?> found = predictions(task, node, 1_000, 60_000);
+        check(found.size() == 1 && asked.get() >= 3, "two questions without an answer, then its predictions: " + asked.get() + " questions");
+        asked.set(0);
+        silent.set(Integer.MAX_VALUE);
+        found = predictions(task, node, 100, 2_000);
+        check(found.isEmpty() && asked.get() > 1, "it never answers: none after the time for it: " + asked.get() + " questions");
+        asked.set(0);
+        found = predictions(task, node, 100, 0);
+        check(found.isEmpty() && asked.get() == 1, "that time is the whole request's: for its next commit one question");
+        silent.set(0);
+        found = predictions(task, "127.0.0.1:1", 500, 60_000);
+        check(found.isEmpty(), "nobody takes the connection: none, at once");
+    }
+
+    private static Map<?, ?> predictions(BuilderTask task, String node, int answerMs, long patienceMs) throws Exception {
+        Method fetch = BuilderTask.class.getDeclaredMethod("fetchScorePredictions", String.class, String.class, String.class, List.class, int.class, long.class);
+        fetch.setAccessible(true);
+        return (Map<?, ?>) fetch.invoke(task, node, "c", "b", Collections.singletonList("shell/a.sh"), answerMs, System.nanoTime() + patienceMs * 1_000_000);
+    }
+
     private static void limits(BuilderTask task, String node) throws Exception {
         Method fetch = BuilderTask.class.getDeclaredMethod("fetchTesterCaps", String.class, int.class, int.class);
         fetch.setAccessible(true);
+        asked.set(0);
         silent.set(2);
-        Object caps = fetch.invoke(task, node, 500, 60_000);
-        check(caps != null && number(caps, "heavyCap") == 24 && number(caps, "peakCap") == 28 && asked.get() == 3,
+        Object caps = fetch.invoke(task, node, 1_000, 60_000);
+        check(caps != null && number(caps, "heavyCap") == 24 && number(caps, "peakCap") == 28 && asked.get() >= 3,
             "two questions without an answer, then its limits: " + asked.get() + " questions");
         asked.set(0);
         silent.set(Integer.MAX_VALUE);

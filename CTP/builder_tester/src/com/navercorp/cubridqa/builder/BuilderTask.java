@@ -5186,6 +5186,10 @@ public class BuilderTask {
                 normalizedTests.add(normalizeTestPathForDistribution(tests.getString(i)));
             }
 
+            // Without its predictions a suite would run for hours in a poor order and with every case at the default
+            // size: a tester that is slow just now is asked again, for a minute in all
+            final long askUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+
             // Build test instances
             List<TestInstance> testInstances = new ArrayList<>();
             for (Map.Entry<String, String> entry : builtPackages.entrySet()) {
@@ -5223,7 +5227,7 @@ public class BuilderTask {
                     scorers.addAll(schedulerNodes);
                 }
                 for (String scorerNode : scorers) {
-                    for (Map.Entry<String, ScorePrediction> e : fetchScorePredictions(scorerNode, commit, baselineToken, normalizedTests).entrySet()) {
+                    for (Map.Entry<String, ScorePrediction> e : fetchScorePredictions(scorerNode, commit, baselineToken, normalizedTests, 5_000, askUntil).entrySet()) {
                         ScorePrediction known = scorePredictions.get(e.getKey());
                         if (known == null || e.getValue().confidence > known.confidence) {
                             scorePredictions.put(e.getKey(), e.getValue());
@@ -5444,22 +5448,26 @@ public class BuilderTask {
 
     /**
      * Calls tester /score endpoint to fetch predictions, including IOPS, for the given tests.
+     * A tester that takes the connection and does not answer in time is asked again until askUntil (System.nanoTime).
      * Returns an empty map on failure to keep scheduling resilient.
      */
-    private Map<String, ScorePrediction> fetchScorePredictions(String scorerNode, String commit,
-                                                               String baseline, List<String> tests) {
+    private Map<String, ScorePrediction> fetchScorePredictions(String scorerNode, String commit, String baseline,
+                                                               List<String> tests, int answerMs, long askUntil) {
         Map<String, ScorePrediction> out = new HashMap<>();
         if (scorerNode == null || scorerNode.isEmpty() || tests == null || tests.isEmpty()) {
             return out;
         }
+        boolean connected = false;
         try {
             URL url = new URL("http://" + scorerNode + "/score");
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setConnectTimeout(5000);
-            conn.setReadTimeout(5000);
+            conn.setReadTimeout(answerMs);
             conn.setDoOutput(true);
+            conn.connect();
+            connected = true;
 
             JSONObject req = new JSONObject();
             req.put("commit", commit);
@@ -5523,6 +5531,9 @@ public class BuilderTask {
                 out.put(key, sp);
             }
         } catch (Exception e) {
+            if (connected && e instanceof java.net.SocketTimeoutException && System.nanoTime() - askUntil < 0 && !isCancelRequested()) {
+                return fetchScorePredictions(scorerNode, commit, baseline, tests, answerMs, askUntil);
+            }
             taskLogger.warning("[Smart Scheduling] Failed to fetch /score predictions from " + scorerNode + ": " + e.getMessage());
         }
         return out;

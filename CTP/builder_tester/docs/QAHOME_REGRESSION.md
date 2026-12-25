@@ -369,7 +369,7 @@ fault** in the answer, and the runner sends the case elsewhere.
   the two programs held 4 GB on func45, 1.8 GB of them in the swap file, and stood still while a collection got that back.
 - **Statistics** of regression runs have a series of their own per build type (`regression-debug:<test>`), so
   a debug build on disk does not change what the tester expects of developers' runs. A case without one yet uses
-  the common series.
+  the common series. The Builder asks for them when a request starts, and a tester that is slow then again for a minute.
 - **`/tmp`** of the container is on Docker's disk, as on the CTP nodes, not in RAM.
 - **Console** read with bounded memory: the first and last 2 MB are kept, the bytes in between counted.
 
