@@ -77,6 +77,17 @@ public class BuildIdentityTest {
             java.nio.file.Files.write(dir.resolve(other), new byte[] {1});
             java.nio.file.Files.setLastModifiedTime(dir.resolve(other), java.nio.file.attribute.FileTime.fromMillis(now - 900 * hour));
         }
+        // delete_daily_packages=false: the eight daily ones stay and do not count; of the twelve others the two used longest ago go
+        java.nio.file.Path[] older = new java.nio.file.Path[4];
+        for (int i = 0; i < older.length; i++) {
+            older[i] = java.nio.file.Files.write(dir.resolve("cubrid_def12" + (10 + i) + ".tar.gz"), new byte[] {1});
+            java.nio.file.Files.setLastModifiedTime(older[i], java.nio.file.attribute.FileTime.fromMillis(now - (17 + i) * hour));
+        }
+        BuildCache stay = new BuildCache(dir);
+        stay.dailyStay(true);
+        stay.cleanOld();
+        for (String name : names) if (!java.nio.file.Files.exists(dir.resolve(name))) check(false, "the daily builds' packages stay: " + name + " is gone");
+        for (int i = 0; i < older.length; i++) check(java.nio.file.Files.exists(older[i]) == i < 2, "the daily builds' packages stay, of the others ten: the one used " + (17 + i) + " hours ago");
         new BuildCache(dir).cleanOld();
         for (int i = 0; i < names.length; i++) {
             boolean kept = java.nio.file.Files.exists(dir.resolve(names[i])), meta = java.nio.file.Files.exists(dir.resolve(names[i] + ".meta.json"));

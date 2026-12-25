@@ -1105,6 +1105,14 @@ public class BuilderConfig {
     }
 
     /**
+     * delete_daily_packages (tester): whether the packages of the daily builds in the work directory are deleted like all others,
+     * which leaves the ten used last (true by default).
+     */
+    public boolean isDeleteDailyPackages() {
+        return Boolean.parseBoolean(properties.getProperty("delete_daily_packages", "true").trim());
+    }
+
+    /**
      * regression_beat_seconds (Builder): how often a tester sends a sign of life on the connection of a regression case that still
      * runs, so that no router on the way forgets it. 0: never.
      */

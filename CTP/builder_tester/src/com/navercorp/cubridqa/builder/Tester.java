@@ -152,6 +152,7 @@ public class Tester {
         
         // Create core components
         this.buildCache = new BuildCache(Paths.get(config.getWorkDir()));
+        this.buildCache.dailyStay(!config.isDeleteDailyPackages());
         this.shellTcSync = new ShellTcSync(config);
         this.sqlTcSync = new SqlTcSync(config);
         this.ctpProvisioner = new CtpProvisioner(config);

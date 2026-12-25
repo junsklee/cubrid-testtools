@@ -474,6 +474,12 @@ public class BuildCache {
     private static final java.util.regex.Pattern PACKAGE_NAME =
         java.util.regex.Pattern.compile("(build_[A-Za-z0-9_.-]+__)?cubrid_[0-9a-f]+\\.tar\\.gz|build_[0-9]+\\.tar\\.gz"
             + "|CUBRID-[0-9][A-Za-z0-9_.-]*\\.tar\\.gz");   // the daily builds: two a night for the regression
+    private volatile boolean dailyStay;
+
+    /** Whether the daily builds' packages (CUBRID-*.tar.gz) are left alone, and not counted (delete_daily_packages=false). */
+    public void dailyStay(boolean stay) {
+        dailyStay = stay;
+    }
 
     private static Path touch(Path pkg) {
         LAST_USED.put(pkg.toAbsolutePath().normalize(), System.currentTimeMillis());
@@ -489,7 +495,8 @@ public class BuildCache {
     public synchronized void cleanOld() {
         List<Path> packages = new ArrayList<>();
         try (java.util.stream.Stream<Path> files = Files.list(workDir)) {
-            files.filter(f -> PACKAGE_NAME.matcher(f.getFileName().toString()).matches()).forEach(packages::add);
+            files.filter(f -> PACKAGE_NAME.matcher(f.getFileName().toString()).matches())
+                .filter(f -> !dailyStay || !f.getFileName().toString().startsWith("CUBRID-")).forEach(packages::add);
         } catch (IOException e) {
             logger.warning("Failed to list cached packages: " + e.getMessage());
             return;
