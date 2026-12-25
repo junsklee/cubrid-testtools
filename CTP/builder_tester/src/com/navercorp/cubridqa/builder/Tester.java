@@ -24,6 +24,7 @@ import com.navercorp.cubridqa.builder.cache.BuildCache;
 import com.navercorp.cubridqa.builder.ctp.CtpProvisioner;
 import com.navercorp.cubridqa.builder.git.ShellTcSync;
 import com.navercorp.cubridqa.builder.git.SqlTcSync;
+import com.navercorp.cubridqa.builder.logging.BackgroundLog;
 import com.navercorp.cubridqa.builder.logging.LogConfig;
 import com.navercorp.cubridqa.builder.logging.LogRotationManager;
 import com.navercorp.cubridqa.builder.tester.SafeIo;
@@ -373,6 +374,7 @@ public class Tester {
     
     // Main method for standalone execution (maintains original behavior)
     public static void main(String[] args) {
+        BackgroundLog.install();
         try {
             String configFile = args.length > 0 ? args[0] : "conf/tester.conf";
             

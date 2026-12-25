@@ -344,14 +344,28 @@ fault** in the answer, and the runner sends the case elsewhere.
     section 4 applies to the cases that ran.
 - **Memory.** Regression cases take part in the tester's memory eviction (`shell_evict_mem_avail_floor_mb`):
   short of memory, the tester ends the case that frees the most and runs it again later, before the kernel
-  kills a server. The ended run counts nowhere. A case that is over, or whose check found a crash, is not taken.
-  The stop is `docker kill` on a thread of its own, the container's removal another thread after it: a removal on busy
-  storage took up to 115 s and held the 1 s check meanwhile (three full runs on func45 ran out of memory so, 17 and 18
-  December). While a stop has not ended, at most 30 s, the stopped case's memory counts as free in the next checks.
+  kills a server. The ended run counts nowhere. A case that is over, or whose check found a crash, is not taken; when
+  the stop comes at that very moment, the case's answer counts.
+  - The check runs once a second and waits for nothing, because all of these can stand still for minutes on busy storage:
+    `docker kill`, the container's removal and the log lines have threads of their own, and what a case holds comes from
+    the kernel's figures of its control group, not from `docker stats`. A removal took up to 115 s, and three full runs on
+    func45 ran out of memory while the check waited for one (17 and 18 December).
+  - What stopped cases still hold counts as free, at most 30 s, or one slow stop would set off others. `docker kill`
+    answers long after the memory is back: Docker first unmounts the container, which writes out the whole file system.
+  - A case is also stopped when MemAvailable without the pages that wait to be written is under half the floor, for on a
+    slow disk nobody gets those soon. Under a quarter of the floor one is stopped every 3 s, whatever is on its way back.
+  - If memory runs out all the same, the kernel takes a process of a case (`--oom-score-adj`), not Docker, the Builder or
+    the tester. That is a system fault, and the case runs again.
+  - `/health` of the tester, `concurrency.memoryEviction`: `evictions`; `longestCheckGapMs`, which should stay near 1,000;
+    `longestFreeMs`, until a stopped case had given its memory back; `longestStopMs`, until Docker had answered.
   Because of this guard a case of a suite counts only `regression_reserve_percent` (75) of its expected CPU and memory
   when the tester works out whether another test fits. The expectation is near the highest use a run has shown, with
   a margin while few runs are known, and all cases together use half to three quarters of the sum: in a debug run
   with 24 places, 13 cases filled the books with 23.5 GB and used 12 to 18, and 11 cases waited beside them.
+- **The programs themselves.** Every thread of the tester and of the Builder writes to the same logs, so one thread does it
+  for all (`BackgroundLog`): a disk that hangs stops nobody who has something to log. And `bin/start_tester.sh` and
+  `bin/start_builder.sh` keep Java's young generation at 256 MB (`TESTER_JAVA_OPTS`, `BUILDER_JAVA_OPTS`). By its own choice
+  the two programs held 4 GB on func45, 1.8 GB of them in the swap file, and stood still while a collection got that back.
 - **Statistics** of regression runs have a series of their own per build type (`regression-debug:<test>`), so
   a debug build on disk does not change what the tester expects of developers' runs. A case without one yet uses
   the common series.

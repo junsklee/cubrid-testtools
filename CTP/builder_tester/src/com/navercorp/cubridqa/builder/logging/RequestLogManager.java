@@ -64,10 +64,7 @@ public class RequestLogManager {
         systemLogger.setUseParentHandlers(false);
         
         // Console handler
-        ConsoleHandler consoleHandler = new ConsoleHandler();
-        consoleHandler.setLevel(consoleLevel());
-        consoleHandler.setFormatter(new SimpleFormatter());
-        systemLogger.addHandler(consoleHandler);
+        systemLogger.addHandler(BackgroundLog.console(new SimpleFormatter(), consoleLevel()));
     }
 
     /**
@@ -112,10 +109,7 @@ public class RequestLogManager {
         logger.addHandler(fileHandler);
 
         // Console handler for debugging
-        ConsoleHandler consoleHandler = new ConsoleHandler();
-        consoleHandler.setFormatter(new RequestLogFormatter(requestId));
-        consoleHandler.setLevel(consoleLevel());
-        logger.addHandler(consoleHandler);
+        logger.addHandler(BackgroundLog.console(new RequestLogFormatter(requestId), consoleLevel()));
 
         logger.setLevel(Level.ALL);
         attachedLogPaths.put(key, logPath);

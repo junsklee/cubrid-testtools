@@ -2463,10 +2463,7 @@ public class Builder {
             // Setup logging
             LogManager.getLogManager().reset();
             Logger rootLogger = Logger.getLogger("");
-            ConsoleHandler consoleHandler = new ConsoleHandler();
-            consoleHandler.setLevel(Level.INFO);
-            consoleHandler.setFormatter(new SimpleFormatter());
-            rootLogger.addHandler(consoleHandler);
+            rootLogger.addHandler(BackgroundLog.console(new SimpleFormatter(), Level.INFO));
             
             // System log directory
             String systemLogDir = System.getProperty("user.home") + "/cubrid-testtools/CTP/builder_tester/log/system";
@@ -2482,13 +2479,11 @@ public class Builder {
                 }
             }
             
-            // Use StreamHandler with FileOutputStream for direct control over file append
-            // This avoids FileHandler's automatic rotation behavior
+            // Appended to for ever: FileHandler would rotate it
             String logFilePath = systemLogDir + "/builder.log";
             FileOutputStream fos = new FileOutputStream(logFilePath, true); // true = append mode
-            StreamHandler streamHandler = new StreamHandler(fos, new SimpleFormatter());
-            streamHandler.setLevel(Level.ALL);
-            rootLogger.addHandler(streamHandler);
+            Handler systemLog = new BackgroundLog(fos, new SimpleFormatter(), Level.ALL);
+            rootLogger.addHandler(systemLog);
 
             rootLogger.setLevel(Level.INFO);
             
@@ -2509,9 +2504,7 @@ public class Builder {
                 logger.info("Shutting down...");
                 builder.stop();
                 
-                // Flush and close the stream handler
-                streamHandler.flush();
-                streamHandler.close();
+                systemLog.flush();
                 
                 // Clean up any lock files that might have been created
                 File lockFile = new File(systemLogDir + "/builder.log.lck");

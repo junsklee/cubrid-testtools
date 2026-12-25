@@ -52,10 +52,15 @@ if [ -z "${GITHUB_TOKEN:-}" ]; then
   echo "         Start the Builder from a login shell of its account (bash -lc '...' over ssh)." >&2
 fi
 
+# Java's own choice on a machine with 32 GB is a young generation of up to 2.6 GB. Most of it lies still between two
+# collections, so the system puts it into the swap file while the tests need the memory, and the next collection, in which
+# the whole program stands still, waits for the disk to get it back.
+JAVA_OPTS=${BUILDER_JAVA_OPTS--Xmn256m -XX:ParallelGCThreads=4}
+
 # Start in background
 # UTF-8 regardless of the login locale: under LC_ALL=en_US the JVM default is ISO-8859-1,
 # which mangles non-Latin-1 text (Korean in custom scripts, test output) in files and HTTP bodies.
-nohup java -cp "$CLASSPATH" \
+nohup java $JAVA_OPTS -cp "$CLASSPATH" \
   -Dfile.encoding=UTF-8 \
   -Djava.util.logging.SimpleFormatter.format='%1$tY-%1$tm-%1$td %1$tH:%1$tM:%1$tS %4$s %2$s %5$s%6$s%n' \
   com.navercorp.cubridqa.builder.Builder "$CONFIG_FILE" \
