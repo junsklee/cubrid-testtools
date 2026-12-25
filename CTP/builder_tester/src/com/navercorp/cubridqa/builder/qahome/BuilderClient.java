@@ -248,6 +248,12 @@ public final class BuilderClient {
         return r == null ? null : r.optJSONObject("disk");
     }
 
+    /** How many tests this tester takes at once now; 1 when it does not say. */
+    static int places(JSONObject health) {
+        JSONObject c = health.optJSONObject("concurrency");
+        return Math.max(1, c == null ? 1 : c.optInt("max", 1));
+    }
+
     /** What the report must say about a usable tester, or null: cores are not found there, or not kept. */
     public static String testerWarning(JSONObject health) {
         JSONObject r = health == null ? null : health.optJSONObject("regression");

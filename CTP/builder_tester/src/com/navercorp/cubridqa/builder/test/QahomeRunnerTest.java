@@ -337,7 +337,7 @@ public class QahomeRunnerTest {
                 return new JSONObject().put("status", "error").put("message", "the tester went away while the case ran")
                     .put("regression", new JSONObject().put("caseRan", false).put("fault", "the container ended while the case ran"));
             }
-            if (onlyFaults || ("fault1".equals(n) && faultedOnce.add(n))) {
+            if (onlyFaults || n.matches("fault(1|_\\d+)") && faultedOnce.add(n)) {
                 return new JSONObject().put("status", "execution_error").put("regression", new JSONObject().put("caseRan", false)
                     .put("fault", "free disk space fell to " + (9 + faultsGiven.incrementAndGet()) + " MB").put("address", seen.getJSONObject("address"))
                     .put("crashes", crash("AUTO_f_20261223_120000", "full", "Core dumped in on_a_full_disk")));
@@ -394,7 +394,7 @@ public class QahomeRunnerTest {
                 JSONObject both = new JSONObject();
                 for (int i = 0; i < 2; i++) {
                     JSONObject h = "ok".equals(testers) && !("10.0.0." + (i + 1) + ":8090").equals(deadTester)
-                        ? new JSONObject().put("status", "healthy").put("regression", new JSONObject().put("cores", new JSONObject().put("ok", !coresHidden).put("problem", coresHidden ? "kernel.core_pattern" : ""))
+                        ? new JSONObject().put("status", "healthy").put("concurrency", new JSONObject().put("max", 2)).put("regression", new JSONObject().put("cores", new JSONObject().put("ok", !coresHidden).put("problem", coresHidden ? "kernel.core_pattern" : ""))
                             .put("diskOk", disk == null || disk[i].getBoolean("ok")).put("disk", disk == null ? null : disk[i]))
                         : new JSONObject().put("error", "java.net.ConnectException");
                     both.put("10.0.0." + (i + 1) + ":8090", h);
@@ -791,6 +791,31 @@ public class QahomeRunnerTest {
         } finally {
             lost.stop();
         }
+        // Many cases of the suite met one: a free tester gets as many as it takes at once, so the others are soon free again
+        int most = 0;
+        for (int i = 0; i < 3; i++) {
+            Run many = oneLongCase("msg-beside-many" + i, null, "flaky", "fault_01", "fault_02", "fault_03", "fault_04", "fault_05", "fault_06", "fault_07",
+                "fault_08", "fault_09", "fault_10");
+            try {
+                many.builder.lastEnds = () -> many.builder.early.toString().contains("ALONE") && many.builder.requests.values().stream()
+                    .allMatch(q -> q.id.equals("req_1") || !"running".equals(q.state)) || System.currentTimeMillis() > limit;
+                QahomeRunner.Outcome o = many.go();
+                Map<String, String> rows = new TreeMap<>(many.items());
+                check(o == QahomeRunner.Outcome.IMPORTED && rows.remove("flaky").equals("OK/1/N/N") && rows.keySet().stream().filter(c -> c.startsWith("fault"))
+                    .allMatch(c -> rows.get(c).equals("OK/0/N/N")), "beside, many faults: " + o + " " + rows);
+                early(many, -1, "beside, many faults");
+                int suite = 0;
+                for (String id : many.builder.early.keySet()) {
+                    FakeBuilder.Req q = many.builder.requests.get(id);
+                    if (!q.alone) suite++;
+                    check(q.tests.size() <= (q.alone ? 1 : 2), "beside, many faults: no more than start at once: " + id + " " + q.tests);
+                }
+                most = Math.max(most, suite);
+            } finally {
+                many.stop();
+            }
+        }
+        check(most > 1, "beside, many faults: the free tester gets them one request after the other: " + most);
         // A case of the suite met a system fault
         for (int i = 0; i < 6; i++) {
             Run fault = oneLongCase("msg-beside-fault" + i, null, i % 2 == 0 ? new String[] {"flaky", "fault1"} : new String[] {"fault1", "flaky"});

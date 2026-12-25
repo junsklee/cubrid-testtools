@@ -134,6 +134,8 @@ abstract class BuilderRun {
     private final Set<String> slowDisks = new HashSet<>();
     /** By open request: its testers; none after a restart, when nobody knows them. */
     private final Map<String, List<String>> asked = new HashMap<>();
+    /** How many tests each usable tester takes at once. */
+    private final Map<String, Integer> places = new HashMap<>();
     /** How long they have held the requests of failed cases back for that, as far as it does not count for aloneUsedMs. */
     private long heldMs;
     private long waitingForDisk;
@@ -533,21 +535,23 @@ abstract class BuilderRun {
     }
 
     /**
-     * The cases of a phase that go to free testers although requests are open. The suite's go first, all that came back with a
-     * system fault from another tester. As long as the suite is not through, there is one failed case for each tester: one of
-     * the suite that comes back later does not wait for more than that. After that the free testers get their part of all, for
-     * the others follow when their cases have ended.
+     * The cases of a phase that go to free testers although requests are open. The suite's go first, those that came back with a
+     * system fault from another tester, but no more than start there at once: while one waits, no tester is free, and with all of
+     * them at one tester that breaks, the others would have nothing to do until the cases are given up. As long as the suite is
+     * not through, there is one failed case for each tester: one of the suite that comes back later does not wait for more than
+     * that. After that the free testers get their part of all, for the others follow when their cases have ended.
      */
     private List<String> beside(Judge.Phase phase, List<String> free) {
         if (free.isEmpty() || patience.pausing(now(), phase)) return Collections.emptyList();
         List<String> all = state.nextBatch(phase, free, slowDisks, true);
-        if (phase == Judge.Phase.SUITE || all.isEmpty()) return all;
+        if (all.isEmpty()) return all;
+        List<String> on = state.testersFor(all, free, slowDisks);
+        if (phase == Judge.Phase.SUITE) return all.subList(0, Math.min(on.stream().mapToInt(places::get).sum(), all.size()));
         // When the suite's last cases wait for a tester that none of the free ones is, they get all as soon as the open requests end
         int suite = state.phases().get(Judge.Phase.SUITE);
         boolean suiteWaits = suite > 0 && suite == state.toSubmit(Judge.Phase.SUITE).size();
         if (timing.aloneBudgetMs == 0 || state.budgetOver() || suiteWaits) return Collections.emptyList();
-        int on = state.testersFor(all, free, slowDisks).size();
-        int most = suite > 0 ? on : (all.size() * on + usable.size() - 1) / usable.size();
+        int most = suite > 0 ? on.size() : (all.size() * on.size() + usable.size() - 1) / usable.size();
         return all.subList(0, Math.min(most, all.size()));
     }
 
@@ -922,6 +926,7 @@ abstract class BuilderRun {
                 continue;
             }
             ok.add(h.getKey());
+            places.put(h.getKey(), BuilderClient.places(h.getValue()));
             String w = BuilderClient.testerWarning(h.getValue());
             if (w != null && !w.equals(warned.put(h.getKey(), w))) log("tester " + h.getKey() + ": " + w);
         }

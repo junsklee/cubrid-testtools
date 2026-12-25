@@ -101,19 +101,20 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
   that met a fault on every usable tester goes to all of them again. While the disks of all testers that can take
   its cases are slow, such a request waits like the failed cases (section 6): on a bad disk they would use up their
   tries within minutes. Cases that two requests brought nothing for let the others go first.
-- **Free testers.** The Builder sends a case of a request to a tester once. So when none of a request's cases waits there
-  any more (`waiting` 0 in `/results`), a tester without one (`running` 0) gets none from it either: it is free for
-  good. Free testers get further requests at once, beside the open ones: first the cases of the suite that came back
-  with a system fault from another tester, then failed cases, one per tester while the suite has open cases,
-  afterwards the free testers' part of all. A request beside others names free testers only, also when it is sent again
-  because its answer got lost; so a failed case is alone there. Every open request has to say so: before its first
-  answer, while it waits in the Builder's queue, or from an older Builder that does not know `waiting`, no tester is
-  free, and all goes one after the other. So it is with one tester, always. A tester that gave no answer to a case is
-  not free either, for it may have the case still. Nor is one whose disk is too slow for a run alone; the runner does not
-  wait for a quiet one while the suite goes on. What failed cases take or lose beside the suite's request counts
-  neither for `alone_budget_minutes` nor for the patience. The run may have as many requests at the Builder as
-  testers, and one more. The Builder runs `max_concurrent_requests` of the regression's at once, and what is over that
-  waits in its queue.
+- **Free testers.** The Builder sends a case of a request to a tester once. So when none of a request's cases waits
+  there any more (`waiting` 0 in `/results`), a tester without one (`running` 0) gets none from it either: it is free
+  for good. Free testers get further requests at once, beside the open ones: first the cases of the suite that came
+  back with a system fault from another tester, as many as start there at once (`concurrency.max` in the tester's
+  `/health`), then failed cases, one per tester while the suite has open cases, afterwards the free testers' part of
+  all. A request beside others names free testers only, also when it is sent again because its answer got lost; so a
+  failed case is alone there. Every open request has to say so: before its first answer, while it waits in the
+  Builder's queue, or from an older Builder that does not know `waiting`, no tester is free, and all goes one after
+  the other. So it is with one tester, always. A tester that gave no answer to a case is not free either, for it may
+  have the case still. Nor is one whose disk is too slow for a run alone; the runner does not wait for a quiet one
+  while the suite goes on. What failed cases take or lose beside the suite's request counts neither for
+  `alone_budget_minutes` nor for the patience. The run may have as many requests at the Builder as testers, and one
+  more. The Builder runs `max_concurrent_requests` of the regression's at once, and what is over that waits in its
+  queue.
 - **The suite first.** On testers that are not free, failed cases run alone when no case of the suite is left.
   Only when its rest cannot run (request after request brought nothing, until the pause between them is
   5 minutes), a few failed cases at a time go in between. When half of their patience is gone, they all go first: the suite's last case may take the
