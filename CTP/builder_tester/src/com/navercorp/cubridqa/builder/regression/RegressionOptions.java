@@ -37,6 +37,8 @@ public final class RegressionOptions {
     public final int maxPerTester;
     /** While the request runs, its testers run at most this many tests at once, whoever sent them; 0: no limit of its own. */
     public final int testerMaxTests;
+    /** The disks count as for cases that run alone: a tester gets none while one with a quicker disk takes tests ({@link RegressionRequest#leftToQuicker}). */
+    public final boolean quickDiskFirst;
     /** A case that runs longer is ended as CTP ends it. */
     public final int caseTimeoutMinutes;
     /** The case's scratch layer stays in the tester's work directory, whatever shell_scratch_dir says. */
@@ -101,6 +103,7 @@ public final class RegressionOptions {
         require(ctpCommit.isEmpty() || ctpCommit.matches("[0-9a-f]{40}"), "ctpCommit must be 40 hex digits");
         maxPerTester = intIn(o, "maxPerTester", 0, 0, 1000);
         testerMaxTests = intIn(o, "testerMaxTests", 0, 0, 1000);
+        quickDiskFirst = o.optBoolean("quickDiskFirst");
         caseTimeoutMinutes = intIn(o, "caseTimeoutMinutes", 60, 1, 24 * 60);
         String scratch = o.optString("scratch", "disk");
         require("disk".equals(scratch) || "tester".equals(scratch), "scratch must be disk or tester");

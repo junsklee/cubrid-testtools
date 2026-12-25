@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -37,6 +38,7 @@ public class RegressionRequestTest {
             journalAnswersInPages(dir);
             journalWakesItsReader(dir);
             testersRestAfterFaults(dir);
+            quickDisksFirst(dir);
             resultsOfEveryState(dir);
             keysAreTakenOnce(dir);
             leaseCancels(dir);
@@ -185,6 +187,31 @@ public class RegressionRequestTest {
             writer.join();
             j.append(entry("y"));
             check(j.size() == 2, "an interrupted writer does not close the journal");
+        }
+    }
+
+    /** A tester gets no case while one with a quicker disk takes tests and does not rest: for cases alone, and where the request asks for it. */
+    private static void quickDisksFirst(Path dir) throws Exception {
+        List<String> nodes = Arrays.asList("quick", "slow", "slow for long");
+        java.util.function.ToIntFunction<String> disk = nodes::indexOf;
+        for (Object[] option : new Object[][] {{"testerMaxTests", 4}, {"quickDiskFirst", true}, {"maxPerTester", 4}}) {
+            JSONObject asked = request();
+            asked.getJSONObject("regression").put((String) option[0], option[1]);
+            boolean asks = !option[0].equals("maxPerTester");
+            try (ResultJournal j = ResultJournal.open(dir.resolve("q" + option[0] + ".jsonl").toFile())) {
+                RegressionRequest r = new RegressionRequest("q", RegressionOptions.of(asked), j, 5 * MIN, 0);
+                for (int first = 0; first < 3; first++) {
+                    List<String> there = nodes.subList(first, 3);
+                    for (String node : there) {
+                        check(r.leftToQuicker(node, there, disk, 0) == (asks && !node.equals(there.get(0))), option[0] + ": of " + there + " the one that is " + node);
+                    }
+                }
+                check(!r.leftToQuicker("slow", nodes, n -> 1, 0), "all are slow: better than not at all");
+                for (int i = 0; i < 3; i++) r.finished("quick", "a", r.sent("quick"), noAnswer(), 0);
+                check(!r.leftToQuicker("slow", nodes, disk, 4 * MIN), "the quick one rests: the next one's turn");
+                check(r.leftToQuicker("slow for long", nodes, disk, 4 * MIN) == asks, "and not the last one's");
+                check(r.leftToQuicker("slow", nodes, disk, 5 * MIN) == asks, "after its rest");
+            }
         }
     }
 

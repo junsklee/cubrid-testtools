@@ -295,11 +295,18 @@ public class NodeDirectory {
      */
     public List<NodeSnapshot> getHealthyNodes() {
         return nodeMap.values().stream()
-                .filter(s -> !isStale(s))
-                .filter(s -> "healthy".equalsIgnoreCase(s.getStatus()))
-                .filter(s -> !s.isDegraded())
-                .filter(s -> !s.isDiskPressure())
+                .filter(this::isHealthy)
                 .collect(Collectors.toList());
+    }
+
+    /** The current snapshot of one of them, or null. */
+    public NodeSnapshot getHealthyNode(String nodeId) {
+        NodeSnapshot snapshot = nodeMap.get(nodeId);
+        return snapshot != null && isHealthy(snapshot) ? snapshot : null;
+    }
+
+    private boolean isHealthy(NodeSnapshot s) {
+        return !isStale(s) && "healthy".equalsIgnoreCase(s.getStatus()) && !s.isDegraded() && !s.isDiskPressure();
     }
 
     /**

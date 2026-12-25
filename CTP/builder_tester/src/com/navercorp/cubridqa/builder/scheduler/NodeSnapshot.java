@@ -54,6 +54,7 @@ public class NodeSnapshot {
     // Health flags
     private final boolean degraded;
     private final boolean diskPressure;
+    private final int slowDisk;
 
     private NodeSnapshot(Builder builder) {
         this.nodeId = builder.nodeId;
@@ -84,6 +85,7 @@ public class NodeSnapshot {
         this.cachedPackages = Collections.unmodifiableSet(new HashSet<>(builder.cachedPackages));
         this.degraded = builder.degraded;
         this.diskPressure = builder.diskPressure;
+        this.slowDisk = builder.slowDisk;
     }
 
     public static Builder builder() {
@@ -218,6 +220,11 @@ public class NodeSnapshot {
             builder.degraded(flags.optBoolean("degraded", false));
             builder.diskPressure(flags.optBoolean("disk_pressure", false));
         }
+        JSONObject regression = json.optJSONObject("regression");
+        JSONObject disk = regression == null ? null : regression.optJSONObject("disk");
+        if (disk != null && disk.optBoolean("slowForAlone", disk.optBoolean("slow"))) {   // an older tester has one limit
+            builder.slowDisk(disk.optBoolean("holdsAlone") ? 1 : 2);
+        }
 
         return builder.build();
     }
@@ -321,6 +328,14 @@ public class NodeSnapshot {
     }
 
     /**
+     * The disk for a regression case that runs alone (regression.DiskProbe). 0: fast enough; 1: too slow, and the case waits
+     * at the tester; 2: too slow for so long that it does not wait any more.
+     */
+    public int getSlowDisk() {
+        return slowDisk;
+    }
+
+    /**
      * Returns available concurrency headroom.
      */
     public int getAvailableConcurrency() {
@@ -416,6 +431,7 @@ public class NodeSnapshot {
         private Set<String> cachedPackages = new HashSet<>();
         private boolean degraded = false;
         private boolean diskPressure = false;
+        private int slowDisk = 0;
 
         private Builder() {
         }
@@ -557,6 +573,11 @@ public class NodeSnapshot {
 
         public Builder diskPressure(boolean val) {
             this.diskPressure = val;
+            return this;
+        }
+
+        public Builder slowDisk(int val) {
+            this.slowDisk = val;
             return this;
         }
 

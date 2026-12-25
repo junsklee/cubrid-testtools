@@ -169,6 +169,9 @@ public final class BuilderClient {
             a.optJSONArray("testers"));
     }
 
+    /** Whether the Builder leaves slow disks out where a request asks for it (quickDiskFirst), as it said with the testers' health: an older one does not. */
+    volatile boolean quickDiskFirst;
+
     /** GET /testers: each node's /health, or {error} for one that does not answer. */
     public Map<String, JSONObject> testers(List<String> nodes) throws IOException {
         Map<String, JSONObject> out = new LinkedHashMap<>();
@@ -180,6 +183,7 @@ public final class BuilderClient {
         if (t == null) {
             throw new IOException("/testers answered without testers: " + cut(a));
         }
+        quickDiskFirst = a.optBoolean("quickDiskFirst");
         for (String n : nodes) {
             JSONObject h = t.optJSONObject(n);
             out.put(n, h != null ? h : new JSONObject().put("error", "the Builder did not ask it"));

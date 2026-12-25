@@ -5130,6 +5130,14 @@ public class BuilderTask {
         List<String> schedulerNodes = normalizeTesterNodes(workerIps);
         final long miceThreshold = config.getSchedulingMiceThresholdMs();
 
+        // How slow a tester's disk is for a regression case (NodeSnapshot.getSlowDisk); of one that takes no tests: as slow as can be.
+        // One tester alone is no choice
+        java.util.function.ToIntFunction<String> slowDisk = node -> {
+            if (regression == null || schedulerNodes.size() == 1) return 0;
+            NodeSnapshot healthy = cluster.directory().getHealthyNode(node);
+            return healthy == null ? 2 : healthy.getSlowDisk();
+        };
+
         // Load penalty from every request's tests on the node, not only this request's
         ScoreFunction.NodeLoadProvider loadProvider = nodeId -> {
             String workerKey = extractWorkerKey(nodeId);
@@ -5137,7 +5145,7 @@ public class BuilderTask {
             double basePenalty = 0.2 * (arbiter.inflight(workerKey) / (double) capacity);
             double elephantPenalty = config.getSchedulingElephantLoadPenalty()
                 * (arbiter.inflightHeavy(workerKey) / (double) capacity);
-            return basePenalty + elephantPenalty;
+            return basePenalty + elephantPenalty + 1e6 * slowDisk.applyAsInt(nodeId);  // more than all the rest of a score
         };
 
         cluster.useNodes(schedulerNodes);
@@ -5152,7 +5160,8 @@ public class BuilderTask {
             // the test now (no heavy test beside a compile on the same host; a VM kept for its request)
             NodeDirectory nodeDirectory = sharedDirectory.view(schedulerNodes,
                 (node, test) -> arbiter.canPlace(node, slotRequest, test, false)
-                    && (regression == null || regression.admits(node, arbiter.held(slotRequest, node), System.currentTimeMillis())));
+                    && (regression == null || regression.admits(node, arbiter.held(slotRequest, node), System.currentTimeMillis())
+                        && !regression.leftToQuicker(node, schedulerNodes, slowDisk, System.currentTimeMillis())));
             if (nodeDirectory.getHealthyNodes().isEmpty()) {
                 try {
                     Thread.sleep(Math.max(1000, config.getSchedulingNodePollIntervalSeconds() * 1000));

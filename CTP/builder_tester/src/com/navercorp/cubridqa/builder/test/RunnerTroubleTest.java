@@ -140,7 +140,7 @@ public class RunnerTroubleTest {
         }
     }
 
-    /** Failed cases whose request got no answer are sent again, but not to the tester whose disk is slow. */
+    /** Failed cases whose request got no answer are sent again, each time with the word that a slow disk is no place for them. */
     private static void aloneSentAgain() throws Exception {
         QahomeRunnerTest.Run r = run("msg-again");
         try {
@@ -153,8 +153,10 @@ public class RunnerTroubleTest {
             };
             check(r.go() == QahomeRunner.Outcome.IMPORTED, "alone, sent again: imported");
             List<String> on = new ArrayList<>();
-            for (int i = 1; i < r.builder.bodies.size(); i++) on.add(String.valueOf(testers(r.builder.bodies.get(i))));
-            check(on.size() >= 3 && new java.util.HashSet<>(on).toString().equals("[[10.0.0.2:8090]]"), "alone, sent again: to the quiet tester each time: " + on);
+            for (int i = 1; i < r.builder.bodies.size(); i++) {
+                on.add(testers(r.builder.bodies.get(i)) + " " + r.builder.bodies.get(i).getJSONObject("regression").optBoolean("quickDiskFirst"));
+            }
+            check(on.size() >= 3 && new java.util.HashSet<>(on).toString().equals("[[10.0.0.1:8090, 10.0.0.2:8090] true]"), "alone, sent again: " + on);
         } finally {
             r.stop();
         }
@@ -192,17 +194,24 @@ public class RunnerTroubleTest {
         }
     }
 
-    /** A case that no tester takes: its requests end in an error, and the others do not wait behind it. */
+    /** A case that no tester takes: its requests end in an error, and the others do not wait behind it. One tester has a slow disk. */
     private static void nobodyTakes() throws Exception {
         QahomeRunnerTest.Run r = run("msg-nobody");
         try {
             r.builder.unplacedIsError = true;
             r.builder.neverPlaced.add("fail");
+            r.builder.disks = n -> new JSONObject[] {QahomeRunnerTest.disk(true, 900, ""), QahomeRunnerTest.disk(false, 9, "")};
             r.timing.infraWaitMs = 8_000;
-            QahomeRunner.Outcome o = r.go();
             Map<String, String> expected = healthy(r);
             expected.remove("fail");
+            for (int i = 1; i <= 5; i++) {
+                r.builder.plan.add("flaky_0" + i);
+                expected.put("flaky_0" + i, "OK/1/N/N");
+            }
+            QahomeRunner.Outcome o = r.go();
             check(o == QahomeRunner.Outcome.IMPORTED && r.items().equals(expected), "a case nobody takes: the others have their rows: " + r.items());
+            int alone = r.builder.bodies.get(phases(r).indexOf("ALONE")).getJSONArray("tests").length();
+            check(alone == 2, "a case nobody takes: two failed ones at a time go in between for the tester with the quick disk: " + alone);
             String comment = String.valueOf(r.main().get("comment"));
             check(comment.startsWith("1 case(s) could not be tested") && comment.contains("no tester could take this test"), "a case nobody takes: the comment: " + comment);
         } finally {
@@ -336,7 +345,7 @@ public class RunnerTroubleTest {
                 r.builder.aloneHangs = false;
             });
             QahomeRunner.Outcome o = r.go();
-            check(o == QahomeRunner.Outcome.IMPORTED && ended[0] && r.items().get("flaky").equals("NOK/0/N/N"), "a cancel that got lost is repeated: " + o + " " + r.items() + "\n" + r.log());
+            check(o == QahomeRunner.Outcome.IMPORTED && until(() -> ended[0]) && r.items().get("flaky").equals("NOK/0/N/N"), "a cancel that got lost is repeated: " + o + " " + r.items() + "\n" + r.log());
         } finally {
             r.stop();
         }

@@ -66,7 +66,8 @@ new `regression` object behaves exactly as before.
 7. **Suite.** The runner submits the cases that still need a result as one request and follows the
    journal. Every result is judged (section 4) and recorded at once, so QAHome shows progress live.
 8. **Again, until nothing is open.** Cases that a system fault hit are submitted again, only to testers
-   where they have not met one yet while there are such testers.
+   where they have not met one yet while there are such testers. While the disks of all those are slow, a tester
+   with a quick one can have a case again whose only fault there was the disk's.
 9. **Alone.** When the suite is through, failed cases run again, up to `testcase_retry_num` (2) times until they
    pass, `alone_max_per_tester` (1) at a time per tester, and at most `alone_tester_max_tests` (4) tests of anybody
    run on that tester meanwhile. The plan keeps this rule, so a setting changed between two starts of a run does not
@@ -96,9 +97,9 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
 
 - **One Builder request at a time.** It carries all open cases of a phase. Cases that a fault reopened wait
   for its end; then they make requests of their own, one per group of testers that are left for them. A case
-  that met a fault on every usable tester goes to all of them again. While all disks are slow, such a request waits
-  like the failed cases (section 6): on the same bad disk its cases would use up their tries within minutes. Cases
-  that two requests brought nothing for let the others go first.
+  that met a fault on every usable tester goes to all of them again. While the disks of all testers that can take
+  its cases are slow, such a request waits like the failed cases (section 6): on a bad disk they would use up their
+  tries within minutes. Cases that two requests brought nothing for let the others go first.
 - **The suite first.** Failed cases run alone when no case of the suite is left. Only when its rest cannot run
   (request after request brought nothing, until the pause between them is 5 minutes), a few failed cases at a
   time go in between. When half of their patience is gone, they all go first: the suite's last case may take the
@@ -128,8 +129,8 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
 - **A case no request places** is given up after `3 x infra_max_tries` requests that ended `done` without
   a result for it. Requests that were cut short do not count.
 - **Budget.** `alone_budget_minutes` counts the time that alone requests run, also over restarts. It stands still when the
-  disks of all testers are too slow for a run alone, but only for 30 minutes in all, as long as a tester holds such a case
-  back (section 6): on a disk that is slow all night the cases do run, and hundreds of failures must have an end. When it is up,
+  disks of all testers of the request are too slow for a run alone, but only for 30 minutes in all, as long as a tester holds
+  such a case back (section 6): on a disk that is slow all night the cases do run, and hundreds of failures must have an end. When it is up,
   the alone request is cancelled, again and again until the Builder answers; its cases are recorded from their last run (`shell_retry_log` keeps that run
   as well, D16).
 - **An answer nobody can read** is no answer: the runner asks again. An entry of the journal that makes no sense
@@ -235,7 +236,7 @@ A request carries an object `regression`:
   "regression": {
     "run": "261223-193000-012-000001", "key": "s1",
     "packageUrl": "http://.../CUBRID-11.5.0.3390-d0cfb4d-Linux.x86_64-debug.tar.gz",
-    "maxPerTester": 12, "testerMaxTests": 0,
+    "maxPerTester": 12, "testerMaxTests": 0, "quickDiskFirst": false,
     "caseTimeoutMinutes": 60,
     "scratch": "disk",
     "leaseMinutes": 30,
@@ -258,11 +259,12 @@ section 11.
 | `POST /shell-plan` | Lists the cases of a testcase commit: `run`, `skippedByMacro`, `skippedByList` (section 9), and names `ctpCommit`, the head of CTP's branch now (or the Builder's `ctp_sql_pin`). HTTP 503: a commit cannot be fetched at the moment, or another fetch in the testcase repository takes over a minute; ask again. HTTP 400: the remotes do not have it. With `files` it checks a fix as well: HTTP 400 when it does not fit this commit |
 | `ctpCommit` | Every request of a run names the commit of its plan, so all cases of a run get the same CTP, whatever is merged meanwhile. A request without one gets the head when it starts; when that cannot be found out, no case runs |
 | `GET /results?taskId=&after=&waitMs=` | The journal's entries after number `after` (a page of at most a few MB, `more` when there is more), waiting up to `waitMs` for one. `state`: `queued`, `running`, or how it ended: `done`, `error`, `cancelled`, `interrupted`. Its **last entry is the end** (`{"end": state, "message": ...}`), not a result. While the Builder holds the request, `testers` counts results, faults and rest per tester; afterwards the runner counts from the entries' `node`. An unknown request: `not_found` |
-| `GET /testers?ips=a,b` | Each tester's `/health`, or `error` for one that does not answer |
+| `GET /testers?ips=a,b` | Each tester's `/health`, or `error` for one that does not answer. `quickDiskFirst`: requests may ask this Builder for it |
 | Journal | `log/regression/<request>.jsonl`, one line per finished case (`test`, `node`, `at`, the tester's whole `result`), written to disk before the result counts anywhere; results that come while the disk is still at the ones before are written together, with one sync. Its own directory: a tester on the Builder's host deletes the request's log directory at a cancel. Compressed after 3 days, and still read when a runner asks; deleted after 14. It survives a Builder restart |
 | `key` | A second request with the same `run` and `key` starts nothing: the answer is `accepted` with the first one's `taskId`, also after a Builder restart (`log/regression/keys/`, kept 14 days). `/queue/remove` takes `run` and `key` too. A request cancelled that way before it is queued does not start |
 | `maxPerTester` | At most this many cases of the request at once on one tester |
 | `testerMaxTests` | While the request runs, its testers take at most this many tests at once, whoever sent them. A busy tester drains to that number first. For alone runs: a developer's 40 tests beside a failed case would make its second run no better than its first. `/status` shows it as `quietLimit` |
+| `quickDiskFirst` | A tester gets no case of the request while one with a quicker disk takes tests and does not rest, be it full of somebody else's: its next free place is for the case. First come those whose disk is not too slow for a run alone, then those that would let such a case wait for it, then those whose disk has been slow for so long that they would not (`slowForAlone` and `holdsAlone` in `/health`, asked every 5 s). So a request can name every tester, and when their disks change places its cases follow. Always so with `testerMaxTests`; the runner asks for it, too, for cases that all met a system fault. To an older Builder, whose `/testers` does not name it, the runner names only testers whose disk is quick. In the other requests a slow disk is the last choice while there are places elsewhere, and takes no place away |
 | Lease | A request whose results nobody asked for in `leaseMinutes` is cancelled at its testers (checked every 5 s); its journal stays |
 | Rest | A tester with three system faults in a row gets no new case of the request for 5 minutes (`regression_tester_rest_seconds`), then up to three at a time to try; the first result that is no fault brings it back. What hits all its cases at the same time is one fault: a fault counts only when its case was sent after the last one that counted. A broken tester otherwise swallows the suite in minutes |
 | Vanished testers (`TesterWatch`) | A host that loses its power, is reset or freezes closes no connection; the Builder would wait for its cases' answers for hours. A tester is asked since when its process runs before every case that goes there, and every 15 s while it has cases of the request (`/alive`, which needs neither disk nor Docker; an older tester has it in `/health`). When it takes no connection for 5 minutes (`regression_tester_lost_seconds`), or when another process answers than the one that took the case, those cases are system faults. A tester that takes the connection and gives no answer, or says there that its disk hangs (`diskHangs`: a write waits for `regression_disk_stall_ms`), stands still; it goes on later, and its cases' results are good. They are system faults only after 30 minutes (`regression_tester_silent_seconds`). A tester that refuses connections gets the same time to come back (a restart takes seconds), then its waiting cases are system faults. Only a case whose answer stops half-way waits longer, up to its limit plus 5 hours: Java cannot end that read. A case is sent to a tester once: Java's own second try after a broken connection is off for regression cases |
@@ -422,13 +424,13 @@ The answer, in the field `regression` of the tester's result:
 its host, section 8), whether `kernel.core_pattern` leaves core files where CTP's check finds them (`cores.ok`,
 `cores.problem`), whether crash archives can be kept and how many there are (`crashes.ok`, `crashes.problem`,
 `archives`, `mb`, `freeMb`), the free space of its work directory, and the disk's speed (`disk`: `ok`, `problem`,
-`slow`, `slowForAlone`, `syncMs`, `syncMaxMs`, `pauses`, `pausedMs`). An answer waits for neither the disk nor Docker: it gives what the
+`slow`, `slowForAlone`, `holdsAlone`, `syncMs`, `syncMaxMs`, `pauses`, `pausedMs`). An answer waits for neither the disk nor Docker: it gives what the
 last look found, at the free space and the crash archives every 5 seconds, at the images and packages every 30. While the
 disk hangs, `disk` says so. `GET /alive` answers only `startedAt`, when the tester's process started, and `diskHangs` while
 it does: the Builder asks it whether the tester is still there (section 3, `TesterWatch`).
 The runner asks before a run starts and every 5 minutes. A tester with `diskOk` false gets no cases. Failed
-cases run alone only on testers whose disk is not too slow for that (`slowForAlone`); when all are, they wait, and so does a
-request whose cases all met a system fault: at most 30 minutes in all, which cost no patience, and not at all when three
+cases run alone on testers whose disk is not too slow for that (`quickDiskFirst`); when all are, they wait, and so does a
+request whose cases all met a system fault, when all that can take them are: at most 30 minutes in all, which cost no patience, and not at all when three
 quarters of that are gone (section 3). The runner looks once more before it lets them wait, and then every 15 seconds. The report says how each disk did.
 
 The settings are described in `conf/tester.conf` (keys `regression_*`).
@@ -562,7 +564,7 @@ list alone a VM run tests 3,923. Without `_25_unstable` (88 cases) the Docker ru
 | CTP updated itself and lost the edits of `apply.sh` | `run_shell_docker.sh` | The run goes on; a mail says that re-runs are not taken |
 | Disk of a tester fills up | Tester: free-disk floor (`admission_disk_free_min_gb`), health facts | No new cases there; cases hit by it are system faults |
 | Disk of a tester is full for a moment, between two looks | Tester: the error's text in the console, the result or a server's log, while less than 40 GB were free | A system fault, also when the case passed: the line with its failure may not have been written |
-| Disk of a tester gets slow | Tester: disk probe | No new case there while 4 or more run; failed cases run alone elsewhere. When all disks are slow, they and the cases with a system fault wait up to 30 minutes |
+| Disk of a tester gets slow | Tester: disk probe | No new case there while 4 or more run; failed cases run alone elsewhere, also when it gets slow under their request. When the disks of all testers that can take them are slow, they and the cases with a system fault wait up to 30 minutes |
 | Disk of a tester hangs | Tester: disk probe | The tester is unusable until the write ends; cases that failed meanwhile are system faults |
 | Memory of a tester runs short | Tester: memory floors | First no new case starts; then one case is ended and run again later |
 | No room for a crash archive, or it fails | Tester | The crash counts; stacks only, or the report names it |
@@ -612,7 +614,7 @@ The scripts are in `qahome/tests`; each says what it needs in its first lines.
 
 | Level | What | Needs |
 |---|---|---|
-| Unit tests (`*Test.java`) | Rules of sections 4, 5, 8 and 9, result text, writer against a fake connection, journal, lease, rest, submission keys, patience, the runner with a crash before every ledger event and in random trouble (`RunnerRandomTest`) | Nothing |
+| Unit tests (`*Test.java`) | Rules of sections 4, 5, 8 and 9, result text, writer against a fake connection, journal, lease, rest, slow disks, submission keys, patience, the runner with a crash before every ledger event and in random trouble (`RunnerRandomTest`) | Nothing |
 | `check_writer.sh` | Section 7: the writer against CTP's `FeedbackDB`, lost connections, finished runs replayed, their import, QAHome's pages | A local CUBRID and QAHome; for the replay real rows (not in this repository) |
 | `check_builder.sh` | Section 6 over HTTP, a real Builder and fake testers: plan, journal, keys, `maxPerTester`, `testerMaxTests`, rest, lease, restart, a tester that stops half-way through an answer | Nothing |
 | `check_tester.sh` | Sections 6, 8 and 11 in containers, through the tester's executor: what a case finds before it starts, a fatal error, a timeout, crashes and repeats, a tester killed while a case runs, crash checks that are cut off, a re-run's fix files and log capture, real cases | Docker, an image |

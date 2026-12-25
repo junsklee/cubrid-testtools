@@ -412,7 +412,8 @@ public class SchedulerService {
                 .usedIops(metrics.getIopsUsed())
                 .usedNetMbPerSec(metrics.getNetUsedMbPerSec())
                 .degraded(base.isDegraded())
-                .diskPressure(base.isDiskPressure());
+                .diskPressure(base.isDiskPressure())
+                .slowDisk(base.getSlowDisk());
 
         base.getCachedImages().forEach(builder::addCachedImage);
         base.getCachedPackages().forEach(builder::addCachedPackage);

@@ -238,7 +238,9 @@ public class BuilderCheck {
     }
 
     static void testers(FakeTester a, FakeTester b) throws Exception {
-        JSONObject t = call("GET", "/testers?ips=" + a.node + "," + b.node + ",127.0.0.1:1", null).getJSONObject("testers");
+        JSONObject said = call("GET", "/testers?ips=" + a.node + "," + b.node + ",127.0.0.1:1", null);
+        JSONObject t = said.getJSONObject("testers");
+        check(said.getBoolean("quickDiskFirst"), "/testers: requests may ask for quick disks first");
         check(t.getJSONObject(a.node).has("regression") && t.getJSONObject(b.node).has("regression"), "/testers: each tester's health");
         check(t.getJSONObject("127.0.0.1:1").has("error"), "/testers: a tester that does not answer is named");
     }

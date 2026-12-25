@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Where a run is: its plan, each case's state, the Builder requests and how far their journals were
@@ -220,10 +221,10 @@ public final class RunState {
      * met one, so the cases with the same testers left make a request. First the ones that all testers can run; but
      * cases that two requests brought nothing for (a case that no tester takes, say) let the others go first.
      */
-    public List<String> nextBatch(Judge.Phase phase, List<String> usable) {
+    public List<String> nextBatch(Judge.Phase phase, List<String> usable, Set<String> slow) {
         Map<List<String>, List<String>> groups = new LinkedHashMap<>();
         for (String t : toSubmit(phase)) {
-            groups.computeIfAbsent(testersFor(Collections.singletonList(t), usable), k -> new ArrayList<>()).add(t);
+            groups.computeIfAbsent(testersFor(Collections.singletonList(t), usable, slow), k -> new ArrayList<>()).add(t);
         }
         List<String> best = Collections.emptyList();
         int bestTries = 0;
@@ -241,10 +242,20 @@ public final class RunState {
         return best;
     }
 
-    /** The usable testers where none of these cases met a system fault; all usable ones when that leaves none. */
-    public List<String> testersFor(List<String> tests, List<String> usable) {
+    /**
+     * The usable testers where none of these cases met a system fault. While the disks of all those are slow, the quick
+     * ones too where the only fault was the disk's. All usable ones when that leaves none.
+     */
+    public List<String> testersFor(List<String> tests, List<String> usable, Set<String> slow) {
         List<String> left = new ArrayList<>(usable);
         for (String t : tests) left.removeAll(cases.get(t).faultNodes);
+        if (!left.isEmpty() && slow.containsAll(left)) {
+            left = new ArrayList<>(usable);
+            for (String t : tests) {
+                Judge.CaseState s = cases.get(t);
+                left.removeIf(n -> s.faultNodes.contains(n) && (slow.contains(n) || !s.diskNodes.contains(n)));
+            }
+        }
         return left.isEmpty() ? new ArrayList<>(usable) : left;
     }
 

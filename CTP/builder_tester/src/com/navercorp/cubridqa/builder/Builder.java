@@ -2130,7 +2130,7 @@ public class Builder {
             .put("tcCommit", commit).put("ctpCommit", ctpCommit);
     }
 
-    /** What each tester says about itself: {"testers": {"host:port": {health} or {"error": reason}}}. */
+    /** What each tester says about itself: {"testers": {"host:port": {health} or {"error": reason}}}, and that requests may ask for quickDiskFirst. */
     private JSONObject testersHealth(String ips) throws InterruptedException {
         Map<String, Callable<JSONObject>> asks = new LinkedHashMap<>();
         for (String ip : ips.split(",")) {
@@ -2162,7 +2162,7 @@ public class Builder {
         } finally {
             pool.shutdownNow();
         }
-        return new JSONObject().put("testers", testers);
+        return new JSONObject().put("testers", testers).put("quickDiskFirst", true);
     }
 
     private static JSONObject testerHealth(String node) throws IOException {

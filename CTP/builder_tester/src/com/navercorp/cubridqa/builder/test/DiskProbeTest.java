@@ -95,20 +95,21 @@ public class DiskProbeTest {
         check(!two.slowForAlone() && !two.holds(0, "a", true) && !two.health().getBoolean("slowForAlone"), "499 ms: a case starts alone");
         probes(two, 840, 1_930, 840, 1_930, 840, 1_930, 840);
         check(two.holds(0, "a", true) && !two.holds(28, "t", false), "a night of 840 to 1,930 ms: a case that runs alone waits, those of a suite do not: " + two.health());
-        check(two.health().getBoolean("slowForAlone") && !two.health().getBoolean("slow"), "/health says so: " + two.health());
+        check(two.health().getBoolean("slowForAlone") && two.health().getBoolean("holdsAlone") && !two.health().getBoolean("slow"), "/health says so: " + two.health());
         probes(two, 600, 600, 600, 600, 600, 600, 600);
         check(two.holds(0, "a", true) && two.health().getLong("pauses") == 1 && two.health().getLong("pausedMs") > 70_000, "600 ms: the same pause still: " + two.health());
         now += 30L * 60_000_000_000L;
         check(!two.holds(0, "a", true) && !two.holds(28, "t", false), "after 30 min it starts all the same");
+        check(two.health().getBoolean("slowForAlone") && !two.health().getBoolean("holdsAlone"), "/health says that, too: " + two.health());
         paused = two.health().getLong("pausedMs");
         now += 60_000_000_000L;
         check(paused > 30 * 60_000L && two.health().getLong("pausedMs") == paused, "nobody waits any more, slow as it is: " + two.health());
         probes(two, 20, 20, 20, 20, 20, 20, 20, 840, 840, 840, 840, 840, 840, 840);
-        check(two.holds(0, "a", true), "fast for a while: the 30 min start anew");
+        check(two.holds(0, "a", true) && two.health().getBoolean("holdsAlone"), "fast for a while: the 30 min start anew");
         probes(two, 20, 20, 20, 20, 20, 20, 20);
         paused = two.health().getLong("pausedMs");
         now += 60_000_000_000L;
-        check(!two.holds(0, "a", true) && two.health().getLong("pausedMs") == paused, "fast again: the pause is over: " + two.health());
+        check(!two.holds(0, "a", true) && !two.health().getBoolean("holdsAlone") && two.health().getLong("pausedMs") == paused, "fast again: the pause is over: " + two.health());
         probes(two, 12_000, 12_000, 12_000, 12_000, 12_000, 12_000, 12_000);
         check(two.holds(4, "t", false) && !two.holds(3, "t", false) && two.holds(0, "a", true), "12 s: both wait: " + two.health());
         probes(two, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000);
@@ -116,6 +117,17 @@ public class DiskProbeTest {
         now += 60_000_000_000L;
         check(!two.holds(28, "t", false) && two.health().getLong("pausedMs") == paused, "2 s: over for a suite: " + two.health());
         check(two.holds(0, "a", true) && two.health().getLong("pauses") == 4, "a case that runs alone waits on: " + two.health());
+
+        // the 30 min begin when a case has to wait, not when somebody asks for /health
+        probes(two, 20, 20, 20, 20, 20, 20, 20);
+        during = () -> {
+            check(two.health().getBoolean("holdsAlone"), "a write that hangs: a case that runs alone would wait: " + two.health());
+            now += 31L * 60_000_000_000L;
+            check(two.holds(0, "a", true), "and the first one does");
+        };
+        probes(two, 100_000);
+        during = null;
+        check(two.problem() == null, "during the write: " + two.problem());   // the probe takes a failed check for a failed write
 
         // for how long it was too slow for a run alone: while a write waits longer than the limit, and all the time while the median is above it
         DiskProbe hour = new DiskProbe(write, "/work", 10_000, 10_000, 60_000, 4, 500, 30 * 60_000L, () -> now);

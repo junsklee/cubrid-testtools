@@ -97,6 +97,10 @@ public class QahomeRunnerTest {
         volatile String testers = "ok";      // ok | error
         /** What the n-th look at the testers (from 1) says about the disk of each; null: nothing. */
         volatile java.util.function.IntFunction<JSONObject[]> disks;
+        /** What the last look said. */
+        private volatile JSONObject[] said;
+        /** A Builder from before quickDiskFirst. */
+        volatile boolean older;
         final AtomicInteger looks = new AtomicInteger();
         volatile boolean onlyFaults;
         /** The second tester was started later and pulled a newer test image. */
@@ -159,7 +163,7 @@ public class QahomeRunnerTest {
             final String id;
             final List<String> tests;
             final boolean alone;
-            /** The first of the request's testers runs everything. */
+            /** The first of the request's testers runs everything; with quickDiskFirst the first one whose disk was quick at the last look. */
             final String node;
             final List<JSONObject> journal = new ArrayList<>();
             volatile String state = "running";
@@ -228,6 +232,14 @@ public class QahomeRunnerTest {
             }
         }
 
+        private String runsOn(JSONArray testers, boolean quickDiskFirst) {
+            for (int i = 0; said != null && quickDiskFirst && i < testers.length(); i++) {
+                JSONObject disk = said[testers.getString(i).equals("10.0.0.1:8090") ? 0 : 1];
+                if (!disk.optBoolean("slowForAlone", disk.getBoolean("slow"))) return testers.getString(i);
+            }
+            return testers.getString(0);
+        }
+
         private final Map<String, Integer> aloneRuns = new java.util.concurrent.ConcurrentHashMap<>();
 
         JSONObject result(String n, boolean alone, String host) {
@@ -292,6 +304,7 @@ public class QahomeRunnerTest {
             });
             on("/testers", ex -> {
                 JSONObject[] disk = disks == null ? null : disks.apply(looks.incrementAndGet());
+                said = disk;
                 JSONObject both = new JSONObject();
                 for (int i = 0; i < 2; i++) {
                     JSONObject h = "ok".equals(testers) && !("10.0.0." + (i + 1) + ":8090").equals(deadTester)
@@ -300,7 +313,7 @@ public class QahomeRunnerTest {
                         : new JSONObject().put("error", "java.net.ConnectException");
                     both.put("10.0.0." + (i + 1) + ":8090", h);
                 }
-                send(ex, 200, new JSONObject().put("testers", both));
+                send(ex, 200, new JSONObject().put("testers", both).put("quickDiskFirst", older ? null : true));
             });
             on("/build", ex -> {
                 JSONObject b = new JSONObject(body(ex));
@@ -324,7 +337,7 @@ public class QahomeRunnerTest {
                         List<String> tests = new ArrayList<>();
                         for (int i = 0; i < b.getJSONArray("tests").length(); i++) tests.add(b.getJSONArray("tests").getString(i));
                         id = "req_" + ids.incrementAndGet();
-                        Req r = new Req(id, tests, o.optInt("maxPerTester", 0) == 1, b.getJSONArray("workerIps").getString(0));
+                        Req r = new Req(id, tests, o.optInt("maxPerTester", 0) == 1, runsOn(b.getJSONArray("workerIps"), o.optBoolean("quickDiskFirst")));
                         if ((r.alone ? failAlone : failSuite).getAndUpdate(n -> Math.max(0, n - 1)) > 0) r.fails = "package download failed: HTTP 503";
                         r.hangs = hang.getAndUpdate(n -> Math.max(0, n - 1)) > 0;
                         r.capture = o.has("capture");
@@ -793,16 +806,19 @@ public class QahomeRunnerTest {
         r.timing.aloneBudgetMs = 1;
         r.builder.aloneHangs = true;
         budget(r, true);
-        heldBack("msg-budget-held", 60_000, 5_000, "OK/1/N/N");
-        heldBack("msg-budget-slow", 300, 5_000, "NOK/0/N/N");   // the testers hold no case back for longer than that
-        heldBack("msg-budget-waves", 1_500, 1_000, "NOK/0/N/N");   // nor again and again
+        heldBack("msg-budget-held", 60_000, 5_000, "OK/1/N/N", false);
+        heldBack("msg-budget-slow", 300, 5_000, "NOK/0/N/N", false);   // the testers hold no case back for longer than that
+        heldBack("msg-budget-waves", 1_500, 1_000, "NOK/0/N/N", false);   // nor again and again
+        heldBack("msg-budget-other", 60_000, 5_000, "OK/1/N/N", true);
+        heldBack("msg-budget-gone", 60_000, 5_000, "NOK/0/N/N", true);   // the slow one goes, and the other is quick: that is no wait for a disk
     }
 
     /**
      * The disks turn slow when the failed case is at the testers: they hold it back for five seconds, longer than the time for
-     * alone runs. slowMs: they are fast for a fifth of a second after so long a time.
+     * alone runs. slowMs: they are fast for a fifth of a second after so long a time. other: the second tester, away until the case
+     * was sent, is back and quick; it is of no use for this request.
      */
-    private static void heldBack(String msg, long waitMs, long slowMs, String flaky) throws Exception {
+    private static void heldBack(String msg, long waitMs, long slowMs, String flaky, boolean other) throws Exception {
         Run r = new Run(msg, new Properties());
         try {
             r.builder.plan.clear();
@@ -812,14 +828,18 @@ public class QahomeRunnerTest {
             r.timing.slowDiskWaitMs = waitMs;
             r.builder.aloneHangs = true;
             java.util.concurrent.atomic.AtomicLong sent = new java.util.concurrent.atomic.AtomicLong();
+            if (other) r.builder.deadTester = "10.0.0.2:8090";
             r.builder.onAccept = () -> {
-                if (r.builder.bodies.size() == 2) sent.set(System.nanoTime());
+                if (r.builder.bodies.size() < 2) return;
+                sent.compareAndSet(0, System.nanoTime());
+                r.builder.deadTester = null;
             };
             r.builder.disks = n -> {
                 long ms = sent.get() == 0 ? 0 : (System.nanoTime() - sent.get()) / 1_000_000;
                 boolean slow = sent.get() != 0 && ms < 5_000 && ms % (slowMs + 200) < slowMs;
                 if (ms >= 5_000) r.builder.aloneHangs = false;
-                return new JSONObject[] {slowForAlone(840).put("slowForAlone", slow), slowForAlone(700).put("slowForAlone", slow)};
+                if (ms >= 400 && msg.endsWith("gone")) r.builder.deadTester = "10.0.0.1:8090";
+                return new JSONObject[] {slowForAlone(840).put("slowForAlone", slow), slowForAlone(700).put("slowForAlone", slow && !other)};
             };
             check(r.go() == QahomeRunner.Outcome.IMPORTED && flaky.equals(r.items().get("flaky")), "held back for a slow disk, at most " + waitMs + " ms: "
                 + r.items() + "\n" + r.log());
@@ -977,15 +997,22 @@ public class QahomeRunnerTest {
 
     /** A slow disk is a warning, and failed cases run alone elsewhere, or later; a disk that hangs leaves the tester out. */
     static void slowDisks() throws Exception {
-        Run r = new Run("msg-slowdisk-one", new Properties());
+        Run r = new Run("msg-slowdisk-older", new Properties());
+        try {
+            r.builder.older = true;
+            r.builder.disks = n -> new JSONObject[] {disk(true, 900, ""), disk(false, 9, "")};
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "an older Builder: the same rows: " + r.items());
+            aloneOn(r, "10.0.0.2:8090", "an older Builder");
+        } finally {
+            r.stop();
+        }
+
+        r = new Run("msg-slowdisk-one", new Properties());
         try {
             r.builder.disks = n -> new JSONObject[] {disk(true, 900, ""), disk(false, 9, "")};
             check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "one slow disk: the same rows: " + r.items());
             check(r.builder.bodies.get(0).getJSONArray("workerIps").length() == 2, "one slow disk: the suite uses both testers");
-            for (JSONObject b : r.builder.bodies) {
-                if (!b.getJSONArray("tests").toString().contains("flaky") || b == r.builder.bodies.get(0)) continue;
-                check("[\"10.0.0.2:8090\"]".equals(b.getJSONArray("workerIps").toString()), "one slow disk: alone runs on the other tester: " + b.getJSONArray("workerIps"));
-            }
+            aloneOn(r, "10.0.0.2:8090", "one slow disk");
             check(r.report().contains("Disk of 10.0.0.1:8090: slow at 1 of 1 looks; a synced 4 KB write took at most 900 ms")
                 && r.report().contains("Disk of 10.0.0.2:8090: slow at 0 of 1 looks; a synced 4 KB write took at most 9 ms (median of 2 min)\n")
                 && !r.report().contains("the disk stood still"),   // the answers of an older tester say nothing of that
@@ -996,12 +1023,12 @@ public class QahomeRunnerTest {
 
         r = new Run("msg-slowdisk-alone", new Properties());
         try {
+            r.builder.plan.remove("fault1");
+            Map<String, String> expected = new TreeMap<>(EXPECTED);
+            expected.remove("fault1");
             r.builder.disks = n -> new JSONObject[] {disk(false, 9, "").put("slowForAlone", false), slowForAlone(840)};
-            check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "too slow for a run alone: the same rows: " + r.items());
-            for (JSONObject b : r.builder.bodies) {
-                if (!b.getJSONArray("tests").toString().contains("flaky") || b == r.builder.bodies.get(0)) continue;
-                check("[\"10.0.0.1:8090\"]".equals(b.getJSONArray("workerIps").toString()), "too slow for a run alone: on the other tester: " + b.getJSONArray("workerIps"));
-            }
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(expected)), "too slow for a run alone: the same rows: " + r.items());
+            aloneOn(r, "10.0.0.1:8090", "too slow for a run alone");
             check(r.log().contains("tester 10.0.0.2:8090: its disk is too slow for a run alone (a synced 4 KB write takes 840 ms)")
                 && r.report().contains("Disk of 10.0.0.2:8090: slow at 0 of 1 looks"), "too slow for a run alone: the log says so, the suite was not held: " + r.report());
         } finally {
@@ -1040,13 +1067,18 @@ public class QahomeRunnerTest {
             FakeBuilder b = r.builder;
             b.onAccept = () -> sent.add((b.looks.get() < 20 ? "slow " : "fast ") + b.bodies.get(sent.size()).getJSONArray("workerIps"));
             r.timing.testerCheckMs = 100;
-            b.disks = n -> new JSONObject[] {disk(n < 20, n < 20 ? 700 : 12, ""), disk(true, 900, "")};
+            b.disks = n -> new JSONObject[] {disk(true, 900, ""), disk(n < 20, n < 20 ? 700 : 12, "")};
             check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "slow, a system fault: the same rows: " + r.items());
-            check(sent.equals(Arrays.asList("slow [\"10.0.0.1:8090\",\"10.0.0.2:8090\"]", "fast [\"10.0.0.2:8090\"]", "fast [\"10.0.0.1:8090\"]", "fast [\"10.0.0.1:8090\"]")),
-                "slow, a system fault: the case waits, and goes where it met none; the failed ones go to the quiet tester: " + sent + "\n" + r.log());
+            check(sent.equals(Arrays.asList("slow [\"10.0.0.1:8090\",\"10.0.0.2:8090\"]", "fast [\"10.0.0.2:8090\"]",
+                "fast [\"10.0.0.1:8090\",\"10.0.0.2:8090\"]", "fast [\"10.0.0.1:8090\",\"10.0.0.2:8090\"]")),
+                "slow, a system fault: the case waits, and goes where it met none: " + sent + "\n" + r.log());
+            aloneOn(r, "10.0.0.2:8090", "slow, a system fault");
         } finally {
             r.stop();
         }
+
+        faultThere("msg-slowdisk-other", false);
+        faultThere("msg-slowdisk-back", true);
 
         r = new Run("msg-slowdisk-rest", new Properties());
         try {
@@ -1085,6 +1117,51 @@ public class QahomeRunnerTest {
             }
             check(r.report().contains("Left out 10.0.0.1:8090: its disk hangs: a synced 4 KB write to /work has been waiting for 20 s"),
                 "a disk hangs: the report: " + r.report());
+        } finally {
+            r.stop();
+        }
+    }
+
+    /**
+     * The failed cases ran on this tester, but both were named: the Builder goes by the disks as they are when a case is due.
+     * An older one does not, and knows only this tester.
+     */
+    private static void aloneOn(Run r, String node, String what) {
+        for (JSONObject b : r.builder.bodies) {
+            JSONObject o = b.getJSONObject("regression");
+            boolean alone = o.has("maxPerTester");
+            int named = b.getJSONArray("workerIps").length();
+            check(o.has("quickDiskFirst") == (alone && !r.builder.older) && (!alone || named == (r.builder.older ? 1 : 2)), what + ": both testers for the runs alone, by their disks: " + b);
+        }
+        for (FakeBuilder.Req q : r.builder.requests.values()) check(!q.alone || q.node.equals(node), what + ": alone runs on the other tester: " + q.node);
+    }
+
+    /**
+     * A case has a system fault on the first tester, whose disk is quick, and that of the second one is slow at first. The case
+     * waits for it; but when the fault was the disk's, which is over, the first one can have it again.
+     */
+    private static void faultThere(String msg, boolean disk) throws Exception {
+        Run r = new Run(msg, new Properties());
+        try {
+            FakeBuilder b = r.builder;
+            b.plan.clear();
+            b.plan.addAll(Arrays.asList("pass", "fault1"));
+            b.entries = e -> {
+                JSONObject seen = e.getJSONObject("result").getJSONObject("regression");
+                if (!seen.getString("fault").isEmpty()) seen.put("diskFault", disk);
+                return e;
+            };
+            r.timing.testerCheckMs = 100;
+            b.disks = n -> new JSONObject[] {disk(false, 9, ""), disk(n < 20, n < 20 ? 700 : 12, "")};
+            int[] looks = new int[1];
+            b.onAccept = () -> looks[0] = b.looks.get();
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && "OK/0/N/N".equals(r.items().get("fault1")) && b.bodies.size() == 2, msg + ": " + r.items() + "\n" + r.log());
+            JSONObject second = b.bodies.get(1);
+            check(second.getJSONArray("workerIps").toString().equals(disk ? "[\"10.0.0.1:8090\",\"10.0.0.2:8090\"]" : "[\"10.0.0.2:8090\"]")
+                && second.getJSONObject("regression").has("quickDiskFirst") == disk && b.requests.get("req_2").node.equals(disk ? "10.0.0.1:8090" : "10.0.0.2:8090"),
+                msg + ": where it runs again: " + second);
+            check((looks[0] >= 20) != disk && r.log().contains("the disk of every tester that can take them is slow: the cases that run again wait, at most 30 min") != disk
+                && r.log().contains("fast enough again: [10.0.0.2:8090]") != disk, msg + ": it waits for that disk, or not: " + looks[0] + " looks\n" + r.log());
         } finally {
             r.stop();
         }

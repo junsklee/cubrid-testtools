@@ -17,6 +17,7 @@ public class NodeSnapshotIoTest {
         testLegacyIoBytesPerSecSplitsEvenly();
         testFreeIoReadWriteCalculated();
         testCapacityBytesPerSecGetters();
+        testSlowDisk();
 
         System.out.println("\n=== All NodeSnapshotIoTest tests passed! ===");
     }
@@ -190,5 +191,17 @@ public class NodeSnapshotIoTest {
             " MB/s, Write=" + (writeBps / (1024 * 1024)) + " MB/s");
         System.out.println();
     }
-}
 
+    private static void testSlowDisk() {
+        System.out.println("Test 5: The disk of a tester of regression runs");
+        Object[][] said = {{"{}", 0}, {"{'regression':{}}", 0}, {"{'regression':{'disk':{'slow':false,'slowForAlone':false,'holdsAlone':false}}}", 0},
+            {"{'regression':{'disk':{'slow':false,'slowForAlone':true,'holdsAlone':true}}}", 1}, {"{'regression':{'disk':{'slow':true,'slowForAlone':true,'holdsAlone':false}}}", 2},
+            {"{'regression':{'disk':{'slow':false,'slowForAlone':true}}}", 2}, {"{'regression':{'disk':{'slow':true}}}", 2}, {"{'regression':{'disk':{'slow':false}}}", 0}};
+        for (Object[] s : said) {
+            int slow = NodeSnapshot.fromJSON(new JSONObject((String) s[0]).put("nodeId", "node-1")).getSlowDisk();
+            assert slow == (Integer) s[1] : s[0] + ": " + slow;
+        }
+        System.out.println("  ✓ Too slow for a run alone, and whether one would wait; an older tester names only the limit of the suite");
+        System.out.println();
+    }
+}

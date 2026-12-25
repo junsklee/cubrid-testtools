@@ -4,9 +4,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.ToIntFunction;
 import java.util.logging.Logger;
 
 /**
@@ -69,6 +71,19 @@ public final class RegressionRequest {
         }
         Node n = nodes.get(node);
         return n == null || n.faultsInRow < FAULTS_TO_REST || (now >= n.restsUntil && held < CASES_TO_TRY);
+    }
+
+    /**
+     * Whether node gets no case now, for one with a quicker disk takes tests and does not rest: its next free place is for the case.
+     * So it is for cases that run alone, and where the request asks for it. While there is none, a slow disk is better than none.
+     * How many tests the quicker one has must not matter: the testers are looked at one after the other, and a test can end in between.
+     *
+     * @param slowDisk {@link com.navercorp.cubridqa.builder.scheduler.NodeSnapshot#getSlowDisk}
+     */
+    public boolean leftToQuicker(String node, Collection<String> nodes, ToIntFunction<String> slowDisk, long now) {
+        if (!options.alone() && !options.quickDiskFirst) return false;
+        int own = slowDisk.applyAsInt(node);
+        return own > 0 && nodes.stream().anyMatch(n -> slowDisk.applyAsInt(n) < own && admits(n, 0, now));
     }
 
     /** A case goes to node now. {@link #finished} wants the number back: how many faults of the tester had counted by then. */

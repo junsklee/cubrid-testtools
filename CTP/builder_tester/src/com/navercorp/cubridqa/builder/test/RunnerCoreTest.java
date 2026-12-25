@@ -15,8 +15,11 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 
 /**
  * The runner's core (docs/QAHOME_REGRESSION.md, sections 4 and 5): the judge's table, the ledger that
@@ -25,6 +28,8 @@ import java.util.Random;
 public class RunnerCoreTest {
     private static int checks;
     private static final Judge JUDGE = new Judge(new Judge.Rules(4, 2, true));
+    /** Testers with a slow disk: none. */
+    private static final Set<String> QUICK = Collections.emptySet();
 
     public static void main(String[] args) throws Exception {
         table();
@@ -32,6 +37,7 @@ public class RunnerCoreTest {
         slowTimeouts();
         patience();
         anotherTester();
+        quickAgain();
         Path dir = Files.createTempDirectory("runner_core_test");
         try {
             ledger(dir);
@@ -341,7 +347,7 @@ public class RunnerCoreTest {
                         JSONObject b = new JSONObject().put("e", "budget");
                         for (Judge.Decision d : live.apply(b, l.append(b))) liveDecisions.add(d + " " + d.test + " " + d.at + " " + d.retryCount);
                     }
-                    List<String> batch = live.nextBatch(phase, Arrays.asList("n0", "n1"));
+                    List<String> batch = live.nextBatch(phase, Arrays.asList("n0", "n1"), QUICK);
                     if (batch.isEmpty()) continue;
                     String id = "req_" + (++task);
                     String key = live.nextKey();
@@ -497,22 +503,22 @@ public class RunnerCoreTest {
         Judge.Phase suite = Judge.Phase.SUITE;
         RunState s = new RunState(JUDGE);
         apply(s, new JSONObject().put("e", "plan").put("tcCommit", "abc").put("run", new JSONArray(Arrays.asList(T, b, c, d))));
-        check(s.nextBatch(suite, two).equals(Arrays.asList(T, b, c, d)) && s.testersFor(Arrays.asList(T, b, c, d), two).equals(two),
+        check(s.nextBatch(suite, two, QUICK).equals(Arrays.asList(T, b, c, d)) && s.testersFor(Arrays.asList(T, b, c, d), two, QUICK).equals(two),
             "no fault yet: everything on every tester");
         run(s, suite, "r1", "interrupted", fault("t1:1", "disk").put("test", T), fault("t2:1", "disk").put("test", b), fault("t1:1", "disk").put("test", c));
-        check(s.nextBatch(suite, two).equals(Arrays.asList(d)), "first the cases without a fault: " + s.nextBatch(suite, two));
-        check(s.nextBatch(suite, Arrays.asList("t1:1")).equals(Arrays.asList(T, b, c, d))
-            && s.testersFor(Arrays.asList(T, b, c, d), Arrays.asList("t1:1")).equals(Arrays.asList("t1:1")), "one usable tester: it gets everything");
+        check(s.nextBatch(suite, two, QUICK).equals(Arrays.asList(d)), "first the cases without a fault: " + s.nextBatch(suite, two, QUICK));
+        check(s.nextBatch(suite, Arrays.asList("t1:1"), QUICK).equals(Arrays.asList(T, b, c, d))
+            && s.testersFor(Arrays.asList(T, b, c, d), Arrays.asList("t1:1"), QUICK).equals(Arrays.asList("t1:1")), "one usable tester: it gets everything");
         run(s, suite, "r2", "done", ran("x : OK\n", false).put("test", d));
-        check(s.nextBatch(suite, two).equals(Arrays.asList(T, c)) && s.testersFor(Arrays.asList(T, c), two).equals(Arrays.asList("t2:1")),
-            "then those that failed on t1, on t2: " + s.nextBatch(suite, two) + " " + s.testersFor(Arrays.asList(T, c), two));
+        check(s.nextBatch(suite, two, QUICK).equals(Arrays.asList(T, c)) && s.testersFor(Arrays.asList(T, c), two, QUICK).equals(Arrays.asList("t2:1")),
+            "then those that failed on t1, on t2: " + s.nextBatch(suite, two, QUICK) + " " + s.testersFor(Arrays.asList(T, c), two, QUICK));
         run(s, suite, "r3", "done", fault("t2:1", "disk").put("test", T), ran("x : NOK\n", false).put("test", c));
-        check(s.nextBatch(suite, two).equals(Arrays.asList(T)) && s.testersFor(Arrays.asList(T), two).equals(two), "a fault on both: any tester again");
+        check(s.nextBatch(suite, two, QUICK).equals(Arrays.asList(T)) && s.testersFor(Arrays.asList(T), two, QUICK).equals(two), "a fault on both: any tester again");
         run(s, suite, "r4", "done", ran("x : OK\n", false).put("test", T));
-        check(s.nextBatch(suite, two).equals(Arrays.asList(b)) && s.testersFor(Arrays.asList(b), two).equals(Arrays.asList("t1:1")), "the last one on t1");
-        check(s.nextBatch(Judge.Phase.ALONE, two).equals(Arrays.asList(c)) && s.testersFor(Arrays.asList(c), two).equals(two),
+        check(s.nextBatch(suite, two, QUICK).equals(Arrays.asList(b)) && s.testersFor(Arrays.asList(b), two, QUICK).equals(Arrays.asList("t1:1")), "the last one on t1");
+        check(s.nextBatch(Judge.Phase.ALONE, two, QUICK).equals(Arrays.asList(c)) && s.testersFor(Arrays.asList(c), two, QUICK).equals(two),
             "the run alone starts with a clean sheet");
-        check(s.nextBatch(suite, two).size() == 1 && s.nextBatch(Judge.Phase.NOT_TESTED, two).isEmpty(), "nothing open: no request");
+        check(s.nextBatch(suite, two, QUICK).size() == 1 && s.nextBatch(Judge.Phase.NOT_TESTED, two, QUICK).isEmpty(), "nothing open: no request");
 
         // d fits nowhere: its requests end without a result. The cases with a fault do not wait behind it for ever
         s = new RunState(JUDGE);
@@ -520,7 +526,7 @@ public class RunnerCoreTest {
         run(s, suite, "r1", "interrupted", fault("t1:1", "disk").put("test", T), fault("t2:1", "disk").put("test", b));
         List<List<String>> batches = new ArrayList<>();
         for (int i = 2; i < 8; i++) {
-            List<String> batch = s.nextBatch(suite, two);
+            List<String> batch = s.nextBatch(suite, two, QUICK);
             batches.add(batch);
             submit(s, suite, batch.toArray(new String[0]));
             apply(s, new JSONObject().put("e", "request").put("key", s.pending().key).put("taskId", "r" + i));
@@ -528,6 +534,44 @@ public class RunnerCoreTest {
         }
         check(batches.contains(Arrays.asList(T)) && batches.contains(Arrays.asList(b)) && batches.contains(Arrays.asList(d)),
             "requests in vain: every group gets its turn: " + batches);
+    }
+
+    /** A tester whose disk spoiled a case once takes it again when its disk is quick, and those of the others are slow. */
+    static void quickAgain() {
+        String b = "shell/_x/b/cases/b.sh";
+        Judge.Phase suite = Judge.Phase.SUITE;
+        List<String> two = Arrays.asList("t1:1", "t2:1");
+        List<String> second = Arrays.asList("t2:1");
+        Set<String> t1 = Collections.singleton("t1:1");
+        Set<String> t2 = Collections.singleton("t2:1");
+        RunState s = new RunState(JUDGE);
+        apply(s, new JSONObject().put("e", "plan").put("tcCommit", "abc").put("run", new JSONArray(Arrays.asList(T, b))));
+        run(s, suite, "r1", "done", diskFault("t1:1"), fault("t1:1", "docker").put("test", b));
+        for (String test : new String[] {T, b}) {
+            for (Set<String> slow : Arrays.asList(QUICK, t1, new HashSet<>(two))) {
+                check(s.testersFor(Arrays.asList(test), two, slow).equals(second), "slow " + slow + ": " + test + " goes where it met no fault");
+            }
+        }
+        check(s.testersFor(Arrays.asList(T), two, t2).equals(two), "that one is slow, and the disk of the first quick again: both can have it");
+        check(s.testersFor(Arrays.asList(b), two, t2).equals(second) && s.testersFor(Arrays.asList(T, b), two, t2).equals(second),
+            "but not after a fault that was not the disk's");
+        check(s.nextBatch(suite, two, QUICK).equals(Arrays.asList(T, b)) && s.nextBatch(suite, two, t2).equals(Arrays.asList(T)), "so it is a request of its own");
+        check(s.testersFor(Arrays.asList(T), Arrays.asList("t2:1", "t3:1"), t2).equals(Arrays.asList("t2:1", "t3:1")), "a quick one without a fault, too");
+
+        run(s, suite, "r2", "done", diskFault("t1:1"), ran("x : NOK\n", false).put("node", "t2:1").put("test", b));
+        check(s.testersFor(Arrays.asList(T), two, t2).equals(second), "a second fault of the disk there: not again");
+        run(s, suite, "r3", "done", diskFault("t2:1"));
+        check(s.testersFor(Arrays.asList(T), two, t2).equals(two), "a fault on both: any tester again");
+        run(s, Judge.Phase.ALONE, "r4", "done", diskFault("t2:1").put("test", b));
+        check(s.testersFor(Arrays.asList(b), two, t1).equals(two) && s.testersFor(Arrays.asList(b), two, QUICK).equals(Arrays.asList("t1:1")),
+            "alone it starts with a clean sheet");
+    }
+
+    /** A failure beside a disk that hung. */
+    static JSONObject diskFault(String node) {
+        JSONObject e = fault(node, "the disk hung while the case ran (a synced 4 KB write took 71 s), and it failed");
+        e.getJSONObject("result").getJSONObject("regression").put("diskFault", true);
+        return e;
     }
 
     /** One request with these results; the cases are those of the results. */

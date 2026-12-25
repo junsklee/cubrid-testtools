@@ -81,6 +81,8 @@ public final class Judge {
         /** Requests that ended without a result of the case, for whatever reason. */
         int inVain;
         final Set<String> faultNodes = new LinkedHashSet<>();
+        /** Those of them where it met one fault, and that was the disk's: with a quick disk they can take the case again. */
+        final Set<String> diskNodes = new LinkedHashSet<>();
         String lastFault;
         /** Runs that reached the time limit, and nothing but the case or the disk was the reason. */
         int timeouts;
@@ -169,7 +171,8 @@ public final class Judge {
         }
         if (fault != null) {
             s.faults++;
-            s.faultNodes.add(node);
+            if (s.faultNodes.add(node) && seen != null && seen.optBoolean("diskFault")) s.diskNodes.add(node);
+            else s.diskNodes.remove(node);
             s.lastFault = fault + (node.isEmpty() ? "" : " on " + node);
             boolean enough = s.faults >= rules.infraMaxTries
                 && (s.faultNodes.size() >= Math.min(2, Math.max(1, testers)) || s.faults >= 2 * rules.infraMaxTries);
@@ -201,6 +204,7 @@ public final class Judge {
         s.lastFailureAt = at;
         s.faults = 0;   // the next run gets the same number of tries
         s.faultNodes.clear();
+        s.diskNodes.clear();
         s.unplaced = 0;
         s.inVain = 0;
         return new Decision(Action.FAILED_RUN, s.test, at, retry, (timedOut ? "timed out " : "failed ") + (alone ? "alone" : "in the suite"));

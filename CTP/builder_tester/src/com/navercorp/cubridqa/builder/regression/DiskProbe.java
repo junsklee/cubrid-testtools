@@ -253,6 +253,7 @@ public final class DiskProbe {
             .put("problem", p == null ? "" : p)
             .put("slow", slow())
             .put("slowForAlone", slowForAlone())
+            .put("holdsAlone", slowForAlone() && (!wasSlow || nanos.getAsLong() - slowSince < aloneWaitMs * 1_000_000L))
             .put("syncMs", medianMs())
             .put("syncMaxMs", Math.max(max, waitingMs()))
             .put("slowMs", slowMs)
