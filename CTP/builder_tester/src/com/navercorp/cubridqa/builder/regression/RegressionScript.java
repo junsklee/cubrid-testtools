@@ -215,6 +215,8 @@ public final class RegressionScript {
         }
         s.append("ipcs -m 2>/dev/null | awk '$1 ~ /^0x/ {print $2}' | xargs -r -n1 ipcrm -m 2>/dev/null\n");
         s.append("[ -z \"$P\" ] || kill -9 $(tree $P) $P 2>/dev/null\n");
+        // the lock is held until it is gone: the next one would find a dying case and end what runs after it
+        s.append("[ -z \"$P\" ] || for i in {1..50}; do kill -0 $P 2>/dev/null || break; command sleep 0.1; done\n");
         s.append("echo timeout-handled\n");
         return s.toString();
     }
