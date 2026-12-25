@@ -100,7 +100,7 @@ abstract class BuilderRun {
             Timing t = new Timing();
             t.infraWaitMs = c.infraWaitMinutes * 60_000L;
             t.testerWaitMs = c.testerWaitMinutes * 60_000L;
-            t.stuckMs = (c.caseTimeoutMinutes + 360) * 60_000L;   // RegressionOptions.readTimeoutMs and an hour
+            t.stuckMs = ((c.caseTimeoutFactor > 1 ? 2L : 1L) * c.caseTimeoutMinutes + 360) * 60_000L;   // RegressionOptions.readTimeoutMs and an hour
             t.aloneBudgetMs = c.aloneBudgetMinutes * 60_000L;
             return t;
         }

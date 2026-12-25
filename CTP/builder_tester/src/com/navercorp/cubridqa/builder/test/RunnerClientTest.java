@@ -230,12 +230,14 @@ public class RunnerClientTest {
         check(c.infraMaxTries == 4 && c.aloneBudgetMinutes == 240 && c.infraWaitMinutes == 120 && c.aloneMaxPerTester == 1
             && c.repeats == 2 && !c.aloneTimeouts && c.extraExcludes.equals(Collections.singletonList("shell/_25_unstable")), "config: the defaults of section 4");
         check(!c.toString().contains("secret-pwd"), "config: no password in its text");
-        check(c.toString().contains("a failed case again 2 time(s), a timeout never, 60 minutes for a case, at once on a tester as many as it takes"),
+        check(c.toString().contains("a failed case again 2 time(s), a timeout never, 60 minutes for a case (3 times what it usually takes, if that is more, 120 at most), at once on a tester as many as it takes"),
             "config: the values that decide verdicts are in the log " + c);
+        JSONObject sent = c.request("k", Collections.singletonList("shell/a.sh"), c.testers, false).getJSONObject("regression");
+        check(sent.getInt("caseTimeoutMinutes") == 60 && sent.getInt("caseTimeoutFactor") == 3, "config: the limits are in the request " + sent);
         Properties old = conf();
         old.setProperty("alone_timeouts", "yes");
         old.setProperty("max_per_tester", "16");
-        check(RunnerConfig.of(old, env()).toString().contains("a timeout once, 60 minutes for a case, at once on a tester 16,"), "config: ... as they are set");
+        check(RunnerConfig.of(old, env()).toString().contains("a timeout once, 60 minutes for a case (3 times what it usually takes, if that is more, 120 at most), at once on a tester 16,"), "config: ... as they are set");
 
         JSONObject r = c.request("s1", Arrays.asList("shell/a/cases/a.sh"), c.testers, false);
         JSONObject reg = r.getJSONObject("regression");
@@ -305,7 +307,7 @@ public class RunnerClientTest {
             JSONObject reg = r.getJSONObject("regression");
             check(reg.getJSONObject("cubridConf").similar(expected), "CUBRID's settings: in the request " + reg);
             check(RegressionOptions.of(new JSONObject().put("officialBuilds", new JSONArray().put("11.5.0.3390-d0cfb4d")).put("regression", reg))
-                .forTester().getJSONObject("cubridConf").similar(expected), "CUBRID's settings: the Builder passes them on");
+                .forTester("shell/a.sh").getJSONObject("cubridConf").similar(expected), "CUBRID's settings: the Builder passes them on");
             check(!r.toString().contains("never-sent"), "CUBRID's settings: nothing else of the template");
         }
         check(c.toString().contains("cubrid_port_id=1568") && !c.toString().contains("never-sent"), "CUBRID's settings: in the log " + c);

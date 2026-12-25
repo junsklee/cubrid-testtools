@@ -107,14 +107,14 @@ public class RegressionRequestTest {
         }
         JSONObject r = request();
         r.getJSONObject("regression").put("caseEnv", new JSONObject().put("TEST_BIG_SPACE", "/tmp/big"));
-        check(RegressionOptions.of(r).forTester().getJSONObject("caseEnv").getString("TEST_BIG_SPACE").equals("/tmp/big"),
+        check(RegressionOptions.of(r).forTester("shell/a.sh").getJSONObject("caseEnv").getString("TEST_BIG_SPACE").equals("/tmp/big"),
             "CTP's settings reach the tester");
         r.getJSONObject("regression").put("caseEnv", new JSONObject().put("A;rm", "x"));
         check(refused(r), "a bad variable name is refused");
         r = request();
-        check(!RegressionOptions.of(r).forTester().has("cubridConf"), "without settings the cases get the build's configuration files");
+        check(!RegressionOptions.of(r).forTester("shell/a.sh").has("cubridConf"), "without settings the cases get the build's configuration files");
         r.getJSONObject("regression").put("cubridConf", new JSONObject("{'cubrid':{'cubrid_port_id':'1568'}}"));
-        check(RegressionOptions.of(r).forTester().getJSONObject("cubridConf").getJSONObject("cubrid").getString("cubrid_port_id").equals("1568"),
+        check(RegressionOptions.of(r).forTester("shell/a.sh").getJSONObject("cubridConf").getJSONObject("cubrid").getString("cubrid_port_id").equals("1568"),
             "CUBRID's settings reach the tester");
         for (String conf : new String[] {"'x'", "{'broker3':{'A':'1'}}", "{'cubrid':'1568'}", "{'cubrid':{'a b':'1'}}", "{'cubrid':{'a':1568}}",
                 "{'cubrid':{'a':''}}", "{'cubrid':{'a':'1||b=2'}}", "{'cubrid':{'a':'$(id)'}}", "{'cubrid':{'a':'\\'; id'}}"}) {
@@ -129,7 +129,20 @@ public class RegressionRequestTest {
         check(o.expectedMs("shell/a.sh", 14_000, 0.05) == 14_000, "one has run it: the tester's time");
         check(o.expectedMs("shell/b.sh", 30_000, 0) == 30_000 && o.expectedMs("shell/c.sh", 30_000, 0) == 30_000 && o.expectedMs("shell/d.sh", -1, -1) == 0,
             "a time that is none counts as unknown, and refuses no run");
-        check(!o.forTester().has("caseMs"), "the testers do not get the times of all cases with every case");
+        check(!o.forTester("shell/a.sh").has("caseMs"), "the testers do not get the times of all cases with every case");
+        // The limit: 60 minutes, but for a case that took long before three times that, 120 at most
+        r = request();
+        r.getJSONObject("regression").put("caseMs", new JSONObject("{'s':1140000,'m':1201000,'l':2056955,'h':3300000,'t':3604000}"));
+        o = RegressionOptions.of(r);
+        long plain = o.readTimeoutMs();
+        check(o.timeoutMinutes("l") == 60, "without a factor all have the one limit");
+        r.getJSONObject("regression").put("caseTimeoutFactor", 3);
+        o = RegressionOptions.of(r);
+        check(o.timeoutMinutes("s") == 60 && o.timeoutMinutes("m") == 61 && o.timeoutMinutes("l") == 103 && o.timeoutMinutes("h") == 120,
+            "19, 20, 34 and 55 minutes: " + o.timeoutMinutes("s") + " " + o.timeoutMinutes("m") + " " + o.timeoutMinutes("l") + " " + o.timeoutMinutes("h"));
+        check(o.timeoutMinutes("t") == 60 && o.timeoutMinutes("nobody knows") == 60, "one that reached the limit, one that is new");
+        check(o.forTester("l").getInt("caseTimeoutMinutes") == 103 && o.forTester("s").getInt("caseTimeoutMinutes") == 60, "the tester is told");
+        check(o.readTimeoutMs() == plain + 60 * MIN, "and the Builder waits for it that much longer");
         r = request();
         r.put("officialBuilds", new JSONArray().put("11.5.0.3390-d0cfb4d").put("11.5.0.3391-d0cfb4e"));
         check(refused(r), "two builds are refused");

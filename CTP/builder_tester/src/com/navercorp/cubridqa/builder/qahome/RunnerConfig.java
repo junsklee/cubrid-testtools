@@ -41,7 +41,7 @@ public final class RunnerConfig {
         "feedback_notice_qahome_url", "owner_email", "qahome_os", "qahome_version", "exclude_macro", "exclude_file",
         "extra_excludes", "infra_max_tries", "testcase_retry_num", "alone_timeouts", "alone_budget_minutes", "infra_wait_minutes", "import_min_percent",
         "tester_wait_minutes", "max_per_tester", "alone_max_per_tester", "alone_tester_max_tests", "rerun_max_per_tester",
-        "case_timeout_minutes", "scratch", "lease_minutes", "crash_full_archives", "core_exclude_file")));
+        "case_timeout_minutes", "case_timeout_factor", "scratch", "lease_minutes", "crash_full_archives", "core_exclude_file")));
 
     // ------------------------------------------------------------------ the message
     /** 11.5.0.3390-d0cfb4d */
@@ -80,6 +80,8 @@ public final class RunnerConfig {
     /** The directories of older runs are deleted. */
     public final int stateKeepDays;
     public final int caseTimeoutMinutes;
+    /** See RegressionOptions.caseTimeoutFactor. */
+    public final int caseTimeoutFactor;
     public final String scratch;
     public final double leaseMinutes;
     public final int crashFullArchives;
@@ -141,6 +143,7 @@ public final class RunnerConfig {
         testerWaitMinutes = num(p, "tester_wait_minutes", 10, 0, 24 * 60);
         stateKeepDays = num(p, "state_keep_days", 14, 1, 3650);
         caseTimeoutMinutes = num(p, "case_timeout_minutes", 60, 1, 24 * 60);
+        caseTimeoutFactor = num(p, "case_timeout_factor", 3, 0, 100);
         scratch = check("scratch", get(p, "scratch", "disk"), "disk|tester");
         leaseMinutes = num(p, "lease_minutes", 30, 1, 24 * 60);
         crashFullArchives = num(p, "crash_full_archives", 3, 1, 1000);
@@ -276,7 +279,7 @@ public final class RunnerConfig {
     /** The limits: cases of this request at once on a tester, and tests of anybody there meanwhile; 0: none. */
     private JSONObject request(String key, List<String> tests, List<String> onTesters, int maxPer, int testerMax) {
         JSONObject regression = new JSONObject().put("run", msgId).put("key", key).put("packageUrl", packageUrl)
-            .put("caseTimeoutMinutes", caseTimeoutMinutes).put("scratch", scratch).put("leaseMinutes", leaseMinutes)
+            .put("caseTimeoutMinutes", caseTimeoutMinutes).put("caseTimeoutFactor", caseTimeoutFactor).put("scratch", scratch).put("leaseMinutes", leaseMinutes)
             .put("crashFullArchives", crashFullArchives).put("caseEnv", new JSONObject(caseEnv));
         if (!cubridConf.isEmpty()) regression.put("cubridConf", new JSONObject(cubridConf));
         if (!coreExcludes.isEmpty()) regression.put("coreExcludes", coreExcludes);
@@ -312,7 +315,8 @@ public final class RunnerConfig {
     public String toString() {
         return "build " + build + " (" + category + ", " + buildType() + "), message " + msgId + ", testcases " + tcBranch + "@"
             + tcCommit.substring(0, 10) + ", Builder " + builderUrl + ", testers " + testers + ", a failed case again " + repeats
-            + " time(s), a timeout " + (aloneTimeouts ? "once" : "never") + ", " + caseTimeoutMinutes + " minutes for a case, at once on a tester "
+            + " time(s), a timeout " + (aloneTimeouts ? "once" : "never") + ", " + caseTimeoutMinutes + " minutes for a case"
+            + (caseTimeoutFactor > 1 ? " (" + caseTimeoutFactor + " times what it usually takes, if that is more, " + 2 * caseTimeoutMinutes + " at most)" : "") + ", at once on a tester "
             + (maxPerTester == 0 ? "as many as it takes" : "" + maxPerTester) + ", CUBRID's settings " + cubridConf;
     }
 

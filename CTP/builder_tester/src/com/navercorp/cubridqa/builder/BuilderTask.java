@@ -2620,7 +2620,7 @@ public class BuilderTask {
             } catch (Exception ignore) { }
 
             if (regression != null) {
-                testRequest.put(RegressionOptions.FIELD, regression.options.forTester());
+                testRequest.put(RegressionOptions.FIELD, regression.options.forTester(testPath));
                 testRequest.put(AnswerBeat.FIELD, config.getRegressionBeatSeconds());
             }
 

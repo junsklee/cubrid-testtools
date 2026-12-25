@@ -144,7 +144,8 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
 - **Code coverage.** Those messages (`BUILD_TYPE=coverage`) come through the same queue. They are refused with a
   mail: as a normal run they would hide the day's results, and coverage needs CTP's own runner on a VM.
 - **Pauses.** After a request that brought nothing the next one of that phase waits 5 s, then 10 s, and so
-  on up to 5 minutes. A request that is silent for `case_timeout_minutes` + 360 minutes is cancelled.
+  on up to 5 minutes. A request that is silent for the longest limit of a case
+  (twice `case_timeout_minutes`) + 360 minutes is cancelled.
 - **A case no request places** is given up after `3 x infra_max_tries` requests that ended `done` without
   a result for it. Requests that were cut short do not count.
 - **Budget.** `alone_budget_minutes` counts the time that alone requests run, also over restarts. It stands still when the
@@ -195,7 +196,8 @@ passes, although nothing was tested; the report names these cases.
 
 **How often a failure runs again is CTP's rule too** (`Dispatch.complete`), with the value of the daily runs on the VMs, 2:
 of their 187 runs from September to December 2026, 436 cases passed only in the third run. A crash or a timeout on a healthy
-host never runs again. The time limit of a case is the VMs' as well, 60 minutes.
+host never runs again. The time limit of a case is the VMs' as well, 60 minutes, except for a case that took more
+than 20 minutes in QAHome's last two runs: it may take three times as long, at most 120 minutes (`case_timeout_factor`). On the VMs it had the machine to itself.
 
 **Host health** is measured on the tester while the case runs, every half second:
 

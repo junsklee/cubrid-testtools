@@ -99,12 +99,12 @@ public class RerunCaseTest {
     }
 
     private static void options() throws Exception {
-        JSONObject plain = RegressionOptions.of(request()).forTester();
+        JSONObject plain = RegressionOptions.of(request()).forTester("shell/a.sh");
         check(!plain.has("files") && !plain.has("capture") && !RerunCase.wanted(plain), "a daily run asks for neither");
         JSONObject r = request();
         JSONObject capture = new JSONObject().put("dir", "ctp_rerun_work/batch_7").put("script", "echo capture\n");
         r.getJSONObject("regression").put("files", new JSONArray().put(file("shell/a/cases/a.sh", "x"))).put("capture", capture);
-        JSONObject t = RegressionOptions.of(r).forTester();
+        JSONObject t = RegressionOptions.of(r).forTester("shell/a.sh");
         check(t.getJSONArray("files").similar(r.getJSONObject("regression").getJSONArray("files")) && t.getJSONObject("capture").similar(capture)
             && RerunCase.wanted(t), "files and capture reach the tester");
         r.getJSONObject("regression").getJSONArray("files").getJSONObject(0).put("sha256", "0");

@@ -58,7 +58,9 @@ public final class RegressionOptions {
     public final CaseFiles files;
     /** What to keep of the files a case writes, or null. */
     public final Capture capture;
-    /** How long the cases took before, in ms, as far as the runner knows. Only for their order: see {@link #expectedMs}. */
+    /** A case that took long before may take so many times as long, but no more than twice caseTimeoutMinutes; 0: all have the one limit. */
+    public final int caseTimeoutFactor;
+    /** How long the cases took before, in ms, as far as the runner knows: for their order ({@link #expectedMs}) and {@link #timeoutMinutes}. */
     private final Map<String, Long> caseMs = new HashMap<>();
 
     /**
@@ -108,6 +110,7 @@ public final class RegressionOptions {
         testerMaxTests = intIn(o, "testerMaxTests", 0, 0, 1000);
         quickDiskFirst = o.optBoolean("quickDiskFirst");
         caseTimeoutMinutes = intIn(o, "caseTimeoutMinutes", 60, 1, 24 * 60);
+        caseTimeoutFactor = intIn(o, "caseTimeoutFactor", 0, 0, 100);
         String scratch = o.optString("scratch", "disk");
         require("disk".equals(scratch) || "tester".equals(scratch), "scratch must be disk or tester");
         scratchOnDisk = "disk".equals(scratch);
@@ -157,18 +160,30 @@ public final class RegressionOptions {
         return known > 0 && confidence <= 0 ? known : Math.max(0, testersMs);
     }
 
+    /**
+     * How long this case may take. The limit is that of the nodes, where a case has the machine to itself. One that needs half an
+     * hour there came to it here beside eight others on a busy disk, and passed on the nodes. A case that reached the limit
+     * the last time says nothing about how long it takes: it has the limit.
+     */
+    public int timeoutMinutes(String test) {
+        long known = caseMs.getOrDefault(test, 0L);
+        if (known <= 0 || known >= caseTimeoutMinutes * MINUTE) return caseTimeoutMinutes;
+        long minutes = (known * caseTimeoutFactor + MINUTE - 1) / MINUTE;
+        return (int) Math.max(caseTimeoutMinutes, Math.min(2L * caseTimeoutMinutes, minutes));
+    }
+
     /** Whether the cases are failed ones that run once more on testers kept quiet for them. */
     public boolean alone() {
         return testerMaxTests > 0;
     }
 
     /**
-     * How long the Builder waits for a tester's answer to one case at most: the case's own limit, and five hours. A tester
+     * How long the Builder waits for a tester's answer to one case at most: the longest limit of a case, and five hours. A tester
      * whose disk is slow may take that: two hours for a slot (QueueToken.LONG_WAIT_NANOS), 20 minutes for the set-up, 30 until
      * Docker ends a case whose time is over, 30 until it has ended, 60 for the check beside a core, 10 for the container.
      */
     public long readTimeoutMs() {
-        return (caseTimeoutMinutes + 300) * MINUTE;
+        return ((caseTimeoutFactor > 1 ? 2L : 1L) * caseTimeoutMinutes + 300) * MINUTE;
     }
 
     /**
@@ -185,11 +200,11 @@ public final class RegressionOptions {
     }
 
     /** What a tester needs to know, sent with every case. */
-    public JSONObject forTester() {
+    public JSONObject forTester(String test) {
         JSONObject o = new JSONObject()
             .put("run", run)
             .put("build", build)
-            .put("caseTimeoutMinutes", caseTimeoutMinutes)
+            .put("caseTimeoutMinutes", timeoutMinutes(test))
             .put("scratch", scratchOnDisk ? "disk" : "tester")
             .put("alone", alone())
             .put("crashFullArchives", crashFullArchives)
