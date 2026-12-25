@@ -58,6 +58,7 @@ public final class RegressionRequest {
     private final Map<String, Node> nodes = new HashMap<>();
     /** Cases that no tester has got yet; -1: they are not known yet. */
     private int waiting = -1;
+    private long refusableMs, lastSent;
     private volatile long lastAsked;
     private volatile boolean running;
     // set once: how a request that is being taken down will end, and why
@@ -90,6 +91,11 @@ public final class RegressionRequest {
         return n == null || n.faultsInRow < FAULTS_TO_REST && n.spoils == null || (now >= n.restsUntil && held < CASES_TO_TRY);
     }
 
+    /** Whether node gets no case now however few it has. */
+    public synchronized boolean rests(String node, long now) {
+        return !admits(node, 0, now);
+    }
+
     /**
      * Whether node gets no case now, for one with a quicker disk takes tests and does not rest: its next free place is for the case.
      * So it is for cases that run alone, and where the request asks for it. While there is none, a slow disk is better than none.
@@ -105,10 +111,12 @@ public final class RegressionRequest {
 
     /**
      * The request's cases are ready to go to these testers. A case goes to a tester once: when none waits any more, a tester
-     * without one gets none from this request, and its runner may use it for something else.
+     * without one gets none from this request, and its runner may use it for something else. With regression_scheduling=fleet a tester
+     * can refuse a case, and then it does go to another: so one that went out less than refusableMs ago counts as waiting.
      */
-    public synchronized void offered(int cases, Collection<String> testers) {
+    public synchronized void offered(int cases, Collection<String> testers, long refusableMs) {
         waiting = cases;
+        this.refusableMs = refusableMs;
         for (String node : testers) nodes.computeIfAbsent(node, k -> new Node());
     }
 
@@ -117,6 +125,7 @@ public final class RegressionRequest {
         Node n = nodes.computeIfAbsent(node, k -> new Node());
         n.running++;
         if (waiting > 0) waiting--;
+        lastSent = System.currentTimeMillis();
         return n.faultsCounted;
     }
 
@@ -311,6 +320,6 @@ public final class RegressionRequest {
                 .put("restingSeconds", n.faultsInRow >= FAULTS_TO_REST || n.spoils != null ? Math.max(0, (n.restsUntil - now) / 1000) : 0).putOpt("spoils", n.spoils));
         }
         answer.put("testers", all);
-        if (waiting >= 0) answer.put("waiting", waiting);
+        if (waiting >= 0) answer.put("waiting", waiting == 0 && now - lastSent < refusableMs ? 1 : waiting);
     }
 }

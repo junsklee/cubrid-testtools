@@ -28,7 +28,7 @@ public class FleetSchedulerTest {
     private static long ms = 1_000_000;
     private static final Map<String, NodeSnapshot> SAID = new HashMap<>();
     private static final Map<String, Integer> LIMIT = new HashMap<>();
-    private static final Set<String> NOT_NOW = new HashSet<>();
+    private static final Set<String> NOT_NOW = new HashSet<>(), RESTS = new HashSet<>();
 
     private static final FleetScheduler.Testers TESTERS = new FleetScheduler.Testers() {
         @Override
@@ -39,6 +39,11 @@ public class FleetSchedulerTest {
         @Override
         public boolean takes(String tester) {
             return !NOT_NOW.contains(tester);
+        }
+
+        @Override
+        public boolean rests(String tester) {
+            return RESTS.contains(tester);
         }
 
         @Override
@@ -69,6 +74,7 @@ public class FleetSchedulerTest {
         testers();
         storage();
         storageSetting();
+        rests();
         twoRequests();
         ruleFails();
         System.out.println("FleetSchedulerTest: " + checks + " checks passed");
@@ -238,6 +244,41 @@ public class FleetSchedulerTest {
             return new BuilderConfig(f.toString()).getRegressionStorageWork();
         } finally {
             Files.delete(f);
+        }
+    }
+
+    /** The faster tester takes no case now. When it is only full, the long case waits for its next place; when it rests, for nothing. */
+    private static void rests() {
+        CaseTimes slower = new CaseTimes() {
+            @Override
+            public FleetCase on(String kind, String test) {
+                double s = Integer.parseInt(test.substring(1)) * (kind.equals("S") ? 1.2 : 1);
+                return new FleetCase(s, .1, 100, 100, 0, true);
+            }
+
+            @Override
+            public boolean knows(String kind) {
+                return true;
+            }
+        };
+        for (boolean rests : new boolean[] {false, true}) {
+            SAID.clear();
+            NOT_NOW.clear();
+            LIMIT.clear();
+            SAID.put("a", tester("a", "F", 1, ""));
+            SAID.put("b", tester("b", "S", 1, ""));
+            FleetScheduler s = new FleetScheduler(new Fleet(new Fleet.Settings()), Arrays.asList("a", "b"), TESTERS, slower, 0, () -> ms);
+            s.offer(tests(1200, 1100));
+            NOT_NOW.add("b");
+            check(s.assignNext().get().getTargetNodeId().equals("a"), "the longest goes to the faster one");
+            ms += 1_190_000;
+            NOT_NOW.clear();
+            NOT_NOW.add("a");
+            if (rests) RESTS.add("a");
+            check(s.assignNext().isPresent() == rests, rests ? "nobody waits for a tester that rests" : "in ten seconds the faster one has a place");
+            RESTS.clear();
+            NOT_NOW.clear();
+            s.close();
         }
     }
 

@@ -36,6 +36,9 @@ public final class RunnerOneQueueTest {
             faultsGoBackAtOnce();
             faultsAndKilled();
             faultsWithoutEnd();
+            triesAreKept();
+            nothingBesideTheLastRun();
+            noFloodOfRefusals();
             quietLanes();
             spoilsCases();
             firstFailures();
@@ -151,7 +154,7 @@ public final class RunnerOneQueueTest {
         many.builder.lastMs = 1_000;   // so each request beside the suite stays open for a while
         try {
             whole(many, many.go(), "many faults");
-            check(many.builder.mostSuite.get() == 4, "many faults: three requests beside the suite's at most: " + many.builder.mostSuite);
+            check(many.builder.mostSuite.get() == 3, "many faults: two requests beside the suite's at most: " + many.builder.mostSuite);
         } finally {
             many.stop();
         }
@@ -167,22 +170,118 @@ public final class RunnerOneQueueTest {
         }
     }
 
-    /** Failed cases that take minutes run again beside the suite: one at a time with a few testers, two with eight, each on its own. */
+    /** A fault that comes from the load of the suite, or from a disk that all testers share: the case must not use up its tries before that is over. */
+    private static void triesAreKept() throws Exception {
+        for (String trouble : new String[] {"memory", "disk", "timeout"}) {
+            QahomeRunnerTest.Run r = suite("msg-tries-" + trouble, 5, "storm_01");
+            QahomeRunnerTest.FakeBuilder b = r.builder;
+            r.timing.testerCheckMs = 100;
+            r.timing.slowDiskWaitMs = 30_000;
+            long[] began = new long[1];
+            b.onAccept = () -> {
+                if (began[0] == 0) began[0] = System.currentTimeMillis();
+            };
+            java.util.function.BooleanSupplier on = () -> trouble.equals("memory") ? b.requests.get("req_1").waits() : began[0] == 0 || System.currentTimeMillis() - began[0] < 1_000;
+            if (!trouble.equals("memory")) b.disks = n -> {
+                JSONObject[] d = new JSONObject[5];
+                Arrays.setAll(d, i -> QahomeRunnerTest.disk(on.getAsBoolean(), on.getAsBoolean() ? 900 : 20, ""));
+                return d;
+            };
+            b.entries = e -> {
+                if (!QahomeRunnerTest.name(e.getString("test")).startsWith("storm") || !on.getAsBoolean()) return e;
+                if (trouble.equals("timeout")) return QahomeRunnerTest.slowTimeout(e);
+                JSONObject seen = e.getJSONObject("result").getJSONObject("regression");
+                if (trouble.equals("disk")) seen.put("fault", "the disk hung for 40 s while the case ran").put("diskFault", true);
+                else seen.put("fault", "the kernel killed 1 process(es) for memory while the case ran");
+                return e;
+            };
+            try {
+                whole(r, r.go(), "tries, " + trouble);
+                if (trouble.equals("disk")) check(r.builder.executions.get() == cases(r) + 1, "tries: while every disk is slow it does not run again: " + r.builder.executions + " runs");
+            } finally {
+                r.stop();
+            }
+        }
+    }
+
+    /** The run of a failed case that decides is on a free tester at the suite's end: a case that a fault sends back then goes to another one, or waits. */
+    private static void nothingBesideTheLastRun() throws Exception {
+        QahomeRunnerTest.Run r = suite("msg-last-run", 2);
+        r.builder.plan.clear();
+        r.builder.plan.addAll(Arrays.asList("fail", "fault_01"));
+        r.builder.mayBeEarly = false;
+        r.timing.aloneEarlyMs = 0;
+        r.builder.caseMs = 30;
+        r.builder.aloneMs = 800;
+        r.builder.lastMs = 1_300;
+        try {
+            whole(r, r.go(), "last run");
+        } finally {
+            r.stop();
+        }
+    }
+
+    /** The Builder refuses what comes beside the suite, for as long as that goes on: the suite's results do not make the runner ask at once again. */
+    private static void noFloodOfRefusals() throws Exception {
+        for (boolean taken : new boolean[] {false, true}) {   // or takes it, and it ends with an error at once
+            QahomeRunnerTest.Run r = suite("msg-refusals-" + taken, 3, "fault_01");
+            r.timing.maxPauseMs = 5_000;
+            java.util.concurrent.atomic.AtomicInteger bad = taken ? r.builder.failSuite : r.builder.refuse;
+            r.builder.onAccept = () -> bad.set(1_000_000);
+            r.builder.lastEnds = () -> {
+                bad.set(0);
+                return true;
+            };
+            try {
+                whole(r, r.go(), "refusals");
+                check(r.builder.bodies.size() <= 6, "refusals: " + r.builder.bodies.size() + " requests sent\n" + r.log());
+            } finally {
+                r.stop();
+            }
+        }
+    }
+
+    /** Failed cases that take minutes run again beside the suite: one at a time with a few testers, two with eight where the Builder has one queue, each on its own. */
     private static void quietLanes() throws Exception {
-        for (int testers : new int[] {7, 8}) {
-            QahomeRunnerTest.Run r = suite("msg-lanes" + testers, testers, "flaky_01", "flaky_02", "flaky_03", "flaky_04");
+        for (int testers : new int[] {7, 8, -8}) {
+            boolean oneQueue = testers > 0;
+            testers = Math.abs(testers);
+            QahomeRunnerTest.Run r = suite("msg-lanes" + testers + oneQueue, testers, "flaky_01", "flaky_02", "flaky_03", "flaky_04");
+            r.builder.oneQueue = oneQueue;
             for (int i = 1; i <= 4; i++) r.builder.elapse.put("flaky_0" + i, 200_000L);
             r.timing.aloneEarlyMs = r.cfg.aloneEarlyMinutes * 60_000L;
             r.builder.caseMs = 50;
             r.builder.aloneMs = 600;   // longer than the runner waits for its result
             try {
                 whole(r, r.go(), testers + " testers");
-                check(r.builder.whileSuiteWaits.size() >= 2 && r.builder.mostAlone.get() == (testers == 8 ? 2 : 1), testers + " testers: "
+                check(r.builder.whileSuiteWaits.size() >= 2 && r.builder.mostAlone.get() == (testers == 8 && oneQueue ? 2 : 1), testers + " testers: "
                     + r.builder.mostAlone + " at a time: " + r.builder.whileSuiteWaits + "\n" + r.log());
                 check(r.builder.executions.get() == cases(r) + 4, testers + " testers: " + r.builder.executions + " runs");
             } finally {
                 r.stop();
             }
+        }
+        // The answer to the first repeat's request gets lost, and its tester's disk is slow for a moment: the Builder has it there all the same
+        QahomeRunnerTest.Run lost = suite("msg-lanes-lost", 8, "flaky_01", "flaky_02", "flaky_03", "flaky_04");
+        for (int i = 1; i <= 4; i++) lost.builder.elapse.put("flaky_0" + i, 200_000L);
+        lost.timing.aloneEarlyMs = 120_000L;
+        lost.timing.testerCheckMs = 1;
+        lost.builder.caseMs = 50;
+        lost.builder.aloneMs = 900;
+        lost.builder.onAccept = () -> {
+            if (lost.builder.bodies.size() == 2) lost.builder.loseAnswers.set(1);
+        };
+        lost.builder.disks = n -> {
+            JSONObject[] d = new JSONObject[8];
+            QahomeRunnerTest.FakeBuilder.Req second = lost.builder.requests.get("req_2");
+            int first = second == null ? -1 : second.nodes.get(0).charAt(7) - '1';
+            Arrays.setAll(d, i -> QahomeRunnerTest.disk(i == first && lost.builder.bodies.size() == 2, i == first ? 900 : 20, ""));
+            return d;
+        };
+        try {
+            whole(lost, lost.go(), "lanes, an answer lost");
+        } finally {
+            lost.stop();
         }
     }
 
@@ -256,6 +355,72 @@ public final class RunnerOneQueueTest {
         } finally {
             two.stop();
         }
+        // two requests say it, each with its own figures: one text is enough
+        QahomeRunnerTest.Run twice = suite("msg-spoils-twice", 3, "fault_01");
+        twice.builder.lastMs = 1_000;
+        twice.timing.pollWaitMs = 50;
+        try {
+            twice.builder.spoils = (id, tester) -> {
+                QahomeRunnerTest.FakeBuilder.Req second = twice.builder.requests.get("req_2");
+                return second != null && tester.equals(second.nodes.get(0)) ? id + " saw it: " + why : null;
+            };
+            whole(twice, twice.go(), "spoils, said twice");
+            int lines = twice.log().split(" spoils cases, ", -1).length - 1;
+            check(lines == 1 || lines == 2, "spoils, said twice: " + lines + " lines\n" + twice.log());
+        } finally {
+            twice.stop();
+        }
+        // the Builder begins anew, and what the lost request said of the tester with it
+        QahomeRunnerTest.Run anew = suite("msg-spoils-anew", 2);
+        try {
+            anew.builder.spoils = (id, tester) -> id.equals("req_1") && ONE.equals(tester) ? why : null;
+            anew.builder.interruptAfter.set(30);
+            whole(anew, anew.go(), "spoils, anew");
+            check(anew.builder.bodies.get(anew.builder.bodies.size() - 1).getJSONArray("workerIps").length() == 2 && anew.log().contains("tester " + ONE + " no longer spoils cases"),
+                "spoils, anew: " + anew.builder.bodies.get(anew.builder.bodies.size() - 1) + "\n" + anew.log());
+        } finally {
+            anew.stop();
+        }
+        // killed when the request that said so has ended and another one, which has seen nothing, goes on
+        for (boolean dies : new boolean[] {false, true}) {
+            QahomeRunnerTest.Run after = suite("msg-spoils-after-" + dies, 3, "fault_01", "flaky_01", "flaky_02", "flaky_03", "fail");
+            QahomeRunnerTest.FakeBuilder b = after.builder;
+            String[] ill = new String[1];
+            b.onAccept = () -> {
+                if (b.requests.size() != 2 || ill[0] != null) return;
+                ill[0] = b.requests.get("req_2").nodes.get(0);
+                b.lastMs = 3_000;
+                new Thread(() -> {
+                    try {
+                        Thread.sleep(200);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    b.lastMs = 0;
+                }).start();
+            };
+            b.spoils = (id, tester) -> id.equals("req_1") && tester.equals(ill[0]) ? why : null;
+            after.timing.pollWaitMs = 50;
+            try {
+                if (dies) {
+                    List<String> lines = Files.readAllLines(new File(QahomeRunnerTest.root, "state-msg-spoils-after-false/msg-spoils-after-false/run.jsonl").toPath());
+                    int at = 0;
+                    while (!lines.get(at).contains("\"ended\"") || !lines.get(at).contains("req_1")) at++;
+                    after.timing.crashBeforeEvent = at + 2;
+                    try {
+                        after.go();
+                    } catch (QahomeRunner.Crash c) {
+                        // the next start goes on
+                    }
+                    after.timing.crashBeforeEvent = 0;
+                }
+                whole(after, after.go(), "spoils, after " + dies);
+                check(ill[0] != null && !testersOfRepeats(after).isEmpty() && !testersOfRepeats(after).toString().contains(ill[0]) && !after.log().contains("no longer spoils cases"), "spoils, after " + dies + ": " + ill[0] + ", "
+                    + testersOfRepeats(after) + "\n" + after.log());
+            } finally {
+                after.stop();
+            }
+        }
         // all of them: one is better than none
         QahomeRunnerTest.Run all = suite("msg-spoils-all", 2, "flaky_01", "flaky_02");
         try {
@@ -289,6 +454,9 @@ public final class RunnerOneQueueTest {
                     // a full disk cut a line, and another build type has its own history
                     Files.write(new File(history, "first_failures.jsonl").toPath(), ("{\"run\":\"cut\n" + new JSONObject().put("run", "debug-1").put("type", "debug")
                         .put("cases", new JSONArray().put(a)) + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
+                }
+                if (i == 9) {   // cut at the file's end: only that line is lost
+                    Files.write(new File(history, "first_failures.jsonl").toPath(), "{\"run\":\"cut".getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
                 }
                 if (i == 12) {
                     check(text.contains("\nFailed first, passed alone: 2 case(s)\n  " + a + ": in 3 of the last 5 run(s), 0 of the 7 before; MORE OFTEN THAN BEFORE: a race in the server looks like this\n  "

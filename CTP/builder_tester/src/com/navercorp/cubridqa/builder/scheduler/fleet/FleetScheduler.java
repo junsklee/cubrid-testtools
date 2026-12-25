@@ -38,6 +38,9 @@ public final class FleetScheduler extends SchedulerService {
         /** Whether it takes one more case of this request now: a slot is free, it does not rest, no other tester goes before it. */
         boolean takes(String tester);
 
+        /** Whether it takes none of this request for a longer time, however much room it has. */
+        boolean rests(String tester);
+
         /** At most this many tests at once there for now; negative: no limit of its own. */
         int limit(String tester);
     }
@@ -64,7 +67,7 @@ public final class FleetScheduler extends SchedulerService {
     /**
      * @param fleet         the books all requests of the Builder share
      * @param maxPerTester  at most this many of the request's cases on one tester; 0: as many as it takes
-     * @param clock         milliseconds
+     * @param clock         milliseconds since some moment; it never goes back
      */
     public FleetScheduler(Fleet fleet, List<String> nodes, Testers testers, CaseTimes times, int maxPerTester, LongSupplier clock) {
         super(null, null, null);
@@ -122,10 +125,10 @@ public final class FleetScheduler extends SchedulerService {
             if (queue == null || queue.waiting() == 0) return Optional.empty();
             Map<String, Boolean> healthy = refresh();
             long ms = clock.getAsLong();
-            Predicate<String> takes = t -> healthy.get(t) && refusedUntil.getOrDefault(t, 0L) <= ms && testers.takes(t);
+            Predicate<String> takes = t -> healthy.get(t) && refusedUntil.getOrDefault(t, Long.MIN_VALUE) <= ms && testers.takes(t);
             FleetQueue.Choice c = null;
             try {
-                if (!plain) c = queue.next(now(), takes);
+                if (!plain) c = queue.next(now(), t -> healthy.get(t) && !testers.rests(t), takes);
             } catch (RuntimeException e) {
                 LOG.log(Level.SEVERE, "The rule for who gets which case failed; the rest go to the testers one after the other", e);
                 plain = true;

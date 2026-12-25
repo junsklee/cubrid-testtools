@@ -318,6 +318,7 @@ abstract class BuilderRun {
                 patience.passed(now(), waitingForDisk != 0 ? Patience.Builder.HELD : Patience.Builder.IDLE);
             }
             budget();
+            if (lastTesters == 0) lookAtTesters();   // what was read changes who is usable
             submit();
             for (Judge.Phase phase : new Judge.Phase[] {Judge.Phase.SUITE, Judge.Phase.ALONE}) {
                 if (patience.over(phase) && state.phases().get(phase) > 0) giveUp(phase);
@@ -383,6 +384,11 @@ abstract class BuilderRun {
             }
         }
         taken.put(task, testersOf(phase, p));
+        if (p.testers != null && p.testers.length() > 0) {   // known also after a restart, or when the answer to the submission got lost
+            List<String> names = new ArrayList<>();
+            for (int i = 0; i < p.testers.length(); i++) names.add(p.testers.getJSONObject(i).optString("node"));
+            asked.put(task, names);
+        }
         for (int i = 0; phase == Judge.Phase.SUITE && p.testers != null && i < p.testers.length(); i++) {
             JSONObject t = p.testers.optJSONObject(i);
             if (t == null) continue;
@@ -394,6 +400,9 @@ abstract class BuilderRun {
             asked.remove(task);
             suiteOn.remove(task);
             String how = p.end != null ? p.end.optString("end", p.state) : p.state;
+            if (!"done".equals(how)) {   // the Builder began anew: nobody else would take back what this request said of a tester
+                for (String t : new ArrayList<>(spoiled.keySet())) if (task.equals(spoiledBy.get(t))) spoils(task, t, "");
+            }
             String message = p.end != null ? p.end.optString("message", p.message) : p.message;
             apply(used(phase, new JSONObject().put("e", "ended").put("taskId", task).put("state", how).put("message", message)));
             log("request " + task + " (" + phase + ") ended " + how + (message.isEmpty() ? "" : ": " + message)
@@ -404,6 +413,7 @@ abstract class BuilderRun {
             }
             if (!beside) patience.ended(now(), phase, useful);
             else if (!useful) patience.vain(now(), phase);
+            if (!useful) backLater(phase);
         } else if (!beside && patience.silentMs() > timing.stuckMs && !stuck.contains(task)) {
             log("request " + task + " gave no result for " + minutes(patience.silentMs()) + ": cancelling it");
             if (cancel(task)) stuck.add(task);
@@ -419,6 +429,8 @@ abstract class BuilderRun {
             spoiledBy.remove(tester);
             log("tester " + tester + " no longer spoils cases");
         } else {
+            String by = spoiledBy.get(tester);
+            if (by != null && !by.equals(task) && state.following().containsKey(by)) return;   // one says it already
             spoiledBy.put(tester, task);
             if (why.equals(spoiled.put(tester, why))) return;
             log("tester " + tester + " spoils cases, nothing runs again there: " + why);
@@ -591,19 +603,20 @@ abstract class BuilderRun {
      * A failed case that runs again while the suite still has cases for every tester; null: none. One that takes minutes would else
      * begin when the suite is through, and at the end the run would wait for it alone: for 15 to 17 of 74 to 82 minutes on 25 December.
      * Its tester takes only a few tests meanwhile, as in every run alone, and so there is one such request at a time, two from
-     * {@link #TWO_QUIET} testers on. The run that can make the case a failure never comes this early: until the suite ends, its load
+     * {@link #TWO_QUIET} testers on where the Builder has one queue. The run that can make the case a failure never comes this early: until the suite ends, its load
      * is on the storage that the testers may share.
      */
     private String early() {
         if (timing.aloneEarlyMs <= 0 || timing.aloneBudgetMs == 0 || state.budgetOver() || !suiteRuns() || patience.pausing(now(), Judge.Phase.ALONE)) return null;
-        if (open(Judge.Phase.ALONE).size() >= (usable.size() < TWO_QUIET ? 1 : 2)) return null;
+        if (open(Judge.Phase.ALONE).size() >= (builder.oneQueue && usable.size() >= TWO_QUIET ? 2 : 1)) return null;
         for (String t : state.longFailed(timing.aloneEarlyMs)) {
             if (!quietTester(t).isEmpty()) return t;
         }
         return null;
     }
 
-    private static final int TWO_QUIET = 8, BACK_AT_ONCE = 3;
+    private static final int TWO_QUIET = 8, BACK_AT_ONCE = 2;
+    private long backNotBefore;
 
     private List<String> open(Judge.Phase phase) {
         List<String> tasks = new ArrayList<>(state.following().keySet());
@@ -615,10 +628,37 @@ abstract class BuilderRun {
      * The cases of the suite that need a run although a request is open, most of them because a system fault sent them back. A Builder
      * with one queue gives them their place among the others, the long ones first; sent at the suite's end, the run would wait for
      * them. Without that queue they would wait at a tester. A few such requests at a time: where every case meets a fault, there is no end.
+     *
+     * <p>Once for each case, and never after a timeout: the load that brought the fault is still there, and a case has only so many
+     * tries. The others are for the time after the suite, when a slow disk is waited for.
      */
     private List<String> back() {
-        if (!builder.oneQueue || patience.pausing(now(), Judge.Phase.SUITE) || open(Judge.Phase.SUITE).size() > BACK_AT_ONCE) return Collections.emptyList();
-        return state.nextBatch(Judge.Phase.SUITE, usable, slowDisks, true);
+        List<String> on = backOn();
+        if (on.isEmpty() || now() < backNotBefore || patience.pausing(now(), Judge.Phase.SUITE) || open(Judge.Phase.SUITE).size() > BACK_AT_ONCE) return Collections.emptyList();
+        List<String> cases = new ArrayList<>(state.nextBatch(Judge.Phase.SUITE, on, slowDisks, true));
+        cases.removeIf(t -> state.state(t).faults() > 1 || state.state(t).timeouts > 0);
+        return cases;
+    }
+
+    /** The testers for {@link #back}: none with a slow disk, and none where a failed case runs alone. */
+    private List<String> backOn() {
+        if (!builder.oneQueue) return Collections.emptyList();
+        return notAlone(new ArrayList<>(usable));
+    }
+
+    /** Those of these testers with a quick disk where no failed case runs alone; none as long as nobody knows where one does. */
+    private List<String> notAlone(List<String> on) {
+        on.removeAll(slowDisks);
+        for (String task : open(Judge.Phase.ALONE)) {
+            if (!asked.containsKey(task)) return Collections.emptyList();
+            on.removeAll(asked.get(task));
+        }
+        return on;
+    }
+
+    /** A request brought nothing. What the others of the suite give meanwhile must not make the next one follow at once. */
+    private void backLater(Judge.Phase phase) {
+        if (phase == Judge.Phase.SUITE) backNotBefore = now() + timing.maxPauseMs / 5;
     }
 
     /**
@@ -627,12 +667,7 @@ abstract class BuilderRun {
      */
     private List<String> quietTester(String test) {
         if (usable.size() < 2) return Collections.emptyList();
-        List<String> on = state.testersFor(Collections.singletonList(test), usable, slowDisks);
-        on.removeAll(slowDisks);
-        for (String task : open(Judge.Phase.ALONE)) {   // each has its own; after a restart nobody knows which
-            if (!asked.containsKey(task)) return Collections.emptyList();
-            on.removeAll(asked.get(task));
-        }
+        List<String> on = notAlone(state.testersFor(Collections.singletonList(test), usable, slowDisks));   // each has its own
         if (on.size() > 1) on.remove(state.state(test).lastFailureNode);
         return on.stream().min(Comparator.comparingInt(this::suiteCases)).map(Collections::singletonList)
             .orElse(Collections.emptyList());
@@ -706,7 +741,7 @@ abstract class BuilderRun {
                     cases = back();
                     if (!cases.isEmpty()) {
                         phase = Judge.Phase.SUITE;
-                        free = usable;
+                        free = backOn();
                     }
                 }
                 if (cases.isEmpty()) {
@@ -724,7 +759,7 @@ abstract class BuilderRun {
             // free still: what is open gets nothing new. After a restart it takes a look at every request to know
             free = freeTesters();
             if (free.isEmpty() && early(state.pending())) free = quietTester(state.pending().cases.get(0));
-            if (free.isEmpty() && builder.oneQueue && state.pending().phase == Judge.Phase.SUITE) free = usable;
+            if (free.isEmpty() && state.pending().phase == Judge.Phase.SUITE) free = backOn();
             if (free.isEmpty()) return;
         }
         RunState.Submission s = state.pending();
@@ -750,6 +785,7 @@ abstract class BuilderRun {
                 if (!lookAtTesters()) {
                     if (state.following().isEmpty()) patience.ended(now(), s.phase, false);
                     else patience.vain(now(), s.phase);   // the time without a result is that of the open ones
+                    backLater(s.phase);
                 }
             }
             return;
@@ -851,6 +887,7 @@ abstract class BuilderRun {
             take(warnings, e.getJSONObject("warnings"));
             take(excluded, e.getJSONObject("leftOut"));
             if (e.has("spoiled")) take(spoiled, e.getJSONObject("spoiled"));
+            if (e.has("spoiledBy")) take(spoiledBy, e.getJSONObject("spoiledBy"));
             return;
         }
         if (!RunState.isStateEvent(e)) {
@@ -1070,7 +1107,7 @@ abstract class BuilderRun {
         if (!warned.equals(warnings) || !bad.keySet().equals(excluded.keySet())) {
             // For the run's comment and report: a later start may have only rows or the import left, and asks no tester
             append(new JSONObject().put("e", "testers").put("warnings", new JSONObject(warned)).put("leftOut", new JSONObject(bad))
-                .put("spoiled", new JSONObject(spoiled)));
+                .put("spoiled", new JSONObject(spoiled)).put("spoiledBy", new JSONObject(spoiledBy)));
         }
         if (!ok.equals(usable) || !bad.equals(excluded)) {
             log("testers: " + (ok.isEmpty() ? "none usable" : "using " + ok) + (bad.isEmpty() ? "" : "; left out: " + bad));

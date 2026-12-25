@@ -116,11 +116,15 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
   more. The Builder runs `max_concurrent_requests` of the regression's at once, and what is over that waits in its
   queue.
 - **Back into the queue.** Where the Builder has one queue for its testers (`oneQueue` in `/testers`, `regression_scheduling=fleet`), the
-  cases that a system fault sent back go there at once, in a request beside the suite's (at most three such at a time), without the tester
-  that had the fault. They get their place among the cases that still wait, the long ones first. Without that queue they would wait at one
-  tester while others are free, so they wait for a free tester or the suite's end.
+  cases that a system fault sent back go there at once, in a request beside the suite's (at most two such at a time), without the tester
+  that had the fault, those with a slow disk and those where a failed case runs alone. They get their place among the cases that still wait,
+  the long ones first. Once for each case, and not after a timeout: the load that brought the fault is still there, and the other tries are for
+  the time after the suite, when a slow disk is waited for. A request that brought nothing is followed by the next one after a minute at the
+  earliest. Without that queue they would wait at one tester while others are free, so they wait for a free tester or the suite's end. A run has
+  up to five requests at the Builder then, so `max_concurrent_requests` should be five for each run at a time.
 - **A tester that spoils cases** (section "Rest" of the Builder) gets no further request as long as the Builder says so, or, when the suite is
-  through, to the run's end: a failed case that ran on it three times would be recorded as a failure. The last usable tester is never left out. The
+  through, to the run's end: a failed case that ran on it three times would be recorded as a failure. When the Builder was restarted, what it said
+  is forgotten. The last usable tester is never left out. The
   report names it with the numbers.
 - **The suite first.** On testers that are not free, failed cases run alone when no case of the suite is left.
   One exception: a failed case that took `alone_early_minutes` (2) or longer runs again while the suite does, one such case
@@ -324,8 +328,8 @@ scores testers like for any other request, sends cases until the slots are taken
 that has no room for them while another one is idle.
 
 - **Which case.** The longest first, by its time on the tester where it ends soonest. A tester gets a case only when the case ends
-  there before the suite is expected to end, with a reserve for a slower tester, or when no other tester would end it earlier, a full one
-  after its next case included. So a slow tester gets what it finishes in time, the longest cases go to the fast ones, and nobody
+  there before the suite is expected to end, with a reserve for a slower tester, or when no other tester would end it earlier; one that is
+  full, or has no memory for it, counts from the end of its next case on, one that rests or is not healthy not at all. So a slow tester gets what it finishes in time, the longest cases go to the fast ones, and nobody
   waits for a slow tester at the end. Of cases about equally long a tester gets the one it loses least with. The expected end is
   computed again for every choice: the work that waits (also in other regression requests) over the places, over the CPUs and over the storage, the
   longest waiting case, and the running ones. A single tester gets the longest first, as far as its CPUs and its memory allow.
@@ -337,9 +341,10 @@ that has no room for them while another one is idle.
   memory than any tester has free, one tester keeps the room for it.
 - **Start at once or refuse.** A case comes to the tester with `startWithinMs` (2,000). When it cannot start in that time, because
   the disk is busy or the memory guard holds new cases, the tester answers `rejected` with `noRoom`, what kept it. The case waits again and goes to
-  another tester; this one is asked again when one of its cases has ended, or after 10 s. A refusal is no fault and no result. While only
+  another tester; this one is asked again when one of its cases has ended, or after 10 s. A refusal is no fault and no result. Because the last
+  case can come back, too, `/results` says for five seconds after it went out that one still waits. While only
   cases run that came this way, the tester does not count reservations of its own, for the Builder has counted; its circuit breaker, its
-  memory guard and its look at the disk hold as ever. A tester of an older version lets the case wait.
+  memory guard and its look at the disk hold as ever. The Builder's books for other requests (`scheduling_slot_accounting`) have no part in it. A tester of an older version lets the case wait.
 - **Learning.** During a run the Builder compares what cases took with what it expected, per tester, apart for cases that compute and cases that wait. A
   tester that is slower than its kind gets less from then on. One of a kind nobody has measured gets only cases it has time for even
   if it were four times slower, until it has run cases for three minutes; when nobody is known, all begin with the shortest cases.
@@ -349,8 +354,8 @@ that has no room for them while another one is idle.
 
 **The profile** (`regression_profile_file`, one compressed JSON file of the Builder, about 0.4 MB) has for each build type, case and kind of
 tester how long the case took, its CPU time and its memory. A kind is the CPU's name, the number of CPUs and the memory (`host.kind` in `/health`), so
-a new tester of a known kind is known at once. The newest run counts a third; a repeat that had its tester nearly to itself does not count, and a failed run only as long as there is no
-better one. A case that a kind never had is converted from another one's figures by the median of the cases both had, apart for computing and
+a new tester of a known kind is known at once. The newest run counts a third; a repeat that had its tester nearly to itself does not count, and a failed run only until
+one has passed. The testers say what a case took in their answer (`executionMetrics`, `used` in `/results`). A case that a kind never had is converted from another one's figures by the median of the cases both had, apart for computing and
 waiting; a case nobody had counts as a long one. The Builder writes it in both settings, so it is there on the day the new one is switched on.
 
 ### Tester

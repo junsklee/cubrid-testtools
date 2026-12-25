@@ -5115,16 +5115,18 @@ public class BuilderTask {
     }
 
     /**
-     * What a case took goes into the profile. Not from a repeat, which had its tester nearly to itself; and a failed run may have ended
-     * early or late, so it counts only as long as there is nothing better.
+     * What a case took goes into the profile. Not from a repeat, which had its tester nearly to itself.
      */
     private void learn(CaseProfile profile, String buildType, String test, NodeSnapshot tester, JSONObject result) {
-        JSONObject used = result.getJSONObject(RegressionOptions.FIELD).optJSONObject("used");
-        if (used == null || tester == null || regression.options.alone()) return;
-        String type = CaseProfile.type(buildType), kind = tester.getMachineKind();
-        if (!"pass".equals(result.optString("status")) && profile.has(type, test, kind)) return;
-        profile.ran(type, test, kind, used.optLong("ms"), used.optDouble("cpuPct", -1), used.optDouble("meanMb", -1), used.optDouble("peakMb", -1), System.currentTimeMillis());
-        if (testsCompleted.get() % 200 == 199) profile.save();
+        try {
+            JSONObject used = result.getJSONObject(RegressionOptions.FIELD).optJSONObject("used");
+            if (used == null || tester == null || regression.options.alone()) return;
+            profile.ran(CaseProfile.type(buildType), test, tester.getMachineKind(), "pass".equals(result.optString("status")), used.optLong("ms"),
+                used.optDouble("cpuPct", -1), used.optDouble("meanMb", -1), used.optDouble("peakMb", -1), System.currentTimeMillis());
+            if (testsCompleted.get() % 200 == 199) profile.save();
+        } catch (RuntimeException e) {
+            taskLogger.log(Level.WARNING, "What " + test + " took is not kept; its result is", e);
+        }
     }
 
     /**
@@ -5207,11 +5209,17 @@ public class BuilderTask {
                 }
 
                 @Override
+                public boolean rests(String node) {
+                    long now = System.currentTimeMillis();
+                    return regression.rests(node, now) || regression.leftToQuicker(node, schedulerNodes, slowDisk, now);
+                }
+
+                @Override
                 public int limit(String node) {
                     return testerLimits.quietLimit(node);
                 }
             }, caseProfile.view(CaseProfile.type(buildType), regression.options::knownMs), regression.options.maxPerTester,
-                System::currentTimeMillis);
+                () -> System.nanoTime() / 1_000_000);   // the wall clock can jump
 
         cluster.useNodes(schedulerNodes);
         if (regression != null && regression.options.testerMaxTests > 0) {
@@ -5404,7 +5412,7 @@ public class BuilderTask {
                 return;
             }
             scheduler.offer(testInstances);
-            if (regression != null) regression.offered(testInstances.size(), schedulerNodes);
+            if (regression != null) regression.offered(testInstances.size(), schedulerNodes, fleet == null ? 0 : REGRESSION_START_WITHIN_MS + 3_000L);
 
             // This request runs at most as many tests at once as its testers' peak limits add up to;
             // how many it actually gets is its fair share of the slots (SlotArbiter)
@@ -5463,8 +5471,8 @@ public class BuilderTask {
                 } finally {
                     if (!refused) testsCompleted.incrementAndGet();
                     RequestContext.clear();
-                    // scheduling_slot_accounting=exact: its reservation is free from now on
-                    nodeDirectory.recordCompletion(a.getTargetNodeId(), a.getTest(), released);
+                    // scheduling_slot_accounting=exact: its reservation is free from now on. The fleet has books of its own and never took one here
+                    if (fleet == null) nodeDirectory.recordCompletion(a.getTargetNodeId(), a.getTest(), released);
                 }
             }, (unplaced, reason) -> {
                 if (regression != null) {

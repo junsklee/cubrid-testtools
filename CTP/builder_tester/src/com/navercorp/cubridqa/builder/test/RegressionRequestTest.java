@@ -60,7 +60,7 @@ public class RegressionRequestTest {
             RegressionRequest r = new RegressionRequest("free", RegressionOptions.of(request()), j, 5 * MIN, 0);
             r.started();
             check(!r.results(0, 0, 1000).has("waiting"), "nothing is known before the cases are ready to go");
-            r.offered(3, Arrays.asList("a", "b", "c"));
+            r.offered(3, Arrays.asList("a", "b", "c"), 0);
             check(free(r).equals("3 {a=0, b=0, c=0}"), "all wait: " + free(r));
             int first = r.sent("a");
             int second = r.sent("b");
@@ -72,6 +72,20 @@ public class RegressionRequestTest {
             check(free(r).equals("0 {a=0, b=1, c=0}"), "a system fault is an end too, for the case does not come back by itself: " + free(r));
             r.finished("b", "t3", third, noAnswer(), 3);
             check(free(r).equals("0 {a=0, b=1, c=0}"), "a tester that gave no answer may have the case still: " + free(r));
+        }
+        // The testers may refuse a case: the last one is not at its tester for good until that time is over
+        try (ResultJournal j = ResultJournal.open(dir.resolve("refusable.jsonl").toFile())) {
+            RegressionRequest r = new RegressionRequest("refusable", RegressionOptions.of(request()), j, 5 * MIN, 0);
+            r.started();
+            r.offered(1, Arrays.asList("a", "b"), 300);
+            r.sent("a");
+            check(free(r).equals("1 {a=1, b=0}"), "it may come back: " + free(r));
+            r.refused("a");
+            check(free(r).equals("1 {a=0, b=0}"), "it came back: " + free(r));
+            r.sent("b");
+            check(free(r).equals("1 {a=0, b=1}"), "it may come back again: " + free(r));
+            Thread.sleep(400);
+            check(free(r).equals("0 {a=0, b=1}"), "now it stays there: " + free(r));
         }
     }
 

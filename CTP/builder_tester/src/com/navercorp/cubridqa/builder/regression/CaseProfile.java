@@ -45,6 +45,7 @@ public final class CaseProfile {
 
     /** What one kind of tester says of a case. */
     static final class Figures {
+        /** Those that passed. */
         int runs;
         double ms;
         /** CPU time in it, and the memory; negative: never measured (a short case can end between two samples). */
@@ -122,15 +123,18 @@ public final class CaseProfile {
     // ------------------------------------------------------------------ writing
 
     /**
-     * A case has run to its end on a tester of this kind.
+     * A case has run to its end on a tester of this kind. One that failed may have ended early or late: its figures stand only until
+     * the first run that passes.
      *
      * @param cpuPercent average CPU use (100: one CPU); like the memory in MB negative when it was not measured
      */
-    public synchronized void ran(String type, String test, String kind, long ms, double cpuPercent, double meanMb, double peakMb, long now) {
+    public synchronized void ran(String type, String test, String kind, boolean passed, long ms, double cpuPercent, double meanMb, double peakMb, long now) {
         if (ms <= 0 || kind == null || kind.isEmpty()) return;
         Figures f = of(type, test).kinds.computeIfAbsent(kind, k -> new Figures());
-        f.runs++;
-        double newest = Math.max(NEWEST, 1.0 / f.runs);
+        if (f.runs == 0) f.cpuMs = f.meanMb = f.peakMb = -1;
+        else if (!passed) return;
+        if (passed) f.runs++;
+        double newest = Math.max(NEWEST, 1.0 / Math.max(1, f.runs));
         f.ms += (ms - f.ms) * newest;
         if (cpuPercent >= 0) f.cpuMs = f.cpuMs < 0 ? ms * cpuPercent / 100 : f.cpuMs + (ms * cpuPercent / 100 - f.cpuMs) * newest;
         if (meanMb > 0) f.meanMb = f.meanMb < 0 ? meanMb : f.meanMb + (meanMb - f.meanMb) * newest;
@@ -152,14 +156,15 @@ public final class CaseProfile {
 
     /** Writes the file when something changed since the last time. */
     public void save() {
-        JSONObject all;
-        long now;
-        synchronized (this) {
-            if (file == null || changes == saved) return;
-            now = changes;
-            all = toJson();
-        }
-        synchronized (file) {
+        if (file == null) return;
+        synchronized (file) {                                 // the copy too: else an older one could be written after a newer one
+            JSONObject all;
+            long now;
+            synchronized (this) {
+                if (changes == saved) return;
+                now = changes;
+                all = toJson();
+            }
             Path part = file.resolveSibling(file.getFileName() + ".part");
             try {
                 if (file.getParent() != null) Files.createDirectories(file.getParent());
@@ -168,7 +173,7 @@ public final class CaseProfile {
                 }
                 Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 synchronized (this) {
-                    saved = Math.max(saved, now);
+                    saved = now;
                 }
             } catch (IOException | RuntimeException e) {
                 LOG.warning("The regression's profile cannot be written to " + file + ": " + e.getMessage());

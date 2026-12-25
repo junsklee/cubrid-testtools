@@ -45,6 +45,9 @@ public class FleetQueueTest {
         learnsSpeed();
         cpusAndMemory();
         roomForTheLongOne();
+        noMemoryOnTheFasterOne();
+        testerThatRests();
+        roomOfAnotherRequest();
         storage();
         ownLimit();
         twoRequests();
@@ -371,6 +374,58 @@ public class FleetQueueTest {
         check(w.queue.next(60, t -> true) != null, "the long one starts");
         w.queue.started(0, "t", 60);
         check(small.next(61, t -> true) != null, "then the small ones go on beside it");
+    }
+
+    private static void noMemoryOnTheFasterOne() {
+        // Long cases of which only one fits into a tester's memory: the one that is a little slower takes some, for the other has no room for long
+        for (double slower : new double[] {1.04, 1.06, 1.15}) {
+            World w = new World();
+            w.tester("fast", "F", 8, 14500, 12, "");
+            w.tester("slow", "S", 8, 14500, 12, "");
+            for (int i = 0; i < 4; i++) {
+                w.add("F", new FleetCase(1200, 20, 8000, 9500, 0, true));
+                w.add("S", new FleetCase(1200 * slower, 20, 8000, 9500, 0, true));
+            }
+            w.ready();
+            check(w.run(0) <= 2 * 1200 * slower + 60, "two on each: " + slower + " times slower, over after " + w.now);
+        }
+    }
+
+    private static void testerThatRests() {
+        for (String state : new String[] {"full", "rests"}) {
+            World w = new World();
+            w.tester("fast", "F", 8, 16000, 12, "");
+            w.tester("slow", "S", 8, 16000, 12, "");
+            w.cases("F", 60, 1200, 1100);
+            w.cases("S", 72, 1440, 1320);
+            w.queue.started(0, "fast", 0);
+            FleetQueue.Choice c = w.queue.next(0, t -> !state.equals("rests") || t.equals("slow"), t -> t.equals("slow"));
+            if (state.equals("full")) check(c == null, "the faster tester has a place in a minute");
+            else check(c != null && c.tester.equals("slow") && c.id == 1, "nobody waits for one that rests or is gone, though a case still runs there");
+        }
+    }
+
+    private static void roomOfAnotherRequest() {
+        // The first request keeps the room on b for its big case; then b is no tester for it any more. The other one must get b
+        World w = new World();
+        w.tester("a", "K", 8, 14500, 12, "");
+        w.tester("b", "K", 8, 14500, 12, "");
+        w.add("K", new FleetCase(3000, 20, 9000, 9500, 0, true));
+        w.add("K", new FleetCase(3000, 20, 9000, 9500, 0, true));
+        w.add("K", new FleetCase(300, 20, 9000, 9500, 0, true));
+        w.add("K", new FleetCase(60, 5, 300, 400, 0, true));
+        w.add("K", new FleetCase(60, 5, 300, 400, 0, true));
+        w.count = 5;
+        FleetQueue big = new FleetQueue(w.fleet, w.testers.keySet(), Arrays.asList("0", "1"), w, 1), other = new FleetQueue(w.fleet, w.testers.keySet(), Arrays.asList("2", "3", "4"), w);
+        other.started(0, "b", 0);
+        FleetQueue.Choice c = big.next(0, t -> true);
+        check(c.tester.equals("a"), "a has the room");
+        big.started(c.id, "a", 0);
+        check(big.next(0, t -> true) == null, "b has not");
+        other.finished(0, "b", 250);
+        check(other.next(250, t -> t.equals("b")) == null, "it is kept for the big one");
+        check(big.next(251, t -> !t.equals("b"), t -> false) == null, "b is too slow for a run alone now");
+        check(other.next(251, t -> t.equals("b")) != null, "nobody keeps it any more");
     }
 
     private static void storage() {

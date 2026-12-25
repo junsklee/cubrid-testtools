@@ -200,20 +200,23 @@ public final class FleetQueue {
     /**
      * The next case and its tester, or null when nothing may start now. The caller sends it there and says so with {@link #started}.
      *
-     * @param usable whether a tester takes cases at all now (it is healthy, has a free slot, does not rest)
+     * @param here   whether a tester is there for these cases: it is healthy and does not rest. One that is not counts for nothing, also
+     *               while cases still run there
+     * @param usable whether it takes a case now. One that is there and does not is full
      */
-    public Choice next(double now, Predicate<String> usable) {
+    public Choice next(double now, Predicate<String> here, Predicate<String> usable) {
         if (waitingCount == 0) return null;
         Fleet.Settings set = fleet.settings;
         List<Fleet.Node> there = new ArrayList<>(), free = new ArrayList<>();
         for (String t : testers) {
             Fleet.Node n = fleet.nodes.get(t);
-            if (n == null) continue;
+            if (n == null || !here.test(t)) continue;
             boolean takes = usable.test(t);
-            if (!takes && n.running.isEmpty()) continue;     // not there, or it rests: nobody waits for it
+            if (!takes && n.running.isEmpty()) continue;     // nobody knows when it will: nobody waits for it
             there.add(n);
             if (takes && free(n) >= .5) free.add(n);
         }
+        if (keptCase >= 0 && (!waiting[keptCase] || there.stream().noneMatch(n -> n.name.equals(keptOn)))) keptCase = -1;
         if (free.isEmpty()) return null;
         oneKind = true;
         for (Fleet.Node n : there) oneKind &= n.machine.kind.equals(there.get(0).machine.kind);
@@ -246,12 +249,11 @@ public final class FleetQueue {
         Seen[] fullSeen = new Seen[soon.length];
         for (int q = 0; q < soon.length; q++) {
             fullSeen[q] = seen(full.get(q));
-            double least = NEVER;
-            for (Fleet.Running r : full.get(q).running) least = Math.min(least, r.remaining(full.get(q), now));
-            soon[q] = least;
+            soon[q] = nextEnd(full.get(q), now);
         }
 
-        double[] here = new double[f];
+        double[] takes = new double[f], room = new double[f];
+        for (int a = 0; a < f; a++) room[a] = nextEnd(free.get(a), now);
         int at = -1;
         double longest = 0, bestLoss = NEVER;
         List<double[]> alike = new ArrayList<>();             // the cases about as long as the first one that may start there: id, loss
@@ -260,18 +262,22 @@ public final class FleetQueue {
             double best = shortest[id];
             if (at >= 0 && (best < set.alike * longest || alike.size() >= set.alikeMost)) break;
             double least = NEVER;
-            for (int a = 0; a < f; a++) least = Math.min(least, here[a] = expected(freeSeen[a], id));
-            double other = least;                             // when it would end on the best tester, a full one after its next case ended
+            for (int a = 0; a < f; a++) {
+                takes[a] = expected(freeSeen[a], id);
+                if (takes[a] < least) least = Math.min(least, takes[a] + (memoryFor(free.get(a), freeSeen[a], id) ? 0 : room[a]));
+            }
+            double other = least;                             // when it would end on the best tester: one without room for it has some after its next case
             for (int q = 0; q < soon.length; q++) other = Math.min(other, soon[q] + expected(fullSeen[q], id));
             boolean decides = now + best >= end - .1 * (end - now);
             int chosen = -1;
             double chosenCost = NEVER;
             for (int a = at >= 0 ? at : 0; a < (at >= 0 ? at + 1 : f); a++) {
                 Fleet.Node n = free.get(a);
-                double careful = here[a] * (1 + freeSeen[a].doubt) * (here[a] > 1.2 * best ? set.slowerReserve : 1);
-                if (now + careful > end && !(known[a] && here[a] <= other * 1.05)) continue;
-                if (!mayStart(n, freeSeen[a], id, here[a], inUse[a], used[a], limit[a], decides, now)) continue;
-                double cost = here[a] * (1 + set.crowd * n.busy());
+                double careful = takes[a] * (1 + freeSeen[a].doubt) * (takes[a] > 1.2 * best ? set.slowerReserve : 1);
+                boolean kept = id == keptCase && n.name.equals(keptOn);
+                if (now + careful > end && !kept && !(known[a] && takes[a] <= other * 1.05)) continue;
+                if (!mayStart(n, freeSeen[a], id, takes[a], inUse[a], used[a], limit[a], decides, now)) continue;
+                double cost = takes[a] * (1 + set.crowd * n.busy());
                 if (cost < chosenCost) {
                     chosenCost = cost;
                     chosen = a;
@@ -282,7 +288,7 @@ public final class FleetQueue {
                 at = chosen;
                 longest = best;
             }
-            double loss = here[at] / best;
+            double loss = takes[at] / best;
             bestLoss = Math.min(bestLoss, loss);
             alike.add(new double[] {id, loss});
         }
@@ -307,12 +313,29 @@ public final class FleetQueue {
         for (FleetQueue q : fleet.queues) {                   // room kept for a case, ours or another request's
             if (q.keptCase >= 0 && n.name.equals(q.keptOn) && !(q == this && id == keptCase) && now + takes > q.keptUntil) return false;
         }
+        if (!memoryFor(n, s, id)) return false;
         if (!set.budgets || n.running.isEmpty()) return true;
-        FleetCase c = s.cases[id];
-        if (!fleet.fits(n, c.meanMb, c.peakMb - c.meanMb)) return false;
         if (decides) return true;                             // the end of the suite waits for it: the other budgets do not hold it back
         if (storageUsed + storagePart[id] > storageLimit && storagePart[id] >= .1) return false;
         return cpusInUse + cpus(s, id, takes) <= n.machine.cpus * set.cpuShare;
+    }
+
+    /** The same when every tester that takes none is only full. */
+    public Choice next(double now, Predicate<String> usable) {
+        return next(now, t -> true, usable);
+    }
+
+    /** Whether the memory is enough for one more; one case alone always starts. */
+    private boolean memoryFor(Fleet.Node n, Seen s, int id) {
+        FleetCase c = s.cases[id];
+        return !fleet.settings.budgets || n.running.isEmpty() || fleet.fits(n, c.meanMb, c.peakMb - c.meanMb);
+    }
+
+    /** In how many seconds the next of its cases is expected to end. */
+    private static double nextEnd(Fleet.Node n, double now) {
+        double least = NEVER;
+        for (Fleet.Running r : n.running) least = Math.min(least, r.remaining(n, now));
+        return least;
     }
 
     /** Whether a tester may get long cases: its speed is known well enough, or there is no other kind to keep them for. */
@@ -396,7 +419,6 @@ public final class FleetQueue {
      * room for it, and starts only what is over before the room is there.
      */
     private void keepRoom(List<Fleet.Node> there, double now, double end) {
-        if (keptCase >= 0 && (!waiting[keptCase] || there.stream().noneMatch(n -> n.name.equals(keptOn)))) keptCase = -1;
         if (keptCase >= 0 || !fleet.settings.keepRoom || !fleet.settings.budgets) return;
         for (int i = 0; i < order.length; i++) {
             int id = order[i];

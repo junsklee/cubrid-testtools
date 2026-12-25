@@ -7,8 +7,12 @@ import com.navercorp.cubridqa.builder.regression.RegressionOptions;
 import com.navercorp.cubridqa.builder.regression.RegressionRequest;
 import com.navercorp.cubridqa.builder.regression.ResultJournal;
 import com.navercorp.cubridqa.builder.scheduler.ClusterScheduler;
+import com.navercorp.cubridqa.builder.scheduler.NodeDirectory;
 import com.navercorp.cubridqa.builder.scheduler.fleet.FleetCase;
 import com.navercorp.cubridqa.builder.tester.SafeIo;
+import com.navercorp.cubridqa.builder.tester.TestOrchestrator;
+import com.navercorp.cubridqa.builder.tester.TestResult;
+import com.navercorp.cubridqa.builder.tester.stats.TestExecutionMetrics;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.json.JSONArray;
@@ -57,6 +61,7 @@ public class FleetDispatchTest {
             illTester(fast, twin);
             olderTester(fast);
             switchedOff(fast);
+            exactAccounting(fast);
         } finally {
             fast.server.stop(0);
             slow.server.stop(0);
@@ -102,10 +107,10 @@ public class FleetDispatchTest {
     private static void goesWhereItIsFast(Tester fast, Tester slow) throws Exception {
         CaseProfile p = ClusterScheduler.get(config).profile();
         for (int i = 1; i <= 120; i++) {
-            p.ran("debug", name(1000 + i), fast.kind, 30_000, 90, 300, 500, 1);
-            p.ran("debug", name(1000 + i), slow.kind, 90_000, 90, 300, 500, 1);
+            p.ran("debug", name(1000 + i), fast.kind, true, 30_000, 90, 300, 500, 1);
+            p.ran("debug", name(1000 + i), slow.kind, true, 90_000, 90, 300, 500, 1);
         }
-        p.ran("debug", name(1200), fast.kind, 600_000, 90, 300, 500, 1);
+        p.ran("debug", name(1200), fast.kind, true, 600_000, 90, 300, 500, 1);
         fast.places = 1;
         slow.places = 1;
         fast.holdMs = 100;
@@ -165,6 +170,21 @@ public class FleetDispatchTest {
         check(all.entries.length() == 2, "a tester that says neither its kind nor what cases used runs them too");
         check(!ClusterScheduler.get(config).profile().has("debug", name(21), ""), "and nothing is learnt");
         fast.old = false;
+    }
+
+    /** The other scheduler's books get no credit for a case that they never had: a tester would look emptier than it is. */
+    private static void exactAccounting(Tester fast) throws Exception {
+        Field f = NodeDirectory.class.getDeclaredField("recentCompletions");
+        f.setAccessible(true);
+        for (Config c : new Config[] {config, config("")}) {
+            NodeDirectory all = ClusterScheduler.get(c).directory();
+            ((Map<?, ?>) f.get(all)).clear();
+            boolean before = all.isExactAccounting();
+            all.setExactAccounting(true);
+            send(c, new JSONObject(), new int[] {41, 42}, fast);
+            all.setExactAccounting(before);
+            check(((Map<?, ?>) f.get(all)).isEmpty() == (c == config), "ended cases in the other scheduler's books: " + ((Map<?, ?>) f.get(all)).size());
+        }
     }
 
     private static void switchedOff(Tester fast) throws Exception {
@@ -275,11 +295,10 @@ public class FleetDispatchTest {
                 } catch (InterruptedException e) {
                     return;
                 }
-                JSONObject a = new JSONObject().put("status", verdict).put("regression", new JSONObject().put("caseRan", true).put("fault", "").put("result", "x-1 : OK"));
-                if (!old) {
-                    a.put("executionMetrics", new JSONObject().put("duration_ms", (long) (c * 1000 * this.factor)).put("cpu_pct_mean", 50).put("mem_mb_mean", 300).put("mem_mb_peak", 500));
-                }
-                answer(ex, 200, a);
+                TestResult.Builder r = TestResult.builder().testName(name(c)).status(verdict)
+                    .regression(new JSONObject().put("caseRan", true).put("fault", "").put("result", "x-1 : OK"));
+                if (!old) r.executionMetrics(TestExecutionMetrics.builder().durationMs((long) (c * 1000 * this.factor)).cpuPctMean(50).memMbMean(300).memMbPeak(500).build());
+                answer(ex, 200, TestOrchestrator.convertToJSONObject(r.build()));
             });
             server.setExecutor(Executors.newCachedThreadPool(r -> {
                 Thread t = new Thread(r, "tester " + number);

@@ -1118,6 +1118,17 @@ public class TestOrchestrator {
         }
         if (result.getRegression() != null) {
             json.put("regression", result.getRegression());
+            // What the case took: the Builder's profile learns from it (BuilderTask.learn)
+            TestExecutionMetrics took = result.getExecutionMetrics();
+            if (took != null) {
+                JSONObject figures = new JSONObject().put("duration_ms", took.getDurationMs());
+                figure(figures, "cpu_pct_mean", took.getCpuPctMean());
+                figure(figures, "mem_mb_mean", took.getMemMbMean());
+                figure(figures, "mem_mb_peak", took.getMemMbPeak());
+                figure(figures, "bytes_read_mb", took.getBytesReadMb());
+                figure(figures, "bytes_write_mb", took.getBytesWriteMb());
+                json.put("executionMetrics", figures);
+            }
         }
         
         // Add single log file path for backward compatibility
@@ -1144,6 +1155,11 @@ public class TestOrchestrator {
         }
 
         return json;
+    }
+
+    /** JSON has no NaN: such a figure is left out, for it must not cost the answer. */
+    private static void figure(JSONObject to, String name, double value) {
+        if (!Double.isNaN(value) && !Double.isInfinite(value)) to.put(name, value);
     }
 
     private boolean isDockerAvailable() {

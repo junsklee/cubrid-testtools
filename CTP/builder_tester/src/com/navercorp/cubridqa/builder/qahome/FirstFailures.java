@@ -82,8 +82,10 @@ final class FirstFailures {
     static void keep(File stateRoot, String run, String buildType, String build, Collection<String> cases) throws IOException {
         File file = new File(stateRoot, FILE);
         String key = "\"run\":" + JSONObject.quote(run);
-        if (file.isFile() && new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).contains(key)) return;
+        String before = file.isFile() ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "";
+        if (before.contains(key)) return;
         JSONObject line = new JSONObject().put("run", run).put("type", buildType).put("build", build).put("cases", new JSONArray(cases));
-        Files.write(file.toPath(), (line + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        String cut = before.isEmpty() || before.endsWith("\n") ? "" : "\n";   // a line that a full disk cut must not take this one with it
+        Files.write(file.toPath(), (cut + line + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 }

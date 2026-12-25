@@ -13,6 +13,7 @@ import com.navercorp.cubridqa.builder.regression.RegressionScript;
 import com.navercorp.cubridqa.builder.tester.SafeIo;
 import com.navercorp.cubridqa.builder.tester.TestOrchestrator;
 import com.navercorp.cubridqa.builder.tester.TestResult;
+import com.navercorp.cubridqa.builder.tester.stats.TestExecutionMetrics;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
@@ -436,6 +437,17 @@ public class RegressionTesterTest {
         check(reply.getJSONObject("regression").getString("result").equals("x : NOK\n"), "the reply has the answer");
         check(!TestOrchestrator.convertToJSONObject(TestResult.builder().testName("t").status("pass").build()).has("regression"),
             "other replies are as before");
+
+        // ... and what the case took, for the Builder's profile
+        TestResult.Builder run = TestResult.builder().testName("t").status("pass").regression(failed.toJson());
+        JSONObject took = TestOrchestrator.convertToJSONObject(run.executionMetrics(TestExecutionMetrics.builder().durationMs(1234)
+            .cpuPctMean(50).memMbMean(300).memMbPeak(500).bytesReadMb(7).bytesWriteMb(8).build()).build()).getJSONObject("executionMetrics");
+        check(took.getLong("duration_ms") == 1234 && took.getDouble("cpu_pct_mean") == 50 && took.getDouble("mem_mb_mean") == 300
+            && took.getDouble("mem_mb_peak") == 500 && took.getDouble("bytes_read_mb") == 7 && took.getDouble("bytes_write_mb") == 8, "what it took: " + took);
+        reply = TestOrchestrator.convertToJSONObject(run.executionMetrics(TestExecutionMetrics.builder().durationMs(1234)
+            .cpuPctMean(Double.NaN).memMbMean(300).memMbPeak(Double.POSITIVE_INFINITY).build()).build());
+        check(reply.getJSONObject("executionMetrics").getDouble("mem_mb_mean") == 300 && !reply.getJSONObject("executionMetrics").has("cpu_pct_mean")
+            && !reply.toString().contains("mem_mb_peak"), "a figure that is no number does not cost the answer: " + reply);
     }
 
     // ------------------------------------------------------------------ the tester's queue
