@@ -905,6 +905,11 @@ public class QahomeRunnerTest {
         return new JSONObject().put("ok", problem.isEmpty()).put("problem", problem).put("slow", slow).put("syncMs", ms).put("pausedMs", slow ? 60_000 : 0);
     }
 
+    /** Too slow for a run alone, but not for a suite. */
+    private static JSONObject slowForAlone(long ms) {
+        return disk(false, ms, "").put("slowForAlone", true);
+    }
+
     /** A slow disk is a warning, and failed cases run alone elsewhere, or later; a disk that hangs leaves the tester out. */
     static void slowDisks() throws Exception {
         Run r = new Run("msg-slowdisk-one", new Properties());
@@ -919,6 +924,20 @@ public class QahomeRunnerTest {
             check(r.report().contains("Disk of 10.0.0.1:8090: slow at 1 of 1 looks; a synced 4 KB write took at most 900 ms")
                 && r.report().contains("Disk of 10.0.0.2:8090: slow at 0 of 1 looks; a synced 4 KB write took at most 9 ms (median of 2 min)\n"),
                 "one slow disk: the report: " + r.report());
+        } finally {
+            r.stop();
+        }
+
+        r = new Run("msg-slowdisk-alone", new Properties());
+        try {
+            r.builder.disks = n -> new JSONObject[] {disk(false, 9, "").put("slowForAlone", false), slowForAlone(840)};
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "too slow for a run alone: the same rows: " + r.items());
+            for (JSONObject b : r.builder.bodies) {
+                if (!b.getJSONArray("tests").toString().contains("flaky") || b == r.builder.bodies.get(0)) continue;
+                check("[\"10.0.0.1:8090\"]".equals(b.getJSONArray("workerIps").toString()), "too slow for a run alone: on the other tester: " + b.getJSONArray("workerIps"));
+            }
+            check(r.log().contains("tester 10.0.0.2:8090: its disk is too slow for a run alone (a synced 4 KB write takes 840 ms)")
+                && r.report().contains("Disk of 10.0.0.2:8090: slow at 0 of 1 looks"), "too slow for a run alone: the log says so, the suite was not held: " + r.report());
         } finally {
             r.stop();
         }

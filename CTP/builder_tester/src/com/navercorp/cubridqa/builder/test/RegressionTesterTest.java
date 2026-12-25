@@ -223,7 +223,7 @@ public class RegressionTesterTest {
         check(RegressionHealth.vmstatOomKills() >= -1, "vmstat read");
 
         // The longest wait for the disk while the case ran, from the tester's probe
-        DiskProbe probe = new DiskProbe(n -> sleep(n == 1 ? 300 : 1), "/work", 1, 200, 10_000, 4, 0, System::nanoTime);
+        DiskProbe probe = new DiskProbe(n -> sleep(n == 1 ? 300 : 1), "/work", 1, 200, 10_000, 4, 200, 0, System::nanoTime);
         probe.probe();
         RegressionHealth waits = new RegressionHealth(Collections.emptyList(), 20, () -> -1, probe);
         waits.start();
@@ -317,7 +317,26 @@ public class RegressionTesterTest {
         stalled.passed = true;
         check(stalled.fault() == null, "a pass counts");
         stalled.passed = false;
-        stalled.diskStallMs = 0;
+        // the failure of a run alone is recorded: a shorter wait excuses it, but nothing else
+        stalled.diskStallMs = 60_000;
+        check(stalled.fault() == null, "42 s beside a case of a suite: its failure counts, and it runs again alone");
+        stalled.diskAloneStallMs = 10_000;
+        check("the disk hung while the case ran alone (a synced 4 KB write took 42 s), and it failed".equals(stalled.fault()), "a failure alone: " + stalled.fault());
+        stalled.passed = true;
+        check(stalled.fault() == null, "a pass alone counts");
+        stalled.passed = false;
+        stalled.coresFound = 1;
+        check(stalled.fault() == null, "a crash alone counts");
+        stalled.coresFound = 0;
+        stalled.timedOut = true;
+        check(stalled.fault() == null, "42 s in an hour say nothing about a timeout");
+        stalled.timedOut = false;
+        stalled.diskSyncMaxMs = 9_999;
+        check(stalled.fault() == null, "nor less than 10 s about a failure");
+        stalled.diskStallMs = 5_000;
+        check("the disk hung while the case ran (a synced 4 KB write took 9 s), and it failed".equals(stalled.fault()),
+            "a lower limit for all cases holds alone too: " + stalled.fault());
+        stalled.diskStallMs = stalled.diskAloneStallMs = 0;
         check(stalled.fault() == null, "no probe, no such fault");
 
         RegressionAnswer noStart = new RegressionAnswer();

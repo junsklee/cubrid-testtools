@@ -165,7 +165,7 @@ public final class RegressionExecutor {
         this.disk = config.getRegressionDiskProbeSeconds() == 0 ? null
             : new DiskProbe(Paths.get(config.getWorkDir(), ".disk_probe_" + config.getTesterPort()), config.getRegressionDiskProbeSeconds() * 1000L,
                 config.getRegressionDiskSlowMs(), config.getRegressionDiskStallMs(), config.getRegressionDiskSlowMinCases(),
-                config.getRegressionDiskAloneWaitMinutes() * 60_000L);
+                config.getRegressionDiskAloneSlowMs(), config.getRegressionDiskAloneWaitMinutes() * 60_000L);
         lookAtDisk();
     }
 
@@ -743,6 +743,7 @@ public final class RegressionExecutor {
         a.diskFreeMinMb = health.diskFreeMinMb();
         a.diskFreeMinPath = health.diskFreeMinPath();
         a.diskSyncMaxMs = health.diskSyncMaxMs();
+        a.diskAloneStallMs = opts.optBoolean("alone") ? config.getRegressionDiskAloneStallMs() : 0;
         a.refusedWrites = scratch == null ? 0 : Math.max(0, ShellScratch.refusedWrites(scratchRoot) - Math.max(0, refusedBefore));
         // The host's count includes kills in the container's memory cgroup
         a.oomKills = Math.max(health.hostOomKills(), counters[0]);

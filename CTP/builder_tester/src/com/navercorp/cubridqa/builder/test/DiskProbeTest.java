@@ -16,11 +16,12 @@ public class DiskProbeTest {
     private static Runnable during;
 
     public static void main(String[] args) throws Exception {
-        DiskProbe p = new DiskProbe(n -> {
+        DiskProbe.Write write = n -> {
             now += takes * 1_000_000L;
             if (during != null) during.run();
             if (fails != null) throw new IOException(fails);
-        }, "/work", 10_000, 200, 10_000, 4, 30 * 60_000L, () -> now);
+        };
+        DiskProbe p = new DiskProbe(write, "/work", 10_000, 200, 10_000, 4, 500, 30 * 60_000L, () -> now);
 
         check(p.problem() == null && !p.slow() && p.medianMs() == -1 && !p.holds(99, "t", false), "before the first writes: nothing is known, nothing waits");
         probes(p, 5, 12, 7);
@@ -78,15 +79,43 @@ public class DiskProbeTest {
         probes(p, 1);
         check(p.problem() == null, "until one goes through");
 
+        // a limit of its own for the runs alone, far below that for a suite
+        DiskProbe two = new DiskProbe(write, "/work", 10_000, 10_000, 60_000, 4, 500, 30 * 60_000L, () -> now);
+        probes(two, 499, 499, 499, 499, 499, 499);
+        check(!two.slowForAlone() && !two.holds(0, "a", true) && !two.health().getBoolean("slowForAlone"), "499 ms: a case starts alone");
+        probes(two, 840, 1_930, 840, 1_930, 840, 1_930, 840);
+        check(two.holds(0, "a", true) && !two.holds(28, "t", false), "a night of 840 to 1,930 ms: a case that runs alone waits, those of a suite do not: " + two.health());
+        check(two.health().getBoolean("slowForAlone") && !two.health().getBoolean("slow"), "/health says so: " + two.health());
+        probes(two, 600, 600, 600, 600, 600, 600, 600);
+        check(two.holds(0, "a", true) && two.health().getLong("pauses") == 1 && two.health().getLong("pausedMs") > 70_000, "600 ms: the same pause still: " + two.health());
+        now += 30L * 60_000_000_000L;
+        check(!two.holds(0, "a", true) && !two.holds(28, "t", false), "after 30 min it starts all the same");
+        paused = two.health().getLong("pausedMs");
+        now += 60_000_000_000L;
+        check(paused > 30 * 60_000L && two.health().getLong("pausedMs") == paused, "nobody waits any more, slow as it is: " + two.health());
+        probes(two, 20, 20, 20, 20, 20, 20, 20, 840, 840, 840, 840, 840, 840, 840);
+        check(two.holds(0, "a", true), "fast for a while: the 30 min start anew");
+        probes(two, 20, 20, 20, 20, 20, 20, 20);
+        paused = two.health().getLong("pausedMs");
+        now += 60_000_000_000L;
+        check(!two.holds(0, "a", true) && two.health().getLong("pausedMs") == paused, "fast again: the pause is over: " + two.health());
+        probes(two, 12_000, 12_000, 12_000, 12_000, 12_000, 12_000, 12_000);
+        check(two.holds(4, "t", false) && !two.holds(3, "t", false) && two.holds(0, "a", true), "12 s: both wait: " + two.health());
+        probes(two, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000, 2_000);
+        paused = two.health().getLong("pausedMs");
+        now += 60_000_000_000L;
+        check(!two.holds(28, "t", false) && two.health().getLong("pausedMs") == paused, "2 s: over for a suite: " + two.health());
+        check(two.holds(0, "a", true) && two.health().getLong("pauses") == 4, "a case that runs alone waits on: " + two.health());
+
         Path dir = Files.createTempDirectory("disk_probe_test");
         try {
             Path file = dir.resolve(".disk_probe_1");
-            DiskProbe real = new DiskProbe(file, 1, 200, 10_000, 4, 0);
+            DiskProbe real = new DiskProbe(file, 1, 200, 10_000, 4, 200, 0);
             real.start();
             for (int i = 0; i < 1000 && real.medianMs() < 0; i++) Thread.sleep(10);
             JSONObject h = real.health();
             check(h.getBoolean("ok") && h.getLong("syncMs") >= 0 && Files.size(file) <= 16 * 4096, "on this disk: " + h + ", " + Files.size(file) + " bytes");
-            DiskProbe gone = new DiskProbe(dir.resolve("not/there"), 1, 200, 10_000, 4, 0);
+            DiskProbe gone = new DiskProbe(dir.resolve("not/there"), 1, 200, 10_000, 4, 200, 0);
             gone.probe();
             check(gone.problem() != null && !gone.health().getBoolean("ok"), "no such directory: " + gone.problem());
         } finally {

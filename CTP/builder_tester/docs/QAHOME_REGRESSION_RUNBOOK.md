@@ -794,7 +794,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `earlier run ...: ...` | Tidying up did not work; the text says why. Often a file that somebody put into the directory | Remove that file |
 | `testers: using ...; left out: ...`, `testers: none usable; left out: ...` | The testers of this run | Left out: 7.2 |
 | `tester ...: core files are not found there ...` | As in the report | 3.2, step 5 |
-| `tester ...: its disk is slow (a synced 4 KB write takes N ms)`, `... fast enough again ...` | Normal is 5 to 60 ms, and 1 to 9 s while the longest cases write. Slow is `regression_disk_slow_ms` and more, 10000 in `qahome/conf` | Often: tell the owner of the storage |
+| `tester ...: its disk is too slow for a run alone (a synced 4 KB write takes N ms)`, `... fast enough again ...` | Normal is 5 to 60 ms, up to 300 with many cases, and 1 to 9 s while the longest cases write. From 500 ms on (`regression_disk_alone_slow_ms`) failed cases do not run alone there, or wait; the cases of the suite go on | Most of the night: tell the owner of the storage |
 | `waiting for a usable tester: ...` | 120 minutes, then the runner stops and is started again (1.3) | 7.2 |
 | `waiting for the other testers: ...` | 10 minutes at most, then the run starts without them | 7.2 |
 | `waiting for the package: ...` | `HTTP 404`: ten minutes, then the run ends (1.5). Else 120 minutes, then as above | 7.6 |
@@ -862,7 +862,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `the RAM device under the case's files refused N write(s) while it ran` | Only with `scratch=tester`: the device was at its memory limit. The case ran again on the disk, and so does every later one until the device under `shell_scratch_dir` is made anew (`bench/host-settings.sh zram-revert`, then `zram-apply`, as root, when nothing runs) |
 | `the kernel killed N process(es) for memory while the case ran` | The machine ran out of memory. This counts every container on it, not only ours. Fewer cases at once (6.6), and look who else runs there |
 | `the container hit its process limit N time(s)` | Always the same case: tell its author |
-| `the disk hung while the case ran (a synced 4 KB write took N s), and it failed` (or `timed out`) | The storage stood still for a minute or longer: tell its owner |
+| `the disk hung while the case ran (a synced 4 KB write took N s), and it failed` (or `timed out`) | The storage stood still for a minute or longer (`ran alone`: 10 s or longer): tell its owner |
 | `the case did not start: ...`, `Docker is not available on this tester` | Mostly Docker's own text follows. `systemctl status docker` on the tester |
 | `this tester does not run regression cases (no Docker, or VM mode)` | Take it out of `testers=` (6.5) |
 | `the container ended while the case ran` | Somebody removed the container, or Docker was restarted |
@@ -915,7 +915,7 @@ Tester, `bin/tester_output.log`:
 | Line | Meaning |
 |---|---|
 | `Failed to start tester: Missing required configuration: ...`, `... Directory does not exist: shell_tc_dir = ...` | It did not start. Repair its settings file |
-| `[DiskProbe] the disk is slow: ...`, `... is fast again after N s: ...` | No new regression case starts while the disk is slow and 4 tests run. A failed case that runs alone waits up to 30 minutes |
+| `[DiskProbe] the disk is slow: ...`, `... is fast again after N s: ...`, `... starts all the same after N s: ...` | `limit 10000`: no new regression case starts while 4 tests run. `limit 500`: a failed case that runs alone waits, up to 30 minutes |
 | `Removed N regression container(s) an earlier run of this tester left behind`, `Removed the work directories of N case(s) an earlier run of this tester left behind: ...` | Tidying up after the tester or its machine died. The second line names the cases that ran then. Again and again: 7.9 |
 | `Could not remove container ...`, `Could not remove the regression containers left behind: ...`, `Could not end the timed-out case in ...` | Docker is in trouble: `systemctl status docker`, `df -h`. The tester tries again every 10 minutes |
 | `Crash archive ... deleted: older than 15 days`, `... deleted: free disk space is N MB` | Old archives go. The second one: the disk is getting full (6.9) |

@@ -1122,7 +1122,7 @@ public class BuilderConfig {
 
     /**
      * regression_disk_probe_seconds: how often the tester times a synced 4 KB write to its work directory
-     * (regression.DiskProbe; 10 by default, 0: never). The next four settings use the times.
+     * (regression.DiskProbe; 10 by default, 0: never). The next six settings use the times.
      */
     public int getRegressionDiskProbeSeconds() {
         return intProperty("regression_disk_probe_seconds", 10, 0, 3600);
@@ -1141,9 +1141,14 @@ public class BuilderConfig {
     }
 
     /**
-     * regression_disk_alone_wait_minutes: on such a slow disk a failed case that runs once more, alone, waits until it is
-     * fast again, however few tests run, but not longer than this after the disk turned slow (30 by default).
+     * regression_disk_alone_slow_ms: the same median from which on a failed case that runs once more, alone, waits until the
+     * disk is fast again, however few tests run (500 by default, never more than regression_disk_slow_ms).
      */
+    public int getRegressionDiskAloneSlowMs() {
+        return intProperty("regression_disk_alone_slow_ms", 500, 1, 3_600_000);
+    }
+
+    /** regression_disk_alone_wait_minutes: it waits no longer than this after the disk turned slow (30 by default). */
     public int getRegressionDiskAloneWaitMinutes() {
         return intProperty("regression_disk_alone_wait_minutes", 30, 0, 24 * 60);
     }
@@ -1154,6 +1159,14 @@ public class BuilderConfig {
      */
     public int getRegressionDiskStallMs() {
         return intProperty("regression_disk_stall_ms", 60_000, 100, 3_600_000);
+    }
+
+    /**
+     * regression_disk_alone_stall_ms: for a case that failed while it ran alone, a write that waited this long is enough
+     * (10 s by default), because that failure would be recorded.
+     */
+    public int getRegressionDiskAloneStallMs() {
+        return intProperty("regression_disk_alone_stall_ms", 10_000, 100, 3_600_000);
     }
 
     /**

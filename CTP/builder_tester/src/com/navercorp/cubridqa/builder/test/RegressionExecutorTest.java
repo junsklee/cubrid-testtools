@@ -9,6 +9,7 @@ import com.navercorp.cubridqa.builder.exec.DockerCtl;
 import com.navercorp.cubridqa.builder.exec.MemoryEviction;
 import com.navercorp.cubridqa.builder.exec.RegressionExecutor;
 import com.navercorp.cubridqa.builder.git.ShellTcSync;
+import com.navercorp.cubridqa.builder.regression.DiskProbe;
 import com.navercorp.cubridqa.builder.regression.SharedCtp;
 import com.navercorp.cubridqa.builder.tester.SafeIo;
 import com.navercorp.cubridqa.builder.tester.TestOrchestrator;
@@ -68,6 +69,7 @@ public class RegressionExecutorTest {
             noDocker(root.resolve("nodocker"));
             clientGone(root.resolve("client"));
             filesInRam(root.resolve("ram"));
+            diskHangs(root.resolve("diskhangs"));
             unreadable(root.resolve("unreadable"));
             dockerHangs(root.resolve("hangs"));
             notRemoved(root.resolve("notremoved"));
@@ -625,6 +627,20 @@ public class RegressionExecutorTest {
         return new JSONObject(text(dir.resolve("answer"))).getJSONObject("regression");
     }
 
+    /** What the tester's disk did while a case ran is in its answer; half a second excuses the failure of a run alone here. */
+    private static void diskHangs(Path dir) throws Exception {
+        stage(dir, "say START; echo 'x-1 : NOK' > $W/regression/result; sleep 1; say END 0; say DONE\n");
+        write(dir.resolve("tester.conf"), text(dir.resolve("tester.conf")) + "regression_disk_alone_stall_ms=500\n");
+        for (String alone : new String[] {"false", "true"}) {
+            write(dir.resolve("alone"), alone);
+            check(run("diskhangs", dir) == 0, "the answer");
+            JSONObject seen = new JSONObject(text(dir.resolve("answer"))).getJSONObject("regression");
+            check(seen.getJSONObject("health").getLong("diskSyncMaxMs") >= 1000, "how long a write waited: " + seen.getJSONObject("health"));
+            check(seen.getString("fault").startsWith("the disk hung while the case ran alone (") == Boolean.parseBoolean(alone)
+                && seen.getString("fault").isEmpty() != Boolean.parseBoolean(alone), "alone " + alone + ": " + seen.getString("fault"));
+        }
+    }
+
     /** A result that cannot be read is no blank one. */
     private static void unreadable(Path dir) throws Exception {
         stage(dir, "say START; mkdir $W/regression/result; say END 0; say DONE\n");
@@ -822,6 +838,21 @@ public class RegressionExecutorTest {
                     if (t.getName().equals("regression-health") && t.isAlive()) t.join(1000);
                     if (t.getName().equals("regression-health") && t.isAlive()) throw new AssertionError("its health thread goes on");
                 }
+                break;
+            }
+            case "diskhangs": {
+                RegressionExecutor e = executor(dir, () -> { });
+                DiskProbe hangs = new DiskProbe(n -> {
+                    try { Thread.sleep(600_000); } catch (InterruptedException x) { throw new IOException(x); }
+                }, "/work", 10_000, 10_000, 60_000, 4, 500, 0, System::nanoTime);
+                hangs.start();
+                java.lang.reflect.Field disk = RegressionExecutor.class.getDeclaredField("disk");
+                disk.setAccessible(true);
+                disk.set(e, hangs);
+                JSONObject r = request();
+                r.getJSONObject("regression").put("alone", Boolean.parseBoolean(text(dir.resolve("alone"))));
+                TestResult answer = e.execute(new TestRequest(r), Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
+                write(dir.resolve("answer"), TestOrchestrator.convertToJSONObject(answer).toString());
                 break;
             }
             case "stuck":

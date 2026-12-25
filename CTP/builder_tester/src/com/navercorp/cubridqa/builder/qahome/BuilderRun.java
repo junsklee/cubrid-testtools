@@ -128,6 +128,7 @@ abstract class BuilderRun {
     private final Set<String> seenUsable = new HashSet<>();
     private int mostTesters = 1;
     private long lastTesters;
+    /** Testers whose disk is too slow for a run alone. */
     private final Set<String> slowDisks = new HashSet<>();
     private long waitingForDisk;
     private long waitedForDisk;
@@ -542,8 +543,10 @@ abstract class BuilderRun {
         d[2] = Math.max(d[2], median);
         if (paused < d[4]) d[3] = 0;   // the tester started anew
         d[4] = paused;
-        if (slow ? slowDisks.add(tester) : slowDisks.remove(tester)) {
-            log("tester " + tester + ": its disk is " + (slow ? "slow" : "fast enough again") + " (a synced 4 KB write takes " + median + " ms)");
+        boolean slowForAlone = disk.optBoolean("slowForAlone", slow);   // an older tester has one limit
+        if (slowForAlone ? slowDisks.add(tester) : slowDisks.remove(tester)) {
+            log("tester " + tester + ": its disk is " + (slowForAlone ? "too slow for a run alone" : "fast enough again")
+                + " (a synced 4 KB write takes " + median + " ms)");
         }
     }
 

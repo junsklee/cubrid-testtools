@@ -180,7 +180,8 @@ runs again. The time limit of a case is the VMs' as well, 60 minutes.
 - the kernel killed a process for memory (`oom_kill` in `/proc/vmstat` or the container's cgroup);
 - the container hit its process limit;
 - the disk hung: a synced 4 KB write waited `regression_disk_stall_ms` (60 s) or longer. This one excuses only a
-  failure or timeout without a crash; a pass stays a pass.
+  failure or timeout without a crash; a pass stays a pass. For a case that failed while it ran alone,
+  `regression_disk_alone_stall_ms` (10 s) is enough: that failure would be final.
 
 **A crash on an unhealthy host** is run again, although cases with cores are otherwise never re-run: a
 full disk makes the server abort, and that is not a product failure. The archive is kept and the run's
@@ -342,7 +343,10 @@ fault** in the answer, and the runner sends the case elsewhere.
   - Median of the last 12 at `regression_disk_slow_ms` (10 s) or more: the disk is *slow*. No new regression case starts
     while 4 or more tests run; tests of others do not wait behind it. Lower limits cost time and spared no failure: 200 ms
     took 37 of the 141 minutes of the first full run on func45, and with 1 s only 9 to 16 of 24 cases ran in the first
-    quarter of an hour of a debug run at night. Cases beside slow and beside fast writes failed as rarely and took as long.
+    quarter of an hour of a debug run at night. Cases beside slow and beside fast writes failed as rarely.
+  - A run alone decides about its case, so it waits from `regression_disk_alone_slow_ms` (0.5 s) on, however few tests run,
+    but not longer than `regression_disk_alone_wait_minutes` (30) after the disk turned slow. By day the median is 5 ms
+    beside one case and 0.1 to 0.3 s beside 24. In a night when it was 0.8 to 1.9 s, cases took 1.25 to 1.4 times as long.
   - One write waiting `regression_disk_stall_ms` (60 s) or more: the disk *hangs*. The tester is unusable meanwhile, and
     section 4 applies to the cases that ran.
 - **Memory.** Regression cases take part in the tester's memory eviction (`shell_evict_mem_avail_floor_mb`):
@@ -395,12 +399,12 @@ The answer, in the field `regression` of the tester's result:
 its host, section 8), whether `kernel.core_pattern` leaves core files where CTP's check finds them (`cores.ok`,
 `cores.problem`), whether crash archives can be kept and how many there are (`crashes.ok`, `crashes.problem`,
 `archives`, `mb`, `freeMb`), the free space of its work directory, and the disk's speed (`disk`: `ok`, `problem`,
-`slow`, `syncMs`, `syncMaxMs`, `pauses`, `pausedMs`). An answer waits for neither the disk nor Docker: it gives what the
+`slow`, `slowForAlone`, `syncMs`, `syncMaxMs`, `pauses`, `pausedMs`). An answer waits for neither the disk nor Docker: it gives what the
 last look found, at the free space and the crash archives every 5 seconds, at the images and packages every 30. While the
 disk hangs, `disk` says so. `GET /alive` answers only `startedAt`, when the tester's process started: the Builder asks it
 whether the tester is still there (section 3, `TesterWatch`).
 The runner asks before a run starts and every 5 minutes. A tester with `diskOk` false gets no cases. Failed
-cases run alone only on testers whose disk is not slow; when all are slow they wait, at most 30 minutes in
+cases run alone only on testers whose disk is not too slow for that (`slowForAlone`); when all are, they wait, at most 30 minutes in
 all, and no longer when three quarters of their patience are gone (section 3). The report says how each disk did.
 
 The settings are described in `conf/tester.conf` (keys `regression_*`).
@@ -614,7 +618,7 @@ Everything stays on the disk; no RAM disk (`scratch=disk`), except in comparison
 | A case is ended and run again under | 7,168 MB | 3,072 MB |
 | No new case under | 40 GB of free disk | 40 GB |
 | Old crash archives go under | 60 GB of free disk | 60 GB |
-| The disk counts as slow from | 10 s for a synced 4 KB write | 10 s |
+| The disk counts as slow from | 10 s for a synced 4 KB write, 0.5 s for a run alone | The same |
 
 All testers name the same test image by its content (`docker_test_image=cubridci/cubridci@sha256:...`): the tag moves, and
 every start of a tester pulls it. A case's answer names its image, and the run's report says when they differ.

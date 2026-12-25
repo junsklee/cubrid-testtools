@@ -18,9 +18,9 @@ import java.util.logging.Logger;
  * <ul>
  * <li>{@link #problem}: a write that fails, or waits for {@code stallMs} or longer. The tester is not usable then.
  * <li>{@link #holds}: the median of the last {@link #KEPT} times is {@code slowMs} or more. The tester then starts no
- *     new regression case while {@code floor} tests run: fewer cases at once each get more of a slow disk. A failed
- *     case that runs once more, alone, waits until the disk is fast again, but not longer than {@code aloneWaitMs}
- *     after it turned slow: its failure would be recorded.
+ *     new regression case while {@code floor} tests run: fewer cases at once each get more of a slow disk. For a failed
+ *     case that runs once more, alone, {@code aloneSlowMs} is too slow already, for its next failure is recorded: it
+ *     waits until the disk is fast again, but not longer than {@code aloneWaitMs} after it turned slow.
  * <li>{@link #maxMsSince}: the longest wait while a case ran. A failure during a stall says nothing about the product.
  * </ul>
  */
@@ -41,6 +41,7 @@ public final class DiskProbe {
     private final long slowMs;
     private final long stallMs;
     private final int floor;
+    private final long aloneSlowMs;
     private final long aloneWaitMs;
     private final LongSupplier nanos;
 
@@ -53,22 +54,27 @@ public final class DiskProbe {
     /** A period in which cases had to wait: from the first that did until the disk is fast again. */
     private boolean paused;
     private long pausedSince;
+    /** The limit of the case that had to wait first. */
+    private long pauseLimitMs;
+    /** Too slow for a run alone, and since when. */
     private boolean wasSlow;
     private long slowSince;
     private long pauses;
     private long pausedMs;
 
-    public DiskProbe(Path file, long intervalMs, long slowMs, long stallMs, int floor, long aloneWaitMs) {
-        this(n -> writeSynced(file, n), String.valueOf(file.getParent()), intervalMs, slowMs, stallMs, floor, aloneWaitMs, System::nanoTime);
+    public DiskProbe(Path file, long intervalMs, long slowMs, long stallMs, int floor, long aloneSlowMs, long aloneWaitMs) {
+        this(n -> writeSynced(file, n), String.valueOf(file.getParent()), intervalMs, slowMs, stallMs, floor, aloneSlowMs, aloneWaitMs, System::nanoTime);
     }
 
-    public DiskProbe(Write write, String where, long intervalMs, long slowMs, long stallMs, int floor, long aloneWaitMs, LongSupplier nanos) {
+    public DiskProbe(Write write, String where, long intervalMs, long slowMs, long stallMs, int floor, long aloneSlowMs, long aloneWaitMs,
+                     LongSupplier nanos) {
         this.write = write;
         this.where = where;
         this.intervalMs = intervalMs;
         this.slowMs = slowMs;
         this.stallMs = stallMs;
         this.floor = Math.max(1, floor);
+        this.aloneSlowMs = Math.min(slowMs, aloneSlowMs);   // what is too slow for a suite is too slow for a run alone
         this.aloneWaitMs = aloneWaitMs;
         this.nanos = nanos;
     }
@@ -122,13 +128,14 @@ public final class DiskProbe {
                 while (times.size() > KEPT) times.removeFirst();
             }
             noteSlow();
-            if (paused && !slow()) {
-                paused = false;
-                pausedMs += (end - pausedSince) / 1_000_000L;
-                LOG.warning("[DiskProbe] the disk is fast again after " + (end - pausedSince) / 1_000_000_000L + " s: a synced 4 KB write takes "
-                    + medianMs() + " ms");
-            }
+            if (paused && medianMs() < pauseLimitMs) resume(end, "the disk is fast again");
         }
+    }
+
+    private void resume(long at, String what) {
+        paused = false;
+        pausedMs += (at - pausedSince) / 1_000_000L;
+        LOG.warning("[DiskProbe] " + what + " after " + (at - pausedSince) / 1_000_000_000L + " s: a synced 4 KB write takes " + medianMs() + " ms");
     }
 
     private long waitingMs() {
@@ -172,9 +179,14 @@ public final class DiskProbe {
         return medianMs() >= slowMs;
     }
 
-    /** Notes when the disk turned slow; for how many ms it has been, 0 when it is not. */
+    /** Whether a run alone waits, for its failure would be recorded. */
+    public synchronized boolean slowForAlone() {
+        return medianMs() >= aloneSlowMs;
+    }
+
+    /** Notes when the disk turned too slow for a run alone; for how many ms it has been, 0 when it is not. */
     private long noteSlow() {
-        boolean slow = slow();
+        boolean slow = slowForAlone();
         if (slow && !wasSlow) slowSince = nanos.getAsLong();
         wasSlow = slow;
         return slow ? (nanos.getAsLong() - slowSince) / 1_000_000L : 0;
@@ -187,16 +199,18 @@ public final class DiskProbe {
      */
     public synchronized boolean holds(int running, String testKey, boolean alone) {
         long slowFor = noteSlow();
-        if (!wasSlow) return false;
-        boolean quiet = alone && slowFor < aloneWaitMs;
-        boolean hold = quiet || running >= floor;
+        boolean quiet = alone && wasSlow && slowFor < aloneWaitMs;
+        boolean hold = quiet || slow() && running >= floor;
         if (hold && !paused) {
             paused = true;
             pausedSince = nanos.getAsLong();
+            pauseLimitMs = quiet ? aloneSlowMs : slowMs;
             pauses++;
-            LOG.warning("[DiskProbe] the disk is slow: a synced 4 KB write to " + where + " takes " + medianMs() + " ms (limit " + slowMs + "). "
+            LOG.warning("[DiskProbe] the disk is slow: a synced 4 KB write to " + where + " takes " + medianMs() + " ms (limit " + pauseLimitMs + "). "
                 + running + " tests run; " + testKey + (quiet ? ", which runs alone, waits until it is fast again, at most " + aloneWaitMs / 60_000L + " min"
                     : " and the regression cases after it wait until fewer than " + floor + " do"));
+        } else if (paused && !hold && alone && !slow()) {
+            resume(nanos.getAsLong(), testKey + ", which runs alone, starts all the same");   // the disk may stay like this for hours
         }
         return hold;
     }
@@ -210,6 +224,7 @@ public final class DiskProbe {
             .put("ok", p == null)
             .put("problem", p == null ? "" : p)
             .put("slow", slow())
+            .put("slowForAlone", slowForAlone())
             .put("syncMs", medianMs())
             .put("syncMaxMs", Math.max(max, waitingMs()))
             .put("slowMs", slowMs)

@@ -47,6 +47,8 @@ public final class RegressionAnswer {
     /** The longest wait for a small synced write while the case ran, and from when on such a wait is a stall (0: never). */
     public long diskSyncMaxMs;
     public long diskStallMs;
+    /** The case ran alone: a wait this long excuses its failure already, which would be recorded. Else 0. */
+    public long diskAloneStallMs;
     /** The case had its files on the tester's shell_scratch_dir, and how many writes the RAM device under it refused meanwhile. */
     public boolean scratch;
     public long refusedWrites;
@@ -137,10 +139,12 @@ public final class RegressionAnswer {
                 crashInResult() ? null : RegressionHealth.diskFullLine(finalCheck));
         }
         // A pass is a pass on a slow disk too, and a crash is a crash; a failure or a timeout may come from the wait
-        if (unhealthy == null && diskStallMs > 0 && diskSyncMaxMs >= diskStallMs && !passed && crashes == null && coresFound <= 0
+        boolean alone = !timedOut && diskAloneStallMs > 0 && diskAloneStallMs < diskStallMs;
+        long stallMs = alone ? diskAloneStallMs : diskStallMs;
+        if (unhealthy == null && stallMs > 0 && diskSyncMaxMs >= stallMs && !passed && crashes == null && coresFound <= 0
                 && !crashInResult()) {
-            unhealthy = "the disk hung while the case ran (a synced 4 KB write took " + diskSyncMaxMs / 1000 + " s)"
-                + (timedOut ? ", and it timed out" : ", and it failed");
+            unhealthy = "the disk hung while the case ran" + (alone ? " alone" : "") + " (a synced 4 KB write took "
+                + diskSyncMaxMs / 1000 + " s)" + (timedOut ? ", and it timed out" : ", and it failed");
         }
         return unhealthy;
     }
