@@ -244,13 +244,14 @@ While cases are open, `runtime.log` gets a `progress:` line every 5 minutes. `SU
 | `ALONE=N` goes down slowly | Failed cases run one at a time on each tester | Wait. It ends when they have run for 4 hours; time in which they wait for a slow disk does not count |
 | `writes waiting N (...)`, N grows | QAHome's database does not take the rows | 7.4 |
 | `waiting for ...` | Something is missing at the start or the end of the run | Section 7 |
-| `the disk of every tester is slow: ...` | Failed cases wait for a faster disk, 30 minutes at most | Nothing |
+| `the disk of every tester is slow: ...` | Failed cases, or cases with a system fault, wait for a faster disk, 30 minutes at most | Nothing |
 | `start K of 10 again in S s` | The runner stopped and starts again soon | 1.3 |
 | No new line for 10 minutes and none of these | The runner may be gone: `ps -ef \| grep '[q]ahome_runner.jar'` | Not there, and no consumer either: start the consumer (6.1), the run goes on. There, but silent: keep `jstack <pid>`, then stop and start the consumer |
 
 ### 1.13 A rerun stays open, or ends with ERROR
 
 Reruns are done by the same consumer, between two runs. While a daily run goes on, they wait. That is as before.
+New is that a case also waits while the disk of its tester is slow, 30 minutes at most (`[DiskProbe]` in the tester's log, 5.8).
 
 `ERROR` says nothing about the product. The note beside it gives the reason; the list is in 5.7.
 
@@ -771,7 +772,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `Tester ...: QAHome may not find its crash archives (...)` * | The address in the crash links is wrong | `regression_ssh_host` in the tester's settings (3.3), then restart the tester |
 | `Left out ...: ...` * | This tester got no cases at the last look: it does not answer, its disk hangs or is full, or it runs old code | 7.2 |
 | `Disk of ...: slow at N of K looks; ...` | How often the disk was slow. -1 ms: not measured yet | Slow at more than a quarter of the looks: `regression_disk_slow_ms` must be 10000 in the tester's settings. If it is, tell the owner of the storage |
-| `Failed cases waited ... for a tester whose disk is not slow` | 30 minutes at most | |
+| `Cases that ran again waited ... for a tester whose disk is not slow` | Failed cases, or cases with a system fault: 30 minutes at most | |
 | `Write given up: ...` * | The database refused a row for good | Give the line to the developers of builder-tester. QAHome lacks this row |
 | `Accounting problem: ...` * | Rows are missing in QAHome's database, also after two more starts | The same. The run was imported without them |
 | `Accounting problem: QAHome has imported this run N times ...` * | Two calls of the import were at work at the same moment, for example one by hand. Each failure stands in QAHome's list twice | The statements of 1.8 show both rows. Delete the one with the **lower** `id`, `verify_item` first: QAHome's failure list may show only the newer one |
@@ -816,7 +817,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `request ... gave no result for N min: cancelling it` | It was silent for longer than any case can take | Tell the developers of builder-tester |
 | `the Builder did not take N cases: ...` | One tester of the request does not answer: the runner leaves it out at once and sends the cases to the others. Or the Builder has a problem of its own: the text says which | 7.2, 7.1 |
 | `the Builder does not answer: ...`, `the Builder does not give the results of ...` | | 7.1 |
-| `the disk of every tester is slow: ...`, `the disks are slow still: ...`, `fast enough again: ...` | Failed cases wait for a faster disk, 30 minutes at most | |
+| `the disk of every tester is slow: ...`, `the disks are slow still: ...`, `fast enough again: ...` | Failed cases, or cases with a system fault, wait for a faster disk, 30 minutes at most | |
 | `the time for alone runs (240 min) is up` | The rest of the failures counts from the last run it had | 1.11 |
 | `giving up the open cases of the suite: no result for N min (...)`, `giving up the open cases that failed: no result for N min (...)` | For two hours none of them got a result, or the request waited for 24 hours in the Builder's queue. The first kind is not tested, the second counts from its first run. The brackets have the last trouble | 1.10, and section 7 |
 | `write failed (N): row of ...` | One row could not be written; it is tried again | Many: 7.4 |

@@ -73,13 +73,13 @@ abstract class BuilderRun {
         public long packageWaitMs = 10 * 60_000L;
         /** A request that runs without a result for this long is cancelled: the Builder waits no longer for a case. */
         public long stuckMs = Long.MAX_VALUE;
-        /** How often the testers' health is asked again; 20 times as often while failed cases wait for a disk. */
+        /** How often the testers' health is asked again; 20 times as often while cases wait for a disk. */
         public long testerCheckMs = 5 * 60_000L;
         /** Without progress for this long the open cases are given up (infra_wait_minutes). */
         public long infraWaitMs;
         /** The time for alone runs (alone_budget_minutes), while they run at the Builder. */
         public long aloneBudgetMs;
-        /** How long, in all, failed cases wait for a tester whose disk is not slow; then they run alone anyway. */
+        /** How long, in all, cases that run again wait for a tester whose disk is not slow; then they run anyway. */
         public long slowDiskWaitMs = 30 * 60_000L;
         /** The first pause after a write that failed (it doubles up to a minute). */
         public long writePauseMs = 2_000L;
@@ -458,12 +458,12 @@ abstract class BuilderRun {
     }
 
     private boolean aloneFirst() {
-        return lost(2) && !slowDisks.containsAll(usable) || lost(3);
+        return lost(Judge.Phase.ALONE, 2) && !slowDisks.containsAll(usable) || lost(Judge.Phase.ALONE, 3);
     }
 
-    /** Whether so many quarters of the failed cases' patience are gone. */
-    private boolean lost(int quarters) {
-        return patience.lostMs(Judge.Phase.ALONE) >= timing.infraWaitMs / 4 * quarters;
+    /** Whether so many quarters of the patience with the cases of a phase are gone. */
+    private boolean lost(Judge.Phase phase, int quarters) {
+        return patience.lostMs(phase) >= timing.infraWaitMs / 4 * quarters;
     }
 
     /** The cases of the next request. While the suite has open cases, a few failed ones at a time, unless they go first: then it gets its turn. */
@@ -483,9 +483,10 @@ abstract class BuilderRun {
         if (state.pending() == null) {
             Judge.Phase phase = next();
             if (phase == null) return;
-            if (phase == Judge.Phase.ALONE) {
-                testers = quietTesters();
-                if (testers.isEmpty()) return;
+            if (phase == Judge.Phase.ALONE || batch(phase, testers).stream().allMatch(t -> state.state(t).faults() > 0)) {
+                List<String> quiet = quietTesters(phase);
+                if (quiet.isEmpty()) return;
+                testers = phase == Judge.Phase.ALONE ? quiet : usable;   // a case with a fault goes where it has met none, as ever
             }
             apply(new JSONObject().put("e", "submit").put("key", state.nextKey()).put("phase", phase.name())
                 .put("cases", new JSONArray(batch(phase, testers))));
@@ -519,27 +520,28 @@ abstract class BuilderRun {
     }
 
     /**
-     * The testers for alone runs: those whose disk is not slow, because a failure there would be recorded. Empty while
-     * it is worth waiting for one: not until the failed cases are given up, for a run alone at a slow disk is better than none.
+     * The testers whose disk is not slow. Alone a failure would be recorded; and cases that all met a system fault, which the
+     * disk may have caused, would use up their few tries within minutes. Empty while it is worth waiting for such a tester:
+     * not until the cases are given up, for a run at a slow disk is better than none.
      */
-    private List<String> quietTesters() throws LedgerBroken {
+    private List<String> quietTesters(Judge.Phase phase) throws LedgerBroken {
         // the last look can be minutes old, from when the suite kept the disks busy
         if (waitingForDisk == 0 && slowDisks.containsAll(usable)) lookAtTesters();
         if (usable.isEmpty()) return usable;
         List<String> quiet = new ArrayList<>(usable);
         quiet.removeAll(slowDisks);
         if (quiet.isEmpty() && waitedForDisk + (waitingForDisk == 0 ? 0 : now() - waitingForDisk) < timing.slowDiskWaitMs
-                && !lost(3)) {
+                && !lost(phase, 3)) {
             if (waitingForDisk == 0) {
                 waitingForDisk = now();
-                log("the disk of every tester is slow: the failed cases wait, at most " + minutes(timing.slowDiskWaitMs - waitedForDisk));
+                log("the disk of every tester is slow: the cases that run again wait, at most " + minutes(timing.slowDiskWaitMs - waitedForDisk));
             }
             return quiet;
         }
         if (waitingForDisk != 0) {
             waitedForDisk += now() - waitingForDisk;
             waitingForDisk = 0;
-            log(quiet.isEmpty() ? "the disks are slow still: the failed cases run alone all the same" : "fast enough again: " + quiet);
+            log(quiet.isEmpty() ? "the disks are slow still: the cases run all the same" : "fast enough again: " + quiet);
         }
         return quiet.isEmpty() ? usable : quiet;
     }
@@ -574,7 +576,7 @@ abstract class BuilderRun {
             b.append('\n');
         }
         long waited = waitedForDisk + (waitingForDisk == 0 ? 0 : now() - waitingForDisk);
-        if (waited > 0) b.append("Failed cases waited ").append(minutes(waited)).append(" for a tester whose disk is not slow\n");
+        if (waited > 0) b.append("Cases that ran again waited ").append(minutes(waited)).append(" for a tester whose disk is not slow\n");
         return b.toString();
     }
 

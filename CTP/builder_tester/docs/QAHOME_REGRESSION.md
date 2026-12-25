@@ -96,8 +96,9 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
 
 - **One Builder request at a time.** It carries all open cases of a phase. Cases that a fault reopened wait
   for its end; then they make requests of their own, one per group of testers that are left for them. A case
-  that met a fault on every usable tester goes to all of them again. Cases that two requests brought nothing
-  for let the others go first.
+  that met a fault on every usable tester goes to all of them again. While all disks are slow, such a request waits
+  like the failed cases (section 6): on the same bad disk its cases would use up their tries within minutes. Cases
+  that two requests brought nothing for let the others go first.
 - **The suite first.** Failed cases run alone when no case of the suite is left. Only when its rest cannot run
   (request after request brought nothing, until the pause between them is 5 minutes), a few failed cases at a
   time go in between. When half of their patience is gone, they all go first: the suite's last case may take the
@@ -409,9 +410,9 @@ last look found, at the free space and the crash archives every 5 seconds, at th
 disk hangs, `disk` says so. `GET /alive` answers only `startedAt`, when the tester's process started: the Builder asks it
 whether the tester is still there (section 3, `TesterWatch`).
 The runner asks before a run starts and every 5 minutes. A tester with `diskOk` false gets no cases. Failed
-cases run alone only on testers whose disk is not too slow for that (`slowForAlone`); when all are, they wait, at most 30 minutes in
-all, and no longer when three quarters of their patience are gone (section 3). The runner looks once more before it lets them
-wait, and then every 15 seconds. The report says how each disk did.
+cases run alone only on testers whose disk is not too slow for that (`slowForAlone`); when all are, they wait, and so does a
+request whose cases all met a system fault: at most 30 minutes in all, and no longer when three quarters of their patience are
+gone (section 3). The runner looks once more before it lets them wait, and then every 15 seconds. The report says how each disk did.
 
 The settings are described in `conf/tester.conf` (keys `regression_*`).
 
@@ -544,7 +545,7 @@ list alone a VM run tests 3,923. Without `_25_unstable` (88 cases) the Docker ru
 | CTP updated itself and lost the edits of `apply.sh` | `run_shell_docker.sh` | The run goes on; a mail says that re-runs are not taken |
 | Disk of a tester fills up | Tester: free-disk floor (`admission_disk_free_min_gb`), health facts | No new cases there; cases hit by it are system faults |
 | Disk of a tester is full for a moment, between two looks | Tester: the error's text in the console, the result or a server's log, while less than 40 GB were free | A system fault, also when the case passed: the line with its failure may not have been written |
-| Disk of a tester gets slow | Tester: disk probe | No new case there while 4 or more run; failed cases run alone elsewhere, or wait up to 30 minutes |
+| Disk of a tester gets slow | Tester: disk probe | No new case there while 4 or more run; failed cases run alone elsewhere. When all disks are slow, they and the cases with a system fault wait up to 30 minutes |
 | Disk of a tester hangs | Tester: disk probe | The tester is unusable until the write ends; cases that failed meanwhile are system faults |
 | Memory of a tester runs short | Tester: memory floors | First no new case starts; then one case is ended and run again later |
 | No room for a crash archive, or it fails | Tester | The crash counts; stacks only, or the report names it |

@@ -975,7 +975,7 @@ public class QahomeRunnerTest {
         try {
             r.builder.disks = n -> new JSONObject[] {slowForAlone(n == 1 ? 840 : 9).put("slowForAlone", n == 1), slowForAlone(n == 1 ? 700 : 9).put("slowForAlone", n == 1)};
             check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "an old look: the same rows: " + r.items());
-            check(r.builder.looks.get() == 2 && !r.log().contains("the failed cases wait") && !r.report().contains("Failed cases waited "),
+            check(r.builder.looks.get() == 2 && !r.log().contains("the disk of every tester is slow") && !r.report().contains("ran again waited"),
                 "an old look: the disks are looked at again before anybody waits for them: " + r.builder.looks.get() + " looks\n" + r.log());
         } finally {
             r.stop();
@@ -983,12 +983,43 @@ public class QahomeRunnerTest {
 
         r = new Run("msg-slowdisk-both", new Properties());
         try {
+            r.builder.plan.remove("fault1");
+            Map<String, String> expected = new TreeMap<>(EXPECTED);
+            expected.remove("fault1");
             r.timing.testerCheckMs = 100;
             r.builder.disks = n -> new JSONObject[] {disk(true, 900, ""), disk(n < 20, n < 20 ? 700 : 12, "")};
-            check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "both slow: the same rows: " + r.items());
-            check(r.builder.looks.get() >= 20 && r.log().contains("the disk of every tester is slow: the failed cases wait, at most 30 min")
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(expected)), "both slow: the same rows: " + r.items());
+            check(r.builder.looks.get() >= 20 && r.log().contains("the disk of every tester is slow: the cases that run again wait, at most 30 min")
                 && r.log().contains("fast enough again: [10.0.0.2:8090]"), "both slow: the alone runs waited for one: " + r.log());
-            check(r.report().contains("Failed cases waited "), "both slow: the report: " + r.report());
+            check(r.report().contains("Cases that ran again waited "), "both slow: the report: " + r.report());
+        } finally {
+            r.stop();
+        }
+
+        // all that is left of the suite met a system fault: on the same bad disk it would meet the next one
+        r = new Run("msg-slowdisk-faults", new Properties());
+        try {
+            List<String> sent = Collections.synchronizedList(new ArrayList<>());
+            FakeBuilder b = r.builder;
+            b.onAccept = () -> sent.add((b.looks.get() < 20 ? "slow " : "fast ") + b.bodies.get(sent.size()).getJSONArray("workerIps"));
+            r.timing.testerCheckMs = 100;
+            b.disks = n -> new JSONObject[] {disk(n < 20, n < 20 ? 700 : 12, ""), disk(true, 900, "")};
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "slow, a system fault: the same rows: " + r.items());
+            check(sent.equals(Arrays.asList("slow [\"10.0.0.1:8090\",\"10.0.0.2:8090\"]", "fast [\"10.0.0.2:8090\"]", "fast [\"10.0.0.1:8090\"]", "fast [\"10.0.0.1:8090\"]")),
+                "slow, a system fault: the case waits, and goes where it met none; the failed ones go to the quiet tester: " + sent + "\n" + r.log());
+        } finally {
+            r.stop();
+        }
+
+        r = new Run("msg-slowdisk-rest", new Properties());
+        try {
+            r.builder.plan.clear();
+            r.builder.plan.addAll(Arrays.asList("fault1", "pass_1", "pass_2"));
+            r.builder.deadTester = "10.0.0.2:8090";
+            r.builder.interruptAfter.set(2);
+            r.builder.disks = n -> new JSONObject[] {disk(true, 900, ""), disk(true, 700, "")};
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && r.builder.bodies.size() == 2 && r.builder.bodies.get(1).getJSONArray("tests").length() == 2
+                && !r.log().contains("the disk of every tester is slow"), "slow, cases that have not run yet: the suite goes on: " + r.log());
         } finally {
             r.stop();
         }
@@ -999,7 +1030,8 @@ public class QahomeRunnerTest {
             r.timing.slowDiskWaitMs = 300;
             r.builder.disks = n -> new JSONObject[] {disk(true, 900, ""), disk(true, 700, "")};
             check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "slow all night: the same rows: " + r.items());
-            check(r.log().contains("the disks are slow still: the failed cases run alone all the same"), "slow all night: they run in the end: " + r.log());
+            check(r.log().contains("the disks are slow still: the cases run all the same") && r.log().split("the disk of every tester is slow", -1).length == 2,
+                "slow all night: they run in the end, and wait once in all: " + r.log());
         } finally {
             r.stop();
         }
