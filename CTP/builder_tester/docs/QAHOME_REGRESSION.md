@@ -124,12 +124,12 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
 - **Code coverage.** Those messages (`BUILD_TYPE=coverage`) come through the same queue. They are refused with a
   mail: as a normal run they would hide the day's results, and coverage needs CTP's own runner on a VM.
 - **Pauses.** After a request that brought nothing the next one of that phase waits 5 s, then 10 s, and so
-  on up to 5 minutes. A request that is silent for `case_timeout_minutes` + 240 minutes is cancelled.
+  on up to 5 minutes. A request that is silent for `case_timeout_minutes` + 360 minutes is cancelled.
 - **A case no request places** is given up after `3 x infra_max_tries` requests that ended `done` without
   a result for it. Requests that were cut short do not count.
 - **Budget.** `alone_budget_minutes` counts the time that alone requests run, also over restarts. It stands still when the
-  disks of all testers turn too slow for a run alone, but only for the 30 minutes that a tester holds such a case back
-  (section 6): on a disk that is slow all night the cases do run, and hundreds of failures must have an end. When it is up,
+  disks of all testers are too slow for a run alone, but only for 30 minutes in all, as long as a tester holds such a case
+  back (section 6): on a disk that is slow all night the cases do run, and hundreds of failures must have an end. When it is up,
   the alone request is cancelled, again and again until the Builder answers; its cases are recorded from their last run (`shell_retry_log` keeps that run
   as well, D16).
 - **An answer nobody can read** is no answer: the runner asks again. An entry of the journal that makes no sense

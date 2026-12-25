@@ -793,18 +793,22 @@ public class QahomeRunnerTest {
         r.timing.aloneBudgetMs = 1;
         r.builder.aloneHangs = true;
         budget(r, true);
-        heldBack("msg-budget-held", 60_000, "OK/1/N/N");
-        heldBack("msg-budget-slow", 300, "NOK/0/N/N");   // the testers hold no case back for longer than that
+        heldBack("msg-budget-held", 60_000, 5_000, "OK/1/N/N");
+        heldBack("msg-budget-slow", 300, 5_000, "NOK/0/N/N");   // the testers hold no case back for longer than that
+        heldBack("msg-budget-waves", 1_500, 1_000, "NOK/0/N/N");   // nor again and again
     }
 
-    /** The disks turn slow when the failed case is at the testers: they hold it back for five seconds, longer than the time for alone runs. */
-    private static void heldBack(String msg, long waitMs, String flaky) throws Exception {
+    /**
+     * The disks turn slow when the failed case is at the testers: they hold it back for five seconds, longer than the time for
+     * alone runs. slowMs: they are fast for a fifth of a second after so long a time.
+     */
+    private static void heldBack(String msg, long waitMs, long slowMs, String flaky) throws Exception {
         Run r = new Run(msg, new Properties());
         try {
             r.builder.plan.clear();
             r.builder.plan.addAll(Arrays.asList("pass", "flaky"));
             r.timing.testerCheckMs = 100;
-            r.timing.aloneBudgetMs = 3_000;
+            r.timing.aloneBudgetMs = 2_000;
             r.timing.slowDiskWaitMs = waitMs;
             r.builder.aloneHangs = true;
             java.util.concurrent.atomic.AtomicLong sent = new java.util.concurrent.atomic.AtomicLong();
@@ -812,8 +816,9 @@ public class QahomeRunnerTest {
                 if (r.builder.bodies.size() == 2) sent.set(System.nanoTime());
             };
             r.builder.disks = n -> {
-                boolean slow = sent.get() != 0 && System.nanoTime() - sent.get() < 5_000_000_000L;
-                if (sent.get() != 0 && !slow) r.builder.aloneHangs = false;
+                long ms = sent.get() == 0 ? 0 : (System.nanoTime() - sent.get()) / 1_000_000;
+                boolean slow = sent.get() != 0 && ms < 5_000 && ms % (slowMs + 200) < slowMs;
+                if (ms >= 5_000) r.builder.aloneHangs = false;
                 return new JSONObject[] {slowForAlone(840).put("slowForAlone", slow), slowForAlone(700).put("slowForAlone", slow)};
             };
             check(r.go() == QahomeRunner.Outcome.IMPORTED && flaky.equals(r.items().get("flaky")), "held back for a slow disk, at most " + waitMs + " ms: "

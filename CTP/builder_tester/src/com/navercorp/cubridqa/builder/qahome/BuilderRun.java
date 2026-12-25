@@ -128,9 +128,11 @@ abstract class BuilderRun {
     private final Set<String> seenUsable = new HashSet<>();
     private int mostTesters = 1;
     private long lastTesters;
-    /** Testers whose disk is too slow for a run alone, and since when that has been true of all of them; 0: it is not. */
+    /** Testers whose disk is too slow for a run alone, and whether all of them are. */
     private final Set<String> slowDisks = new HashSet<>();
-    private long allSlowSince;
+    private boolean allSlow;
+    /** How long they have held the requests of failed cases back for that, as far as it does not count for aloneUsedMs. */
+    private long heldMs;
     private long waitingForDisk;
     private long waitedForDisk;
     private String trouble;
@@ -336,7 +338,10 @@ abstract class BuilderRun {
         Patience.Builder doing = "queued".equals(p.state) ? Patience.Builder.QUEUED
             : stuck.contains(task) ? Patience.Builder.IDLE : Patience.Builder.RUNNING;
         long ms = patience.passed(now(), doing);
-        if (phase == Judge.Phase.ALONE && doing == Patience.Builder.RUNNING && !heldBack()) aloneUsedMs += ms;
+        if (phase == Judge.Phase.ALONE && doing == Patience.Builder.RUNNING) {
+            if (heldBack()) heldMs += ms;
+            else aloneUsedMs += ms;
+        }
         if (doing == Patience.Builder.QUEUED) trouble = IN_QUEUE;
         else if (IN_QUEUE.equals(trouble)) trouble = null;
         for (int i = 0; i < p.entries.size(); i++) {
@@ -373,9 +378,10 @@ abstract class BuilderRun {
     /**
      * Whether the testers hold failed cases back, for their disks are too slow. They do so for some time only: then the cases run
      * all the same (DiskProbe.holds), and a night with a slow disk must not take the limit off the failures of a broken build.
+     * A disk can be slow in waves: it is one time for all of them.
      */
     private boolean heldBack() {
-        return allSlowSince != 0 && now() - allSlowSince < timing.slowDiskWaitMs;
+        return allSlow && heldMs < timing.slowDiskWaitMs;
     }
 
     /** The time that failed cases have used so far goes with the events of their requests, for a restart. */
@@ -478,7 +484,10 @@ abstract class BuilderRun {
      * answer is known it is sent again and again under its key: the Builder starts it once, whatever got lost.
      */
     private void submit() throws IOException {
-        if (usable.isEmpty()) return;
+        if (usable.isEmpty()) {
+            waitIsOver();
+            return;
+        }
         List<String> testers = usable;
         if (state.pending() == null) {
             Judge.Phase phase = next();
@@ -488,6 +497,7 @@ abstract class BuilderRun {
                 if (quiet.isEmpty()) return;
                 testers = phase == Judge.Phase.ALONE ? quiet : usable;   // a case with a fault goes where it has met none, as ever
             }
+            waitIsOver();
             apply(new JSONObject().put("e", "submit").put("key", state.nextKey()).put("phase", phase.name())
                 .put("cases", new JSONArray(batch(phase, testers))));
         } else if (state.pending().phase == Judge.Phase.ALONE && !slowDisks.containsAll(usable)) {
@@ -538,12 +548,16 @@ abstract class BuilderRun {
             }
             return quiet;
         }
-        if (waitingForDisk != 0) {
-            waitedForDisk += now() - waitingForDisk;
-            waitingForDisk = 0;
-            log(quiet.isEmpty() ? "the disks are slow still: the cases run all the same" : "fast enough again: " + quiet);
-        }
+        if (waitingForDisk != 0) log(quiet.isEmpty() ? "the disks are slow still: the cases run all the same" : "fast enough again: " + quiet);
+        waitIsOver();
         return quiet.isEmpty() ? usable : quiet;
+    }
+
+    /** No case waits for a disk any more. What it took counts for the whole run. */
+    private void waitIsOver() {
+        if (waitingForDisk == 0) return;
+        waitedForDisk += now() - waitingForDisk;
+        waitingForDisk = 0;
     }
 
     /** One look at the speed of a tester's disk. */
@@ -805,8 +819,7 @@ abstract class BuilderRun {
         }
         usable = ok;
         seenUsable.addAll(ok);
-        boolean allSlow = !slowDisks.isEmpty() && slowDisks.containsAll(ok);
-        allSlowSince = !allSlow ? 0 : allSlowSince == 0 ? now() : allSlowSince;
+        allSlow = !slowDisks.isEmpty() && slowDisks.containsAll(ok);
         warnings.putAll(warned);
         excluded.clear();
         excluded.putAll(bad);
