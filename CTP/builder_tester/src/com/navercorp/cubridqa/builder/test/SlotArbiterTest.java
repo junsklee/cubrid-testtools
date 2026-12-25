@@ -31,6 +31,7 @@ public class SlotArbiterTest {
     public static void main(String[] args) throws Exception {
         System.out.println("=== SlotArbiterTest ===\n");
         limitHoldsAcrossRequests();
+        limitsOfATesterThatDoesNotAnswer();
         freedSlotGoesToTheRequestHoldingFewest();
         passingRequestDoesNotBlockOthers();
         turnMustEndOnce();
@@ -53,6 +54,23 @@ public class SlotArbiterTest {
 
     private static TesterLimits limits(BuildGate gate, String colocatedNode, double share) {
         return new TesterLimits(gate, n -> n.equals(colocatedNode), share, false, 60_000L, 3_600_000L);
+    }
+
+    /** A tester's limits are every request's: one that starts while the tester is slow must not put a guess in their place. */
+    private static void limitsOfATesterThatDoesNotAnswer() throws Exception {
+        TesterLimits limits = limits(new BuildGate(), "t2:8090", 0.5);
+        SlotArbiter arbiter = new SlotArbiter(limits);
+        NodeDirectory dir = new NodeDirectory(Collections.<String>emptyList(), 5, 120);
+        attach(limits, dir, arbiter);
+        limits.recordCaps("t1:8090", 24, 28);
+        limits.recordCaps("t1:8090", null, true);
+        check(arbiter.limit("t1:8090") == 24 && limits.caps("t1:8090").peak == 28, "no answer: what it named before holds");
+        limits.recordCaps("t2:8090", null, true);
+        check(arbiter.limit("t2:8090") == 4 && limits.isColocated("t2:8090"), "it never named any: 4");
+        dir.updateSnapshot("t2:8090", snapshot("t2:8090", 24, 24, 0, 0));
+        check(arbiter.limit("t2:8090") == 24, "until the directory hears from it");
+        limits.recordCaps("t2:8090", 12, 12);
+        check(arbiter.limit("t2:8090") == 12, "a request's answer counts");
     }
 
     /** Two requests on one tester never hold more than its limit together. */

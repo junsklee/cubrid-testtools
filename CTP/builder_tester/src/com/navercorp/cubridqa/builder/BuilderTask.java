@@ -448,13 +448,22 @@ public class BuilderTask {
                 TesterCaps caps = CONSUMER_WORKER.equals(worker)
                     ? new TesterCaps(consumerPool.getMaxParallel(), consumerPool.getMaxParallel())
                     : fetchTesterCaps(worker);
+                TesterLimits limits = clusterScheduler().limits();
+                // The consumer VMs are one queue of many VMs: no request is kept on them
+                limits.recordCaps(slotKey(worker), caps == null ? null : new TesterLimits.Caps(caps.heavyCap, caps.peakCap),
+                    !CONSUMER_WORKER.equals(worker));
+                if (caps != null) {
+                    taskLogger.info(String.format("Tester %s reports max_concurrent_tests=%d (peak=%d)", worker, caps.heavyCap, caps.peakCap));
+                } else {
+                    // What it named last holds. A regression request keeps its threads for hours, so their number is not
+                    // the one that is taken for a tester that never named any: the slots are counted by TesterLimits
+                    TesterLimits.Caps last = limits.caps(slotKey(worker));
+                    caps = new TesterCaps(last.heavy, regression == null ? last.peak : Math.max(last.peak, regression.options.maxPerTester));
+                    taskLogger.warning(String.format("Tester %s names no limit now; going by max_concurrent_tests=%d (peak=%d)", worker, last.heavy, last.peak));
+                }
                 workerCapacities.put(worker, caps.heavyCap);
                 workerPeakCaps.put(worker, caps.peakCap);
-                // The consumer VMs are one queue of many VMs: no request is kept on them
-                clusterScheduler().limits().recordCaps(slotKey(worker), caps.heavyCap, caps.peakCap,
-                    !CONSUMER_WORKER.equals(worker));
                 dispatchCounts.put(worker, new AtomicInteger(0));
-                taskLogger.info(String.format("Tester %s reports max_concurrent_tests=%d (peak=%d)", worker, caps.heavyCap, caps.peakCap));
             }
             // Calculate total number of test executions
             for (String pkg : builtPackages.values()) {
@@ -1586,7 +1595,16 @@ public class BuilderTask {
         return new SqlShardCount.Tester(workerIp, slotLimit, running, memAvail, admitFits);
     }
 
+    /**
+     * A tester's limits as its /health names them, or null without an answer. One that takes the connection and does not
+     * answer in time is there, but slow (its disk, say): it is asked again for up to two minutes.
+     */
     private TesterCaps fetchTesterCaps(String workerIp) {
+        return fetchTesterCaps(workerIp, 10_000, 120_000);
+    }
+
+    private TesterCaps fetchTesterCaps(String workerIp, int answerMs, int patienceMs) {
+        boolean connected = false;
         try {
             String host = workerIp;
             int port = config.getTesterPort();
@@ -1599,7 +1617,9 @@ public class BuilderTask {
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(3000);
-            conn.setReadTimeout(3000);
+            conn.setReadTimeout(answerMs);
+            conn.connect();
+            connected = true;
 
             int status = conn.getResponseCode();
             if (status >= 200 && status < 300) {
@@ -1646,10 +1666,12 @@ public class BuilderTask {
                 taskLogger.warning("Health check responded with status: " + status + " from " + host + ":" + port);
             }
         } catch (Exception e) {
-            taskLogger.log(Level.WARNING, "Failed to fetch tester concurrency from health endpoint, using default", e);
+            if (connected && e instanceof java.net.SocketTimeoutException && patienceMs > answerMs && !isCancelRequested()) {
+                return fetchTesterCaps(workerIp, answerMs, patienceMs - answerMs);
+            }
+            taskLogger.log(Level.WARNING, "Failed to fetch tester concurrency from health endpoint", e);
         }
-        // Fallback to a sane default if tester does not report or on error
-        return new TesterCaps(4, 4);
+        return null;
     }
 
     /** A tester left on older code (not redeployed after bin/compile.sh) runs cases without the fixes the Builder has. */

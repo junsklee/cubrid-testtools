@@ -46,6 +46,8 @@ mostly does is run tests, and the testers can run tests from several requests at
    each request sized its dispatch as if it were alone, so two requests sent a tester twice its
    limit. The extra calls then waited in the tester's queue holding its HTTP threads, and a busy
    tester stopped answering `/health` and `/cancel-request`.
+   A request asks its testers for their limits when it starts, a slow one again for up to two
+   minutes. Without an answer the limit last known holds; 4 only for a tester never heard from.
 5. **Fair share.** Placing a test is a turn. A free turn goes to the waiting request that holds the
    fewest slots (max-min fair share); ties go to the request that placed least recently, so
    equals take turns (then the older request). A one-case request arriving

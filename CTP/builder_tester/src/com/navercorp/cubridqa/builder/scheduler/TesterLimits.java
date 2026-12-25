@@ -109,7 +109,14 @@ public final class TesterLimits implements SlotArbiter.Limits {
 
     /** @param affinity whether a single-slot node stays with the request it serves (VM testers) */
     public void recordCaps(String node, int heavy, int peak, boolean affinity) {
-        caps.put(node, new Caps(heavy, peak));
+        recordCaps(node, new Caps(heavy, peak), affinity);
+    }
+
+    /** @param named null: the tester did not answer, and what it named before stays */
+    public void recordCaps(String node, Caps named, boolean affinity) {
+        if (named != null) {
+            caps.put(node, named);
+        }
         if (affinity) {
             noAffinity.remove(node);
         } else {
@@ -147,7 +154,13 @@ public final class TesterLimits implements SlotArbiter.Limits {
 
     public Caps caps(String node) {
         Caps c = caps.get(node);
-        return c != null ? c : DEFAULT_CAPS;
+        if (c != null) {
+            return c;
+        }
+        // No request had an answer from it yet, but the directory goes on asking
+        NodeDirectory dir = directory;
+        NodeSnapshot snap = dir != null ? dir.getSnapshot(node) : null;
+        return snap != null ? new Caps(snap.getMaxWhileHeavy(), snap.getMaxAfterHeavy()) : DEFAULT_CAPS;
     }
 
     /** Whether node shares this Builder's host. */
