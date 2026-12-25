@@ -612,6 +612,39 @@ public class RegressionTesterTest {
         check(RegressionScript.body("a,b=c@d~e%f:g#h^i+j-k.sh", TOKEN, null).contains(" 'a,b=c@d~e%f:g#h^i+j-k.sh' "), "a name with all that CTP can run");
         check(RegressionScript.timeoutScript().contains("cubrid service stop") && !RegressionScript.timeoutScript().contains("\\.sh"),
             "the timeout ends CUBRID as CTP does, but not by killing every .sh");
+        endsOnALine(root);
+    }
+
+    /**
+     * A line on its standard input ends the container's script at once, the end of that input does not. Never run as it is: outside
+     * of a container it would end everything of this account.
+     */
+    private static void endsOnALine(Path root) throws Exception {
+        String first = RegressionScript.endsOnALine();
+        check(first.contains("[ ! -f /.dockerenv ] || (") && first.contains("&& kill -9 -1)"), "only in a container: " + first);
+        String harmless = first.replace("kill -9 -1", "kill -9 $$");
+        check(!harmless.contains("-9 -1"), "the script's own process only");
+        Path dir = Files.createDirectories(root.resolve("line"));
+        write(dir.resolve("inside"), "");
+        for (String[] c : new String[][] {{"inside", "\n", "137 begun, input empty\n"}, {"inside", "", "0 begun, input empty\nover\n"}, {"outside", "\n", "0 begun, input empty\nover\n"}}) {
+            Path script = dir.resolve("line.sh");
+            write(script, "#!/bin/bash\n" + harmless.replace("/.dockerenv", dir.resolve(c[0]).toString())
+                + "read -r x; echo \"begun, input ${x:-empty}\"\nfor i in {1..20}; do sleep 0.1; done\necho over\n");
+            Path out = dir.resolve("line.out");
+            Process p = new ProcessBuilder("bash", script.toString()).redirectErrorStream(true).redirectOutput(out.toFile()).start();
+            for (int i = 0; i < 500 && !text(out).startsWith("begun"); i++) Thread.sleep(10);
+            try {
+                if (!c[1].isEmpty()) p.getOutputStream().write(c[1].getBytes(StandardCharsets.US_ASCII));
+                if (c[1].isEmpty()) p.getOutputStream().close();
+                else p.getOutputStream().flush();
+                check(c[0].equals("inside"), "somebody reads it");
+            } catch (java.io.IOException e) {
+                check(c[0].equals("outside"), "nobody reads it: " + e);
+            }
+            check(p.waitFor(60, TimeUnit.SECONDS), "it ends");
+            String said = p.exitValue() + " " + text(out);
+            check(said.equals(c[2]), c[0] + (c[1].isEmpty() ? ", the end of the input: " : ", a line: ") + said);
+        }
     }
 
     /** The case's own layer above the CTP of all cases, with stand-ins for mount and umount. */

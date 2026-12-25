@@ -39,7 +39,10 @@ fi
 # Java's own choice on a machine with 32 GB is a young generation of up to 2.6 GB. Most of it lies still between two
 # collections, so the system puts it into the swap file while the tests need the memory, and the next collection, in which
 # the whole program stands still, waits for the disk to get it back.
-JAVA_OPTS=${TESTER_JAVA_OPTS--Xmn256m -XX:ParallelGCThreads=4}
+# PerfDisableSharedMem: Java's own statistics are otherwise a file in /tmp that it changes 20 times a second, and while the
+# system writes that file to a slow disk the next change waits, and with it often the whole program. jps and jstat do not see
+# the program without that file; the collections stand in the answer of /health ("jvm").
+JAVA_OPTS=${TESTER_JAVA_OPTS--Xmn256m -XX:ParallelGCThreads=4 -XX:+PerfDisableSharedMem}
 
 # Start in background
 # UTF-8 regardless of the login locale: under LC_ALL=en_US the JVM default is ISO-8859-1,

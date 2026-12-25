@@ -131,10 +131,12 @@ public class TestOrchestrator {
     static final int EVICT_REMOVE_SECONDS = 600;
 
     /**
-     * A stopped case (on the eviction's stop thread): its processes are killed at once, which frees
-     * their memory; its container is removed afterwards on another thread, since on busy storage
-     * that took up to 115 s. The case's own executor removes it as well when its client ends, and
-     * Docker by itself (--rm): "already in progress" and "No such container" count as done.
+     * A stopped case (on the eviction's stop thread). docker kill waits until the container's state is
+     * on the disk before it kills; a regression case's processes are gone by then, for its container
+     * ends them itself (RegressionScript.endsOnALine). The container is removed afterwards on another
+     * thread, since on busy storage that took up to 115 s. The case's own executor removes it as well
+     * when its client ends, and Docker by itself (--rm): "already in progress" and "No such container"
+     * count as done.
      */
     public static void stopEvicted(String container, Logger log) {
         boolean killed = com.navercorp.cubridqa.builder.exec.DockerCtl.kill(EVICT_KILL_SECONDS, container, log);

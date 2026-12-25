@@ -367,14 +367,20 @@ fault** in the answer, and the runner sends the case elsewhere.
     `docker kill`, the container's removal and the log lines have threads of their own, and what a case holds comes from
     the kernel's figures of its control group, not from `docker stats`. A removal took up to 115 s, and three full runs on
     func45 ran out of memory while the check waited for one (17 and 18 December).
-  - What stopped cases still hold counts as free, at most 30 s, or one slow stop would set off others. `docker kill`
-    answers long after the memory is back: Docker first unmounts the container, which writes out the whole file system.
+  - A stop first writes a line to the container's standard input, and the first thing in the container's script has waited
+    for that: `kill -9 -1` (`RegressionScript.endsOnALine`). The memory is back within a tenth of a second. `docker kill`
+    comes next, but Docker writes the container's state to the disk before it kills, twice with a sync: that took up to
+    1.8 s here on a busy disk, and would take a minute when one synced write takes half of that.
+  - A case with a process that is writing its core is not stopped, or nobody would hear of the crash. A core that is
+    complete, but not seen by the case's checks yet, still goes with a stopped case; the case runs again.
+  - What stopped cases still hold counts as free, at most 30 s, or one slow stop would set off others.
   - A case is also stopped when MemAvailable without the pages that wait to be written is under half the floor, for on a
     slow disk nobody gets those soon. Under a quarter of the floor one is stopped every 3 s, whatever is on its way back.
   - If memory runs out all the same, the kernel takes a process of a case (`--oom-score-adj`), not Docker, the Builder or
     the tester. That is a system fault, and the case runs again.
   - `/health` of the tester, `concurrency.memoryEviction`: `evictions`; `longestCheckGapMs`, which should stay near 1,000;
-    `longestFreeMs`, until a stopped case had given its memory back; `longestStopMs`, until Docker had answered.
+    `longestFreeMs`, until a stopped case had given its memory back; `longestStopMs`, until Docker had answered;
+    `unwrittenMb`, what waits for the disk.
   Because of this guard a case of a suite counts only `regression_reserve_percent` (75) of its expected CPU and memory
   when the tester works out whether another test fits. The expectation is near the highest use a run has shown, with
   a margin while few runs are known, and all cases together use half to three quarters of the sum: in a debug run
@@ -384,6 +390,9 @@ fault** in the answer, and the runner sends the case elsewhere.
   who has something to log. And `bin/start_tester.sh` and
   `bin/start_builder.sh` keep Java's young generation at 256 MB (`TESTER_JAVA_OPTS`, `BUILDER_JAVA_OPTS`). By its own choice
   the two programs held 4 GB on func45, 1.8 GB of them in the swap file, and stood still while a collection got that back.
+  Java's own statistics are off (`-XX:+PerfDisableSharedMem`), for they are a file on the same disk that Java changes 20
+  times a second, and while it is written the next change waits. So `jps` and `jstat` do not see the two programs; their
+  collections and heap are in `/health`, `jvm`.
 - **Statistics** of regression runs have a series of their own per build type (`regression-debug:<test>`), so
   a debug build on disk does not change what the tester expects of developers' runs. A case without one yet uses
   the common series. The Builder asks for them when a request starts, and a tester that is slow then again for a minute.

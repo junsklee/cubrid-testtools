@@ -38,6 +38,18 @@ public final class RegressionScript {
     private RegressionScript() {}
 
     /**
+     * The first lines of the container's script: from now on a line on the container's standard input ends everything in it at
+     * once. That is how the tester stops a case when memory is short (MemoryEviction), for docker kill writes the container's
+     * state to the disk before it kills, and a busy disk can take longer for that than the memory lasts. Nobody else has this
+     * input, and it ends without a line when the tester dies. Outside of a container, which has no /.dockerenv, it does nothing.
+     */
+    public static String endsOnALine() {
+        return "exec 3<&0 < /dev/null\n"
+            + "[ ! -f /.dockerenv ] || ( (read -r line <&3 && kill -9 -1) & )\n"
+            + "exec 3<&-\n";
+    }
+
+    /**
      * What comes before {@link #body} when the container's CTP is the one of all cases, read-only ({@link SharedCtp}): what this
      * case writes there stays with it. Its layer is on the same disk as the case's databases.
      */

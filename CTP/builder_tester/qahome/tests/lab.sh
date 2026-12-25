@@ -260,10 +260,10 @@ if [ "\$1" = run ] && [ -s "$d/docker.fail" ] && [[ " \$* " == *" --name qdr-lab
         exit 125
     fi
 fi
-# and with a number of seconds in $d/docker.slow Docker kills and removes as fast as ever, but answers that much later: it
-# has to write out the whole disk first. Statistics wait with it
+# and with a number of seconds in $d/docker.slow Docker does nothing to a container before that time is over: it writes the
+# container's state to the disk before it kills. Statistics wait with it
 if [ -s "$d/docker.slow" ]; then
-    case "\$1" in kill|rm|stats) $(command -v docker) "\$@"; rc=\$?; sleep "\$(cat "$d/docker.slow")"; exit \$rc ;; esac
+    case "\$1" in kill|rm|stats) sleep "\$(cat "$d/docker.slow")" ;; esac
 fi
 # slowio: this script is on the slow disk itself, so all begins late; the answers come late too
 if [ -n "\$SLOWIO_CTL" ] && [ "\$1" != run ]; then

@@ -37,20 +37,8 @@ public final class CgroupMemory {
 
     /** MiB the container holds now; 0 when it is gone; {@link #UNKNOWN}. */
     public double heldMb() {
-        String of = id;
-        if (of == null) return UNKNOWN;
-        Path file = stat;
-        if (file == null) {
-            Path root = Paths.get(System.getProperty("bt.cgroup.root", ROOT));
-            for (String group : GROUPS) {
-                Path p = root.resolve(String.format(group, of)).resolve("memory.stat");
-                if (Files.exists(p)) {
-                    stat = file = p;
-                    break;
-                }
-            }
-            if (file == null) return UNKNOWN;
-        }
+        Path file = stat();
+        if (file == null) return UNKNOWN;
         try {
             return parse(new String(Files.readAllBytes(file), StandardCharsets.US_ASCII));
         } catch (NoSuchFileException e) {
@@ -59,6 +47,39 @@ public final class CgroupMemory {
             // ENODEV: the group went away between open and read
             return Files.exists(file) ? UNKNOWN : 0;
         }
+    }
+
+    /** The group's memory.stat, looked for until it is there; null while it is not. */
+    private Path stat() {
+        String of = id;
+        Path file = stat;
+        if (of == null || file != null) return file;
+        Path root = Paths.get(System.getProperty("bt.cgroup.root", ROOT));
+        for (String group : GROUPS) {
+            Path p = root.resolve(String.format(group, of)).resolve("memory.stat");
+            if (Files.exists(p)) return stat = p;
+        }
+        return null;
+    }
+
+    /** Whether a process of the container is writing its core file. */
+    public boolean dumping() {
+        Path file = stat();
+        if (file == null) return false;
+        try {
+            for (String pid : Files.readAllLines(file.resolveSibling("cgroup.procs"), StandardCharsets.ISO_8859_1)) {
+                try {
+                    for (String line : Files.readAllLines(Paths.get(System.getProperty("bt.proc.root", "/proc"), pid.trim(), "status"), StandardCharsets.ISO_8859_1)) {
+                        if (line.matches("CoreDumping:\\s*1\\s*")) return true;
+                    }
+                } catch (IOException e) {
+                    // it has ended
+                }
+            }
+        } catch (IOException e) {
+            // the container has gone
+        }
+        return false;
     }
 
     /** Anonymous and shared memory in a memory.stat (MiB): total_rss and total_shmem with cgroup v1, anon and shmem with v2. */

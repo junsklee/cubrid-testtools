@@ -112,6 +112,7 @@ public final class MemoryEviction {
         private volatile String container;
         private volatile DoubleSupplier memMb;
         private volatile DoubleSupplier heldMb;
+        private volatile Runnable endAll;
         private volatile boolean stopEnded;
         private volatile long attachedMs = -1;
         private volatile boolean evicted;
@@ -163,7 +164,7 @@ public final class MemoryEviction {
     private final Map<Run, Long> holding = new LinkedHashMap<>();
     private int stopsUnderWay;
     private long stopsEnded, slowStops, longestStopMs, longestFreeMs;
-    private long lastCheckMs = -1, longestCheckGapMs;
+    private long lastCheckMs = -1, longestCheckGapMs, lastUnwrittenMb;
     private volatile LongSupplier unwrittenMb = () -> 0;
     private volatile boolean quiet;
     private final Set<Run> runs = ConcurrentHashMap.newKeySet();
@@ -300,7 +301,9 @@ public final class MemoryEviction {
     /** Ends the run; true when it was stopped by this class (its result must be discarded). */
     public synchronized boolean end(Run r) {
         runs.remove(r);
-        holding.remove(r);   // its container is gone, or the housekeeping's business
+        Long since = holding.remove(r);   // its container is gone, or the housekeeping's business
+        double held = since == null ? -1 : r.heldMb();
+        if (held >= 0 && held < GONE_MB) longestFreeMs = Math.max(longestFreeMs, clock.getAsLong() - since);
         if (CURRENT.get() == r) CURRENT.remove();
         return r.evicted;
     }
@@ -310,20 +313,23 @@ public final class MemoryEviction {
      * called {@link #begin}; does nothing on any other thread.
      */
     public static void attach(String container, DoubleSupplier memMb) {
-        attach(container, memMb, null);
+        attach(container, memMb, null, null);
     }
 
     /**
-     * As above. Both are asked by the check, so they must answer at once.
+     * As above. The first two are asked by the check, so they must answer at once.
      *
      * @param memMb  what a stop would free (MiB); negative while the case must not be stopped, or when it is not known
      * @param heldMb what the container holds, also after the stop: 0 once it is gone, negative when not known; or null
+     * @param endAll ends the container's processes without Docker, which may first wait for the disk; or null. A stop begins
+     *               with it, and the killer comes next in any case
      */
-    public static void attach(String container, DoubleSupplier memMb, DoubleSupplier heldMb) {
+    public static void attach(String container, DoubleSupplier memMb, DoubleSupplier heldMb, Runnable endAll) {
         Run r = CURRENT.get();
         if (r == null || container == null || container.isEmpty() || memMb == null) return;
         r.container = container;
         r.heldMb = heldMb;
+        r.endAll = endAll;
         r.memMb = memMb;
         r.attachedMs = r.owner.clock.getAsLong();
     }
@@ -349,7 +355,7 @@ public final class MemoryEviction {
             long freeing = stillHeldMb(now);
             if (avail < 0) return null;
             long seen = avail + freeing;
-            long unwritten = Math.max(0, unwrittenMb.getAsLong());
+            long unwritten = lastUnwrittenMb = Math.max(0, unwrittenMb.getAsLong());
             boolean critical = avail < floorMb / 4;
             if (seen >= floorMb && seen - unwritten >= floorMb / 2 && !critical) return null;
             boolean emergency = seen < floorMb / 2
@@ -434,6 +440,7 @@ public final class MemoryEviction {
     private void stop(Run r) {
         String failed = null;
         try {
+            if (r.endAll != null) r.endAll.run();
             killer.accept(r.container);
         } catch (RuntimeException e) {
             failed = e.toString();
@@ -571,6 +578,9 @@ public final class MemoryEviction {
     /** Starts the daemon thread that checks every pollMs. */
     public Thread startMonitor(long pollMs) {
         rehearse();
+        synchronized (this) {
+            lastCheckMs = clock.getAsLong();
+        }
         Thread t = new Thread(() -> {
             while (!Thread.currentThread().isInterrupted()) {
                 try {
@@ -579,7 +589,11 @@ public final class MemoryEviction {
                 } catch (InterruptedException e) {
                     return;
                 } catch (Throwable e) {
-                    say("check failed: " + e);
+                    try {
+                        say("check failed: " + e);
+                    } catch (Throwable again) {
+                        // no memory for the line either: the next check counts
+                    }
                 }
             }
         }, "memory-eviction");
@@ -607,8 +621,12 @@ public final class MemoryEviction {
     public synchronized long longestStopMs() { return longestStopMs; }
     /** The longest time until a stopped case had given its memory back (ms), where that is known. */
     public synchronized long longestFreeMs() { return longestFreeMs; }
-    /** The longest time between two checks (ms): much more than a second means that something held them up. */
-    public synchronized long longestCheckGapMs() { return longestCheckGapMs; }
+    /** Pages that waited to be written to the disk at the last check (MiB). */
+    public synchronized long lastUnwrittenMb() { return lastUnwrittenMb; }
+    /** The longest time between two checks (ms), and since the last one: much more than a second means that something held them up. */
+    public synchronized long longestCheckGapMs() {
+        return lastCheckMs < 0 ? 0 : Math.max(longestCheckGapMs, clock.getAsLong() - lastCheckMs);
+    }
 
     /** MemAvailable from /proc/meminfo in MiB, -1 when unreadable. */
     public static long systemMemAvailMb() {
@@ -625,7 +643,7 @@ public final class MemoryEviction {
         long kb = 0;
         int found = 0;
         try {
-            for (String line : Files.readAllLines(Paths.get("/proc/meminfo"))) {
+            for (String line : Files.readAllLines(Paths.get(System.getProperty("bt.proc.root", "/proc"), "meminfo"))) {
                 for (String key : keys) {
                     if (line.startsWith(key)) {
                         kb += Long.parseLong(line.trim().split("\\s+")[1]);

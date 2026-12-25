@@ -3,6 +3,7 @@ package com.navercorp.cubridqa.builder.tester;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpExchange;
 import com.navercorp.cubridqa.builder.BuildStamp;
+import com.navercorp.cubridqa.builder.JvmFigures;
 import com.navercorp.cubridqa.builder.BuilderConfig;
 import com.navercorp.cubridqa.builder.exec.DockerCtl;
 import com.navercorp.cubridqa.builder.exec.RegressionExecutor;
@@ -165,6 +166,7 @@ public class HealthHandler implements HttpHandler {
         response.put("status", "healthy");
         response.put("code", new JSONObject().put("fingerprint", BuildStamp.fingerprint())
             .put("built", BuildStamp.built()).put("startedAt", BuildStamp.startedAt()));
+        response.put("jvm", JvmFigures.json());
         // Whether this tester can run the cases of a regression run, and how QAHome reaches its crashes
         if (testOrchestrator != null && testOrchestrator.getRegressionExecutor() != null) {
             response.put("regression", testOrchestrator.getRegressionExecutor().health());
@@ -219,7 +221,7 @@ public class HealthHandler implements HttpHandler {
                 .put("floorMb", ev.floorMb()).put("resumeBaseMb", ev.resumeBaseMb())
                 .put("logOnly", ev.logOnly()).put("evictions", ev.evictions())
                 .put("logOnlyChoices", ev.logOnlyChoices()).put("restarts", ev.restarts())
-                .put("waiting", ev.waiting()).put("memAvailMb", ev.lastAvailMb())
+                .put("waiting", ev.waiting()).put("memAvailMb", ev.lastAvailMb()).put("unwrittenMb", ev.lastUnwrittenMb())
                 .put("restartFirstAfterS", ev.restartFirstAfterMs() / 1000)
                 .put("admissionHolds", ev.admissionHolds()).put("admissionHeldMs", ev.admissionHeldMs())
                 .put("stopsUnderWay", ev.stopsUnderWay()).put("stopsEnded", ev.stopsEnded())

@@ -28,6 +28,7 @@ public class BackgroundLogTest {
         volatile CountDownLatch hangs = new CountDownLatch(0);
         final java.util.concurrent.Semaphore writes = new java.util.concurrent.Semaphore(0);
         volatile boolean full;
+        volatile boolean noMemory;
 
         @Override
         public void write(int b) {
@@ -43,6 +44,7 @@ public class BackgroundLogTest {
                 throw new IOException(e);
             }
             if (full) throw new IOException("No space left on device");
+            if (noMemory) throw new OutOfMemoryError("for the test");
             synchronized (file) {
                 file.write(b, from, n);
             }
@@ -138,6 +140,13 @@ public class BackgroundLogTest {
         LOG.info("room again");
         small.flush();
         check(disk.lines().get(102).equals("room again"), "it goes on when there is room again: " + disk.lines().get(102));
+        disk.noMemory = true;
+        LOG.info("lost, too");
+        small.flush();
+        disk.noMemory = false;
+        LOG.info("memory again");
+        small.flush();
+        check(disk.lines().size() == 104 && disk.lines().get(103).equals("memory again"), "and after an error of the JVM: " + disk.lines().size());
         LOG.removeHandler(small);
 
         // the end of a process

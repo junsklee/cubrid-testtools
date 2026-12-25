@@ -261,6 +261,7 @@ public class MemoryEvictionTest {
         final AtomicLong unwritten = new AtomicLong();
         final AtomicLong clock = new AtomicLong(70_000_000);
         final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        final List<String> ended = java.util.Collections.synchronizedList(new ArrayList<>());
         final List<String> started = java.util.Collections.synchronizedList(new ArrayList<>());
         final List<String> threads = java.util.Collections.synchronizedList(new ArrayList<>());
         final List<String> lines = java.util.Collections.synchronizedList(new ArrayList<>());
@@ -291,7 +292,8 @@ public class MemoryEvictionTest {
             for (int i = 0; i < mb.length; i++) {
                 AtomicLong h = held[i] = new AtomicLong(mb[i]);
                 run[i] = ev.begin("case" + i, 0);
-                if (known) MemoryEviction.attach("c" + i, h::get, h::get);
+                String c = "c" + i;
+                if (known) MemoryEviction.attach(c, h::get, h::get, () -> ended.add(c + " before " + started));
                 else MemoryEviction.attach("c" + i, h::get);
             }
             clock.addAndGet(60_000);
@@ -339,6 +341,7 @@ public class MemoryEvictionTest {
         s.await(1);
         check(s.started.size() == 1 && s.ev.stopsUnderWay() == 1 && "memory-eviction-stop".equals(s.threads.get(0)),
             "Docker hangs with it, on a thread of its own; the check has returned");
+        check(s.ended.toString().equals("[c7 before []]"), "its processes were ended first, without Docker: " + s.ended);
         for (int i = 0; i < 1000 && s.lines.isEmpty(); i++) Thread.sleep(5);
         check(s.lines.size() == 1 && s.lines.get(0).contains("stopping case7"), "the log file hangs too: " + s.lines);
 
@@ -362,6 +365,8 @@ public class MemoryEvictionTest {
         check(s.ev.stopsEnded() == 3 && s.ev.stopsUnderWay() == 0 && s.ev.slowStops() == 2 && s.ev.longestStopMs() == 30_000,
             "Docker answers: three stops, two of them slow, the longest " + s.ev.longestStopMs() + " ms");
         check(s.ev.longestCheckGapMs() == 9_000, "the longest time between two checks: " + s.ev.longestCheckGapMs() + " ms");
+        s.clock.addAndGet(20_000);
+        check(s.ev.longestCheckGapMs() == 20_000, "a check that does not come at all shows, too: " + s.ev.longestCheckGapMs() + " ms");
 
         // a process that does not die (it waits for the disk)
         s = new Stuck(true, 1000, 2000, 6000);
@@ -401,7 +406,7 @@ public class MemoryEvictionTest {
         List<MemoryEviction.Run> runs = new ArrayList<>();
         for (int i = 0; i < 6; i++) {
             runs.add(real.begin("r" + i, 0));
-            MemoryEviction.attach("r" + i, () -> 500.0, () -> 0.0);
+            MemoryEviction.attach("r" + i, () -> 500.0, () -> 0.0, null);
         }
         Thread monitor = real.startMonitor(20);
         avail.set(7000);
@@ -412,6 +417,41 @@ public class MemoryEvictionTest {
         check(real.longestCheckGapMs() < 2000, "and no check waited for one of them: " + real.longestCheckGapMs() + " ms");
         never.countDown();
         for (MemoryEviction.Run r : runs) real.end(r);
+        goesOn();
+    }
+
+    /** The checking thread outlives whatever goes wrong in a check, and in the line about it. */
+    private static void goesOn() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger(), said = new java.util.concurrent.atomic.AtomicInteger();
+        List<String> killed = java.util.Collections.synchronizedList(new ArrayList<>());
+        MemoryEviction ev = new MemoryEviction(7168, 11264, 2, 0, 1, 1, false, () -> {
+            int n = asked.incrementAndGet();
+            if (n == 1) throw new IllegalStateException("a wrong figure");
+            if (n <= 3) throw new OutOfMemoryError("for the test");
+            return 100;
+        }, killed::add, System::currentTimeMillis);
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger(MemoryEviction.class.getName());
+        java.util.logging.Handler noMemory = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                if (said.incrementAndGet() <= 3) throw new OutOfMemoryError("for the test");
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        logger.setUseParentHandlers(false);
+        logger.addHandler(noMemory);
+        ev.begin("x", 0);
+        MemoryEviction.attach("x", () -> 500.0);
+        ev.begin("y", 0);
+        MemoryEviction.attach("y", () -> 300.0);
+        said.set(0);
+        Thread monitor = ev.startMonitor(20);
+        for (int i = 0; i < 500 && killed.isEmpty(); i++) Thread.sleep(10);
+        monitor.interrupt();
+        monitor.join(5000);
+        logger.removeHandler(noMemory);
+        logger.setUseParentHandlers(true);
+        check(killed.toString().equals("[x]"), "three checks that failed, and no memory for the lines about them: the fourth one stops a case: " + killed);
     }
 
     /** What the kernel says a container holds. */
@@ -439,8 +479,31 @@ public class MemoryEvictionTest {
                 java.nio.file.Files.delete(dir.resolve("memory.stat"));
                 java.nio.file.Files.delete(dir);
                 check(m.heldMb() == 0, "the group is gone: 0");
+                check(!m.dumping(), "and nothing in it writes a core");
             }
+            // a server that writes its core: the case must not be stopped, or nobody hears of the crash
+            java.nio.file.Path proc = root.resolve("proc"), group = java.nio.file.Files.createDirectories(root.resolve(groups[0]));
+            System.setProperty("bt.proc.root", proc.toString());
+            java.nio.file.Files.write(group.resolve("memory.stat"), "total_rss 1\ntotal_shmem 0\n".getBytes("US-ASCII"));
+            java.nio.file.Files.write(group.resolve("cgroup.procs"), "11\n12\n13\n".getBytes("US-ASCII"));   // 11 has ended meanwhile
+            CgroupMemory m = new CgroupMemory();
+            check(!m.dumping(), "no id yet: not known");
+            m.id(id.toString());
+            for (String pid : new String[] {"12", "13"}) {
+                java.nio.file.Files.write(java.nio.file.Files.createDirectories(proc.resolve(pid)).resolve("status"),
+                    "Name:\tcub_server\nCoreDumping:\t0\nThreads:\t1\n".getBytes("US-ASCII"));
+            }
+            check(!m.dumping(), "nobody writes a core");
+            java.nio.file.Files.write(proc.resolve("13/status"), "Name:\tcub_server\nCoreDumping:\t1\nThreads:\t1\n".getBytes("US-ASCII"));
+            check(m.dumping(), "one does");
+            m = new CgroupMemory();
+            m.id(id.toString());
+            check(m.dumping(), "the first look sees it, too");
+            java.nio.file.Files.write(proc.resolve("meminfo"), "MemTotal: 1 kB\nMemAvailable: 7340032 kB\nDirty: 3072 kB\nWriteback: 2048 kB\nWritebackTmp: 9999 kB\n".getBytes("US-ASCII"));
+            check(MemoryEviction.systemUnwrittenMb() == 5 && MemoryEviction.systemMemAvailMb() == 7168, "what waits for the disk and what is on its way there: "
+                + MemoryEviction.systemUnwrittenMb() + " MiB");
         } finally {
+            System.clearProperty("bt.proc.root");
             System.clearProperty("bt.cgroup.root");
             com.navercorp.cubridqa.builder.tester.SafeIo.deleteDirectory(root.toFile());
         }

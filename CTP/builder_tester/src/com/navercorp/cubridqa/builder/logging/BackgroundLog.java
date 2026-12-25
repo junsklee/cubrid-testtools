@@ -151,25 +151,25 @@ public final class BackgroundLog extends Handler {
             try {
                 while (true) {
                     long taken = 0;
-                    synchronized (lines) {
-                        while (lines.isEmpty() && !ended) lines.wait();
-                        if (lines.isEmpty() && leftOut == 0) break;
-                        while (!lines.isEmpty() && taken < BATCH_BYTES) {
-                            byte[] b = lines.remove();
-                            batch.write(b, 0, b.length);
-                            taken += b.length;
-                        }
-                        if (lines.isEmpty() && leftOut > 0) {
-                            byte[] b = ("WARNING: " + leftOut + " lines are missing here, the disk was too slow for them\n").getBytes(Charset.defaultCharset());
-                            batch.write(b, 0, b.length);
-                            leftOut = 0;
-                        }
-                    }
                     try {
+                        synchronized (lines) {
+                            while (lines.isEmpty() && !ended) lines.wait();
+                            if (lines.isEmpty() && leftOut == 0) break;
+                            while (!lines.isEmpty() && taken < BATCH_BYTES) {
+                                byte[] b = lines.remove();
+                                taken += b.length;
+                                batch.write(b, 0, b.length);
+                            }
+                            if (lines.isEmpty() && leftOut > 0) {
+                                byte[] b = ("WARNING: " + leftOut + " lines are missing here, the disk was too slow for them\n").getBytes(Charset.defaultCharset());
+                                leftOut = 0;
+                                batch.write(b, 0, b.length);
+                            }
+                        }
                         batch.writeTo(out);
                         out.flush();
-                    } catch (IOException e) {
-                        // a full disk: the lines are lost, as they are with java.util.logging's handlers
+                    } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                        // a full disk, or no memory: the lines are lost, as they are with java.util.logging's handlers
                     }
                     batch.reset();
                     synchronized (lines) {

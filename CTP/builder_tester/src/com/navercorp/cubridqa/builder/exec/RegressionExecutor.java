@@ -25,6 +25,7 @@ import com.navercorp.cubridqa.builder.tester.stats.TestExecutionMetrics;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
@@ -570,13 +571,13 @@ public final class RegressionExecutor {
         if (env != null) {
             for (String k : env.keySet()) caseEnv.put(k, String.valueOf(env.get(k)));
         }
-        String script = EnvScriptFactory.optimizedSetup(request.getTestName(), request.getExpectedBuildVersion(), relativeDir,
+        StringBuilder script = EnvScriptFactory.optimizedSetup(request.getTestName(), request.getExpectedBuildVersion(), relativeDir,
                 "/workspace/CTP", RegressionScript.TESTCASE_MOUNT, false, requestId, shared)
             .append(sharedCtp == null ? "" : RegressionScript.ownCtp())
-            .append(RegressionScript.body(request.getTestScript(), token, caseEnv))
-            .toString();
+            .append(RegressionScript.body(request.getTestScript(), token, caseEnv));
+        script.insert(script.indexOf("\n") + 1, RegressionScript.endsOnALine());   // behind #!
         Path scriptPath = dockerWorkDir.resolve("run_test.sh");
-        Files.write(scriptPath, script.getBytes(StandardCharsets.UTF_8));
+        Files.write(scriptPath, script.toString().getBytes(StandardCharsets.UTF_8));
         scriptPath.toFile().setExecutable(true);
 
         // The container
@@ -594,7 +595,7 @@ public final class RegressionExecutor {
             : null;
         a.scratch = scratch != null;
         own(workDir, request.getTestPath(), image, scratch);
-        List<String> cmd = new ArrayList<>(Arrays.asList("docker", "run", "--rm"));
+        List<String> cmd = new ArrayList<>(Arrays.asList("docker", "run", "--rm", "-i"));   // -i: RegressionScript.endsOnALine
         OptimizedDockerExecutor.addRuntimeLimits(config, request, cmd, log, false);
         if (config.getRegressionMemoryLimitMb() > 0) {
             long mem = config.getRegressionMemoryLimitMb() * MB;
@@ -660,10 +661,11 @@ public final class RegressionExecutor {
             // shell_evict_mem_avail_floor_mb: short of memory, the tester ends this run and starts the case again later. It asks
             // from its own thread, once a second for all cases: nothing here may wait for the disk or for Docker
             MemoryEviction.attach(container, () -> {
-                if (a.timedOut || saved.get() || console.ended()) return -1;
+                // a crash that nobody has seen yet would go with the container
+                if (a.timedOut || saved.get() || console.ended() || memory.dumping()) return -1;
                 double held = memory.heldMb();
                 return held >= 0 || stats == null ? held : stats.currentMemMb();
-            }, memory::heldMb);
+            }, memory::heldMb, () -> endAll(process));
             long launched = System.nanoTime();
             long endedAt = 0;
             while (!console.done() && !console.closed()) {
@@ -785,6 +787,17 @@ public final class RegressionExecutor {
     private static int coresFound(Path out) {
         String n = readText(out.resolve(RegressionScript.CORES_FILE), 100);
         return n != null && n.trim().matches("[0-9]{1,6}") ? Integer.parseInt(n.trim()) : -1;
+    }
+
+    /** Ends all processes of the container at once, without Docker's help and without the disk: {@link RegressionScript#endsOnALine}. */
+    private static void endAll(Process client) {
+        try {
+            OutputStream input = client.getOutputStream();
+            input.write('\n');
+            input.flush();
+        } catch (IOException e) {
+            // the client has gone; docker kill comes next in any case
+        }
     }
 
     /** Ends a timed-out case inside its container, the way CTP does. Docker can fail, or be late on a busy disk: it is asked again while the case runs. */

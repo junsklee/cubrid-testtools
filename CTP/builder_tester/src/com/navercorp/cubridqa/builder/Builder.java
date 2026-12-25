@@ -849,7 +849,8 @@ public class Builder {
                         .put("storeUrl", config.getCiBuildStoreUrl())
                         .put("namespaces", new JSONArray(config.getCiBuildNamespaces())))
                     .put("commitBuildMode", config.getCommitBuildMode())
-                    .put("vmTesterNodes", new JSONArray(config.getVmTesterNodes()));
+                    .put("vmTesterNodes", new JSONArray(config.getVmTesterNodes()))
+                    .put("jvm", JvmFigures.json());
                 ConsumerPool consumerPool = ConsumerPool.get();
                 JSONObject consumerQueue = new JSONObject().put("enabled", consumerPool != null);
                 if (consumerPool != null) {
