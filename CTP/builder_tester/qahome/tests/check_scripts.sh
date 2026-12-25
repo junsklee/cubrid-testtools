@@ -20,6 +20,7 @@ cat > "$work/jdk/bin/java" <<'JAVA'
 case " $* " in *" cancel "*) exit 0 ;; esac    # a re-run's last act
 env | grep -E '^(MSG_ID|BUILD_|TC_PIN_|url=)' | sort > "$CTP_HOME/env"
 echo start >> "$CTP_HOME/starts"
+read -r p t < "$CTP_HOME/result/shell_docker/$MSG_ID/starter"; [ "$(cut -d' ' -f22 "/proc/$p/stat")" = "$t" ] && tr '\0' ' ' < "/proc/$p/cmdline" >> "$CTP_HOME/starters"
 case " $* " in *" rerun "*) echo "${@: -2:1}" ;; *) echo "${!#}" ;; esac > "$CTP_HOME/given"    # the settings file
 d=$CTP_HOME/result/shell_docker/$MSG_ID
 mkdir -p "$d"
@@ -125,6 +126,7 @@ ok "$rc $(lines starts) $(lines mails)" "1 0 2" "... the same without any messag
 ctp restarts runner_restarts=2
 script STUB_RC=3
 ok "$rc $(lines starts)" "3 3" "a runner that stops is started again, twice at most"
+ok "$(grep -o 'sh [^ ]*run_shell_docker.sh ' "$ctp/starters" | wc -l) $(ls "$ctp/result/shell_docker/msg-1/starter" 2>/dev/null)" "3 " "other runners can see that this one is started again, until it ends"
 ok "$(sed 's/.*Docker //' "$ctp/mails" | tr '\n' '|')" "stopped with work left (runner exit 3)|needs a look (runner exit 3, started again 2 time(s))|" "a mail at the first stop and one at the end"
 ctp comment 'runner_restarts=2   # two are enough'
 script STUB_RC=5

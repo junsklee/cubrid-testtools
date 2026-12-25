@@ -1583,6 +1583,25 @@ public class QahomeRunnerTest {
                 r2.stop();
             }
             check(before >= 1, "earlier runs: removed " + before);
+            // its runner was killed, and the script that started it waits before it does so again
+            File pause = new File(state, "msg-pause");
+            pause.mkdirs();
+            Files.write(new File(pause, "run.jsonl").toPath(), "{\"e\":\"request\",\"taskId\":\"req_c\",\"phase\":\"SUITE\",\"cases\":[]}\n".getBytes(StandardCharsets.UTF_8));
+            String stat = new String(Files.readAllBytes(new File("/proc/self/stat").toPath()), StandardCharsets.UTF_8);
+            String me = stat.substring(0, stat.indexOf(' ')), since = stat.substring(stat.lastIndexOf(')') + 2).split(" ")[19];
+            for (String starter : new String[] {me + " " + since, me + " 1", ""}) {
+                Files.write(new File(pause, "starter").toPath(), (starter + "\n").getBytes(StandardCharsets.UTF_8));
+                Run p = new Run("msg-pause-" + starter.length(), shared);
+                try {
+                    p.go();
+                    boolean lives = starter.endsWith(" " + since);
+                    check(p.builder.removed.contains("req_c") != lives && new File(pause, "no_open_requests").exists() != lives,
+                        "earlier runs: one that is started again soon keeps its requests, one without its starter does not: '" + starter + "', " + p.builder.removed);
+                } finally {
+                    p.stop();
+                }
+                new File(pause, "no_open_requests").delete();
+            }
             check(old.isDirectory(), "earlier runs: a young one stays");
             File journal = new File(old, "run.jsonl");
             File mine = new File(state, "not-a-run");

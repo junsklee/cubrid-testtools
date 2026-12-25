@@ -41,7 +41,10 @@ done
 saved=/root/qahome-regression-setup
 sysctl_file=/etc/sysctl.d/99-zz-qahome-regression.conf
 thp_file=/etc/tmpfiles.d/qahome-regression.conf
-thp=${QDR_THP:-/sys/kernel/mm/transparent_hugepage/enabled}   # QDR_THP: for the test
+thp=${QDR_THP:-/sys/kernel/mm/transparent_hugepage/enabled}   # QDR_THP, QDR_MEMCG: for the test
+memcg=${QDR_MEMCG:-/sys/fs/cgroup/memory}
+own_mem=$memcg/qahome_regression                              # bin/start_tester.sh and start_builder.sh go into it
+group_file=/etc/tmpfiles.d/qahome-regression-memory.conf
 cron_file=/etc/cron.d/qahome-regression
 logs_file=/etc/cron.d/qahome-regression-logs
 missing=0
@@ -66,7 +69,11 @@ home_of() { getent passwd "$1" | cut -d: -f6; }
 # ---------------------------------------------------------------- undo
 if [ "$mode" = undo ]; then
     [ -d "$saved" ] || { echo "nothing to undo: $saved is not there"; exit 0; }
-    for f in "$sysctl_file" "$thp_file" "$cron_file" "$logs_file"; do put_back "$f"; done
+    for f in "$sysctl_file" "$thp_file" "$cron_file" "$logs_file" "$group_file"; do put_back "$f"; done
+    if [ -d "$own_mem" ]; then
+        for p in $(cat "$own_mem/cgroup.procs"); do echo "$p" > "$memcg/cgroup.procs"; done 2> /dev/null
+        rmdir "$own_mem" 2> /dev/null && did "$own_mem removed" || fail "$own_mem cannot be removed"
+    fi
     touch "$saved"/{sysctl,firewall}
     while read -r key value; do
         if sysctl -q -w "$key=$value"; then did "$key=$value"; else fail "$key=$value"; fi
@@ -219,6 +226,19 @@ fi
 echo "The machine"
 swap=$(awk '/^SwapTotal/ {print int($2 / 1048576 + 0.5)}' /proc/meminfo)
 if [ "$swap" -ge 4 ]; then ok "$swap GB of swap"; else miss "4 GB of swap or more (now $swap GB), so that a burst of memory does not kill a server"; fi
+# Java stands still in every collection until its memory is back from the swap file: behind a very slow disk for minutes, page by page.
+# Meanwhile the tester answers nobody and does not look after the memory of the machine.
+if [ ! -e "$memcg/memory.swappiness" ]; then note "no memory groups of the first kind (cgroup v1): start the tester as a service with MemorySwapMax=0, so that its own memory stays out of the swap file"
+elif [ "$(cat "$own_mem/memory.swappiness" 2>/dev/null)" = 0 ] && [ "$(stat -c %U "$own_mem/cgroup.procs" 2>/dev/null)" = "$tester" ]; then ok "$own_mem keeps the tester's own memory out of the swap file"
+elif [ "$mode" = check ]; then miss "$own_mem: the memory group that keeps the tester's own memory out of the swap file"
+elif mkdir -p "$own_mem" && echo 0 > "$own_mem/memory.swappiness" && chown "$tester" "$own_mem/cgroup.procs"; then did "$own_mem: from its next start on the tester's own memory stays out of the swap file"
+else fail "$own_mem"; fi
+if [ -e "$memcg/memory.swappiness" ]; then
+    lines=$(printf 'd %s 0755 root root -\nw %s/memory.swappiness - - - - 0\nz %s/cgroup.procs 0644 %s root -' "$own_mem" "$own_mem" "$own_mem" "$tester")
+    if [ "$(cat "$group_file" 2>/dev/null)" = "$lines" ]; then ok "$group_file makes it at boot"
+    elif [ "$mode" = check ]; then miss "$group_file, to make it at boot"
+    else keep "$group_file"; mkdir -p "$(dirname "$group_file")"; echo "$lines" > "$group_file" && did "$group_file" || fail "$group_file"; fi
+fi
 if timedatectl show 2>/dev/null | grep -q '^NTPSynchronized=yes'; then ok "the clock is synchronised"; else miss "a synchronised clock (chronyd)"; fi
 if [ -n "$new" ]; then
     now=$(sed 's/.*\[\(.*\)\].*/\1/' "$thp" 2>/dev/null)

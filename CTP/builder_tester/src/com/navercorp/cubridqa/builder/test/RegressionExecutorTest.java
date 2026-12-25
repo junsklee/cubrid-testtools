@@ -615,12 +615,15 @@ public class RegressionExecutorTest {
         write(dir.resolve("bin/docker"), "#!/bin/bash\ncd " + dir + "\ncase \"$1\" in\n"
             + "images) echo " + image("old") + ";;\n"
             + "image) [ ! -f hangs ] || exec sleep 60; case \"$5\" in cubrid-test:*) [ -f \"$5\" ];; esac || { echo Error: No such image: $5; exit 1; }; echo sha256:0123456789abcdef;;\n"
+            + "run) echo \"$*\" >> runs;;\n"
             + "commit) touch \"${@: -1}\"; echo \"${@: -1}\" >> done;;\n"
             + "rm|rmi) touch busy; for i in {1..3000}; do [ ! -f go ] && [ -f busy ] || break; sleep 0.05; done; rm -f \"$3\"; echo \"$*\" >> done;;\n"
             + "esac\n");
         check(run("image", dir) == 0, "only who wants the old image waits");
         check(text(dir.resolve("done")).matches("(?s)" + image("new") + "\nrm -f cubrid_img_new_\\S+\nrmi -f " + image("old") + "\n" + image("old") + "\n.*"),
             "nothing is forgotten: " + text(dir.resolve("done")));
+        check(text(dir.resolve("runs")).matches("(run --name cubrid_img_\\S+ --label builder_tester.regression_tester=executor-test:18990 --label builder_tester.regression_process=[0-9a-f]+ -v .*\n){2}"),
+            "the containers in which images are made are the tester's, too: " + text(dir.resolve("runs")));
     }
 
     private static String image(String build) {
@@ -902,7 +905,9 @@ public class RegressionExecutorTest {
                 break;
             }
             case "image": {
-                DockerImageBuilder images = new DockerImageBuilder(new Config(dir.resolve("tester.conf").toString()));
+                Config config = new Config(dir.resolve("tester.conf").toString());
+                DockerImageBuilder images = new DockerImageBuilder(config);
+                new RegressionExecutor(config, new BuildCache(dir.resolve("work")), cases(config, dir), images, null);
                 Path pkg = dir.resolve("package");
                 List<String> got = java.util.Collections.synchronizedList(new ArrayList<>());
                 Thread first = gets(images, "new", pkg, got), second = gets(images, "new", pkg, got);

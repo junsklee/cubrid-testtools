@@ -695,6 +695,9 @@ work on func45 (`docs/perf/PLAN.md`):
   write to. A nightly cleanup of the directories (`AUTO_*`) that the analysis unpacked: they belong to that account.
 - A nightly `logrotate` for builder-tester's own logs (`qahome/conf/logrotate.conf`), which nothing else cuts.
 - The tester's user in the group `docker`.
+- A memory group (`/sys/fs/cgroup/memory/qahome_regression`, also at boot) whose memory Linux does not put into the swap
+  file. `start_tester.sh` and `start_builder.sh` go into it. Without it 215 MB of func45's tester lay in the swap file; behind
+  a very slow disk Java then stood still for almost four minutes, in which the tester neither answered nor watched the memory.
 - Only on a new tester: huge pages on request only (a server takes 590 MB instead of 765 to 855), and the
   firewall rule for the Builder.
 
