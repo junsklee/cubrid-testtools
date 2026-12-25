@@ -296,9 +296,9 @@ public class RegressionExecutorTest {
         String runs = "echo $$ > pid; G=cgroup/memory/docker/$ID; mkdir -p $G; printf 'rss 1\ntotal_rss 734003200\ntotal_shmem 0\n' > $G/memory.stat\n"
             + "printf %s $ID > $(printf '%s\n' \"$@\" | grep -A 1 -x -- --cidfile | tail -n 1); say START; sleep 0.5; phase runs; until_ go\n";
         for (String[] c : new String[][] {
-            {"runs", "sleep 60\n", "false the container ended while the case ran"},
-            {"crashed", "echo ': NOK found core file on host h(a)' > $W/regression/result; phase now; sleep 60\n", "true "},
-            {"over", "echo 'x-1 : OK' > $W/regression/result; say END 0; sleep 0.3; say DONE; phase now; sleep 60\n", "true "},
+            {"runs", "exec sleep 60\n", "false the container ended while the case ran"},
+            {"crashed", "echo ': NOK found core file on host h(a)' > $W/regression/result; phase now; exec sleep 60\n", "true "},
+            {"over", "echo 'x-1 : OK' > $W/regression/result; say END 0; sleep 0.3; say DONE; phase now; exec sleep 60\n", "true "},
             {"itself", "echo 'x-1 : OK' > $W/regression/result; say END 0; sleep 0.3; say DONE; phase now; exit 0\n", "true "}}) {
             Path d = dir.resolve(c[0]);
             stage(d, "ID=$(printf '%064d' 7)\n" + runs + c[1]);

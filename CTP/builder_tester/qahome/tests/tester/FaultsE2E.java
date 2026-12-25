@@ -1,3 +1,5 @@
+import org.json.JSONObject;
+
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -45,6 +47,7 @@ public class FaultsE2E extends LabClient {
         ALL.put("disk", FaultsE2E::disk);
         ALL.put("slowdisk", FaultsE2E::slowDisk);
         ALL.put("memory", FaultsE2E::memory);
+        ALL.put("slowdocker", FaultsE2E::slowDocker);
         ALL.put("database", FaultsE2E::database);
         ALL.put("qahome", FaultsE2E::qahome);
         ALL.put("import", FaultsE2E::importCall);
@@ -296,6 +299,24 @@ public class FaultsE2E extends LabClient {
         check(r.faults(1) == 0, "stopping a case for memory is no system fault");
         check(r.report().contains("stopped for memory and run again"), "the report counts them: " + r.line("On " + T1));
         check(asked().get("holds1") + asked().get("holds2") > 2, "cases started again: " + asked());
+    }
+
+    /** The same while Docker needs 40 s for an answer: the tester goes on looking at its memory every second. */
+    static void slowDocker() throws Exception {
+        File slow = new File(lab, "tester1/docker.slow");
+        Files.write(slow.toPath(), "40\n".getBytes(StandardCharsets.UTF_8));
+        try {
+            memory();
+            JSONObject[] ev = new JSONObject[1];
+            waitFor("Docker's answer", 180, () -> {
+                ev[0] = json(get("http://" + T1 + "/health")).getJSONObject("concurrency").getJSONObject("memoryEviction");
+                return ev[0].getInt("stopsUnderWay") == 0;
+            });
+            check(ev[0].getLong("evictions") > 0 && ev[0].getLong("longestStopMs") >= 30_000, "its stops took long: " + ev[0]);
+            check(ev[0].getLong("longestCheckGapMs") < 5_000 && ev[0].getLong("longestFreeMs") < 15_000, "but no check did, and the memory was back at once");
+        } finally {
+            Files.delete(slow.toPath());
+        }
     }
 
     // ------------------------------------------------------------------ QAHome's side
