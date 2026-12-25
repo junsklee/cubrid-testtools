@@ -36,6 +36,8 @@ public final class Fleet {
         public double measureSeconds = 180;
         /** Work of a storage at once at the start, at least, and the steps down (slow) and up (quick, and used up). */
         public double storageStart = 45, storageFloor = 20, storageDown = 0.06, storageUp = 0.03;
+        /** Whether the suite's expected end also counts how long the CPUs need for all the computing. */
+        public boolean cpuEnd = true;
         /** The books of CPUs and memory, those of the storage, and the room kept for the case that decides the end: each can be left out. */
         public boolean budgets = true, storageBudget = true, keepRoom = true;
     }
@@ -195,9 +197,8 @@ public final class Fleet {
 
     // ------------------------------------------------------------------ memory
 
-    /** Whether the memory is enough for what runs on n and one more. One case alone always starts: more room there will never be. */
+    /** Whether the memory is enough for what runs on n and one more. */
     boolean fits(Node n, double meanMb, double aboveMb) {
-        if (!settings.budgets || n.running.isEmpty()) return true;
         double mean = meanMb, squares = aboveMb * aboveMb;
         for (Running r : n.running) {
             mean += r.meanMb;
@@ -206,7 +207,7 @@ public final class Fleet {
         return mean + settings.memoryDeviations * Math.sqrt(squares) <= n.machine.memMb;
     }
 
-    /** In how many seconds the memory will be enough, when the running cases end as expected; negative: never. */
+    /** In how many seconds the memory will be enough, when the running cases end as expected: at the latest when all are over, for one case alone always starts. */
     double roomIn(Node n, double meanMb, double aboveMb, double now) {
         List<Running> left = new ArrayList<>(n.running);
         left.sort((a, b) -> Double.compare(a.remaining(n, now), b.remaining(n, now)));
@@ -220,7 +221,7 @@ public final class Fleet {
             squares = Math.max(0, squares - r.aboveMb * r.aboveMb);
             if (mean + settings.memoryDeviations * Math.sqrt(squares) <= n.machine.memMb) return r.remaining(n, now);
         }
-        return left.isEmpty() ? 0 : -1;
+        return left.isEmpty() ? 0 : left.get(left.size() - 1).remaining(n, now);
     }
 
     // ------------------------------------------------------------------ what runs

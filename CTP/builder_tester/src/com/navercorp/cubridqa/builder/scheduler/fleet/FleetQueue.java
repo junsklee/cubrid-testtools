@@ -54,6 +54,8 @@ public final class FleetQueue {
 
     private final Fleet fleet;
     private final Set<String> testers;
+    /** At most this many of its cases on one tester, whatever else runs there. */
+    private final int maxPerTester;
     private final CaseTimes times;
     private final String[] tests;
     private final boolean[] waiting;
@@ -67,7 +69,9 @@ public final class FleetQueue {
     private List<String> computedFor = new ArrayList<>();
     private final double[] shortest;
     private final double[] storagePart;
+    private final double[] computes;
     private int[] order;
+    private boolean oneKind;
     private double learntAt = Double.NEGATIVE_INFINITY;
     /** The case that decides the end and fits nowhere: this tester keeps room for it. */
     private int keptCase = -1;
@@ -75,8 +79,14 @@ public final class FleetQueue {
     private double keptUntil;
 
     public FleetQueue(Fleet fleet, Collection<String> testers, List<String> tests, CaseTimes times) {
+        this(fleet, testers, tests, times, 0);
+    }
+
+    /** @param maxPerTester at most this many of these cases at once on one tester; 0: as many as it has places for */
+    public FleetQueue(Fleet fleet, Collection<String> testers, List<String> tests, CaseTimes times, int maxPerTester) {
         this.fleet = fleet;
         this.testers = new LinkedHashSet<>(testers);
+        this.maxPerTester = maxPerTester > 0 ? maxPerTester : Integer.MAX_VALUE;
         this.times = times;
         this.tests = tests.toArray(new String[0]);
         this.waiting = new boolean[this.tests.length];
@@ -84,6 +94,7 @@ public final class FleetQueue {
         this.waitingCount = this.tests.length;
         this.shortest = new double[this.tests.length];
         this.storagePart = new double[this.tests.length];
+        this.computes = new double[this.tests.length];
         fleet.queues.add(this);
     }
 
@@ -115,6 +126,18 @@ public final class FleetQueue {
         double sum = 0;
         for (int i = 0; i < tests.length; i++) if (waiting[i]) sum += shortest[i];
         return sum;
+    }
+
+    /** The places this queue may use on a tester, and those free for it now. */
+    private double places(Fleet.Node n) {
+        return Math.max(1, Math.min(maxPerTester, n.places()));
+    }
+
+    private double free(Fleet.Node n) {
+        if (maxPerTester == Integer.MAX_VALUE) return n.free();
+        int mine = 0;
+        for (Fleet.Running r : n.running) if (r.queue == this) mine++;
+        return Math.min(n.free(), maxPerTester - mine);
     }
 
     // ------------------------------------------------------------------ expected times
@@ -189,16 +212,16 @@ public final class FleetQueue {
             boolean takes = usable.test(t);
             if (!takes && n.running.isEmpty()) continue;     // not there, or it rests: nobody waits for it
             there.add(n);
-            if (takes && n.free() >= .5) free.add(n);
+            if (takes && free(n) >= .5) free.add(n);
         }
         if (free.isEmpty()) return null;
+        oneKind = true;
+        for (Fleet.Node n : there) oneKind &= n.machine.kind.equals(there.get(0).machine.kind);
         learn(there, now);
         order(there, now);
         fleet.stepStorages(now);
 
         double end = suiteEnd(there, now);
-        boolean idle = true;
-        for (Fleet.Node n : there) idle &= n.running.isEmpty();
         keepRoom(there, now, end);
 
         int look = Math.min(set.look, waitingCount);
@@ -266,8 +289,14 @@ public final class FleetQueue {
             alike.add(new double[] {id, loss});
         }
         if (at < 0) {
-            // Nothing runs and nothing may start: the shortest case shows what a tester can do
-            return idle && count > 0 ? choice(shortestWaiting(), free.get(0), end, now) : null;
+            // None of these cases runs, and none may start on a tester that nobody knows: the shortest one shows what it can do
+            int id = shortestWaiting();
+            for (int a = 0; a < f && running.isEmpty(); a++) {
+                if (!known[a] && mayStart(free.get(a), freeSeen[a], id, expected(freeSeen[a], id), inUse[a], used[a], limit[a], false, now)) {
+                    return choice(id, free.get(a), end, now);
+                }
+            }
+            return null;
         }
         for (double[] x : alike) {
             if (x[1] <= bestLoss * 1.2) return choice((int) x[0], free.get(at), end, now);
@@ -277,7 +306,9 @@ public final class FleetQueue {
 
     private boolean mayStart(Fleet.Node n, Seen s, int id, double takes, double cpusInUse, double storageUsed, double storageLimit, boolean decides, double now) {
         Fleet.Settings set = fleet.settings;
-        if (keptCase >= 0 && n.name.equals(keptOn) && id != keptCase && now + takes > keptUntil) return false;
+        for (FleetQueue q : fleet.queues) {                   // room kept for a case, ours or another request's
+            if (q.keptCase >= 0 && n.name.equals(q.keptOn) && !(q == this && id == keptCase) && now + takes > q.keptUntil) return false;
+        }
         if (!set.budgets || n.running.isEmpty()) return true;
         FleetCase c = s.cases[id];
         if (!fleet.fits(n, c.meanMb, c.peakMb - c.meanMb)) return false;
@@ -286,9 +317,10 @@ public final class FleetQueue {
         return cpusInUse + cpus(s, id, takes) <= n.machine.cpus * set.cpuShare;
     }
 
+    /** Whether a tester may get long cases: its speed is known well enough, or there is no other kind to keep them for. */
     private boolean known(Fleet.Node n, double now) {
         Seen s = seen(n);
-        return s.doubt <= .5 || !Double.isNaN(s.first) && now - s.first >= fleet.settings.measureSeconds;
+        return oneKind || s.doubt <= .5 || !Double.isNaN(s.first) && now - s.first >= fleet.settings.measureSeconds;
     }
 
     private Choice choice(int id, Fleet.Node n, double end, double now) {
@@ -316,6 +348,7 @@ public final class FleetQueue {
                 double takes = expected(s, i);
                 if (takes < least) {
                     least = takes;
+                    computes[i] = cpus(s, i, takes) * takes;
                     part = Math.min(1, s.cases[i].storageSeconds / Math.max(1, s.cases[i].seconds));
                 }
             }
@@ -327,16 +360,18 @@ public final class FleetQueue {
         for (int i = 0; i < by.length; i++) order[i] = by[i];
     }
 
-    /** When the suite will be over as things stand: the largest of what the places, the longest case, the storage and the running cases allow. */
+    /** When the suite will be over as things stand: the largest of what the places, the CPUs, the longest case, the storage and the running cases allow. */
     private double suiteEnd(List<Fleet.Node> there, double now) {
-        double places = 0, work = fleet.othersWaiting(this, there), longest = 0, runs = 0;
+        double places = 0, cpus = 0, computing = 0, work = fleet.othersWaiting(this, there), longest = 0, runs = 0;
         Map<String, Double> stored = new HashMap<>();
         for (Fleet.Node n : there) {
-            places += Math.max(1, n.places());
-            if (!n.machine.storage.isEmpty()) stored.merge(n.machine.storage, Math.max(1, n.places()), Double::sum);
+            places += places(n);
+            cpus += n.machine.cpus * fleet.settings.cpuShare;
+            if (!n.machine.storage.isEmpty()) stored.merge(n.machine.storage, places(n), Double::sum);
             for (Fleet.Running r : n.running) {
                 double left = r.remaining(n, now);
                 work += left;
+                computing += left * r.cpus;
                 runs = Math.max(runs, left);
             }
         }
@@ -344,10 +379,12 @@ public final class FleetQueue {
         for (int i = 0; i < tests.length; i++) {
             if (!waiting[i]) continue;
             work += shortest[i];
+            computing += computes[i];
             storageWork += shortest[i] * storagePart[i];
             longest = Math.max(longest, shortest[i]);
         }
         double end = Math.max(Math.max(work / places, longest), runs);
+        if (fleet.settings.budgets && fleet.settings.cpuEnd) end = Math.max(end, computing / cpus);
         if (fleet.settings.budgets && fleet.settings.storageBudget) {
             for (Map.Entry<String, Double> s : stored.entrySet()) {
                 end = Math.max(end, storageWork * s.getValue() / places / fleet.storageLimit(s.getKey()));
@@ -357,7 +394,7 @@ public final class FleetQueue {
     }
 
     /**
-     * A case that decides the end and fits into no tester's memory would be passed for ever by smaller ones: one tester keeps its
+     * A case that decides the end and fits into no tester's memory now would be passed for ever by smaller ones: one tester keeps its
      * room for it, and starts only what is over before the room is there.
      */
     private void keepRoom(List<Fleet.Node> there, double now, double end) {
@@ -372,9 +409,9 @@ public final class FleetQueue {
             for (Fleet.Node n : there) {
                 FleetCase c = seen(n).cases[id];
                 double above = c.peakMb - c.meanMb;
-                if (n.free() >= .5 && fleet.fits(n, c.meanMb, above)) return;
+                if (free(n) >= .5 && fleet.fits(n, c.meanMb, above)) return;
                 double takes = expected(n, id), room = fleet.roomIn(n, c.meanMb, above, now);
-                if (known(n, now) && takes <= 1.2 * shortest[id] && room >= 0 && room + takes < ends) {
+                if (known(n, now) && takes <= 1.2 * shortest[id] && room + takes < ends) {
                     on = n;
                     in = room;
                     ends = room + takes;
@@ -400,6 +437,7 @@ public final class FleetQueue {
         if (Double.isNaN(s.first)) s.first = now;
         waiting[id] = false;
         waitingCount--;
+        if (id == keptCase) keptCase = -1;
         Fleet.Running r = new Fleet.Running(this, id, now, 0, c.meanMb, c.peakMb - c.meanMb, cpus(s, id, expected(s, id)), order == null ? 0 : storagePart[id]);
         n.running.add(r);
         running.put(id, r);
@@ -434,6 +472,7 @@ public final class FleetQueue {
             waiting[id] = false;
             waitingCount--;
         }
+        if (id == keptCase) keptCase = -1;
     }
 
     private void forget(int id) {

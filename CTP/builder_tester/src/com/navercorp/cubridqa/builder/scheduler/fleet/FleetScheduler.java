@@ -92,7 +92,7 @@ public final class FleetScheduler extends SchedulerService {
                 names.add(t.getTestKey());
             }
             refresh();
-            queue = new FleetQueue(fleet, nodes, names, times);
+            queue = new FleetQueue(fleet, nodes, names, times, maxPerTester);
         }
     }
 
@@ -228,7 +228,6 @@ public final class FleetScheduler extends SchedulerService {
             healthy.put(node, s != null);
             if (s == null) continue;
             double places = Math.max(1, s.getMaxConcurrentTests());
-            if (maxPerTester > 0) places = Math.min(places, maxPerTester);
             // an older tester does not say what it is: then it is one of its kind, and its CPUs are what it offers
             String kind = s.getMachineKind().isEmpty() ? node : s.getMachineKind();
             double cpus = s.getHostCpus() > 0 ? s.getHostCpus() : s.getCpuPct() / 100;

@@ -202,7 +202,7 @@ public class HealthHandlerConcurrencyTest {
         TestOrchestrator orchestrator = new TestOrchestrator(
                 new Config(configFile.toString()), null, null, null, false, null, null, null, null, capacity, sampler);
         Method reserve = TestOrchestrator.class.getDeclaredMethod("waitForReservation", String.class, String.class, boolean.class,
-                boolean.class, PredictedDemand.class, boolean.class, Logger.class, long.class, String.class);
+                boolean.class, PredictedDemand.class, boolean.class, Logger.class, long.class, String.class, boolean.class, String[].class);
         reserve.setAccessible(true);
         PredictedDemand demand = PredictedDemand.fromRequest(new JSONObject().put("predicted", new JSONObject().put("durationMs", 1000)), null);
 
@@ -224,7 +224,7 @@ public class HealthHandlerConcurrencyTest {
         AtomicReference<Object> admitted = new AtomicReference<>();
         Thread test = new Thread(() -> {
             try {
-                admitted.set(reserve.invoke(orchestrator, "id", "a test", false, false, demand, false, log, 60_000L, "request"));
+                admitted.set(reserve.invoke(orchestrator, "id", "a test", false, false, demand, false, log, 60_000L, "request", false, new String[1]));
             } catch (Exception e) {
                 admitted.set(e);
             }
