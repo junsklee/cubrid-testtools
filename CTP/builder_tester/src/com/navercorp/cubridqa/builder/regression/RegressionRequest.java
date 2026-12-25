@@ -21,10 +21,13 @@ public final class RegressionRequest {
     public static final String FAULT = "fault";
     /** A tester that failed this often in a row gets no case for a while: it would swallow the suite. */
     static final int FAULTS_TO_REST = 3;
+    /** After its rest it gets so many at a time until one of them has a result. */
+    static final int CASES_TO_TRY = 3;
     /** How long a result waits for a journal that cannot be written (disk full). */
     private static final long JOURNAL_PATIENCE_MS = TimeUnit.MINUTES.toMillis(10);
 
     private static final class Node {
+        int faultsCounted;
         int faultsInRow;
         long restsUntil;
         int results;
@@ -58,14 +61,20 @@ public final class RegressionRequest {
 
     /**
      * Whether node may take one more case, with {@code held} of this request there now. A tester
-     * that rests gets nothing; after its rest it gets one case to prove itself.
+     * that rests gets nothing; after its rest it gets a few cases to prove itself.
      */
     public synchronized boolean admits(String node, int held, long now) {
         if (options.maxPerTester > 0 && held >= options.maxPerTester) {
             return false;
         }
         Node n = nodes.get(node);
-        return n == null || n.faultsInRow < FAULTS_TO_REST || (now >= n.restsUntil && held == 0);
+        return n == null || n.faultsInRow < FAULTS_TO_REST || (now >= n.restsUntil && held < CASES_TO_TRY);
+    }
+
+    /** A case goes to node now. {@link #finished} wants the number back: how many faults of the tester had counted by then. */
+    public synchronized int sent(String node) {
+        Node n = nodes.get(node);
+        return n == null ? 0 : n.faultsCounted;
     }
 
     /** Whether result comes from a tester that did its job, whatever the case's verdict. */
@@ -77,19 +86,27 @@ public final class RegressionRequest {
     /**
      * Keeps a result: in the journal first, then for the tester's record. Returns the result
      * without the case's texts, which can be megabytes and are needed nowhere else in the Builder.
+     *
+     * <p>What hits a tester hits all its cases at the same time, and says no more about it than one fault: a fault counts
+     * only when its case was sent after the last one that counted.
+     *
+     * @param sent what {@link #sent} said when the case went to node
      */
-    public JSONObject finished(String node, String test, JSONObject result, long now) {
+    public JSONObject finished(String node, String test, int sent, JSONObject result, long now) {
         boolean fault = isFault(result);
         synchronized (this) {
             Node n = nodes.computeIfAbsent(node, k -> new Node());
             n.results++;
             if (fault) {
                 n.faults++;
-                n.faultsInRow++;
-                if (n.faultsInRow >= FAULTS_TO_REST) {
-                    n.restsUntil = now + restMs;
-                    LOG.warning("[" + id + "] " + n.faultsInRow + " system faults in a row on " + node
-                        + "; no new case there for " + restMs / 1000 + " s");
+                if (sent == n.faultsCounted) {
+                    n.faultsCounted++;
+                    n.faultsInRow++;
+                    if (n.faultsInRow >= FAULTS_TO_REST) {
+                        n.restsUntil = now + restMs;
+                        LOG.warning("[" + id + "] " + n.faultsInRow + " system faults in a row on " + node
+                            + "; no new case there for " + restMs / 1000 + " s");
+                    }
                 }
             } else {
                 n.faultsInRow = 0;

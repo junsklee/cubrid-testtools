@@ -193,24 +193,47 @@ public class RegressionRequestTest {
         try (ResultJournal j = ResultJournal.open(dir.resolve("d.jsonl").toFile())) {
             RegressionRequest r = new RegressionRequest("d", RegressionOptions.of(asked), j, 5 * MIN, 0);
             check(r.admits("a", 1, 0) && !r.admits("a", 2, 0), "at most maxPerTester cases on a tester");
-            r.finished("a", "1", noAnswer(), 0);
-            r.finished("a", "2", unhealthy(), 0);
+            finished(r, "1", noAnswer(), 0);
+            finished(r, "2", unhealthy(), 0);
             check(r.admits("a", 0, 0), "two system faults are not enough to rest");
-            r.finished("a", "3", seen(false), 0);
-            r.finished("a", "4", noAnswer(), 0);
-            r.finished("a", "5", noAnswer(), 0);
+            finished(r, "3", seen(false), 0);
+            finished(r, "4", noAnswer(), 0);
+            finished(r, "5", noAnswer(), 0);
             check(r.admits("a", 0, 0), "a result between them starts the count again");
-            r.finished("a", "6", noAnswer(), 0);
+            finished(r, "6", noAnswer(), 0);
             check(!r.admits("a", 0, 0) && !r.admits("a", 0, 5 * MIN - 1) && r.admits("b", 0, 0),
                 "three in a row: this tester rests, others go on");
-            check(r.admits("a", 0, 5 * MIN) && !r.admits("a", 1, 5 * MIN), "after its rest it gets one case");
-            r.finished("a", "7", noAnswer(), 5 * MIN);
+            check(r.admits("a", 0, 5 * MIN), "after its rest it gets a case to try");
+            finished(r, "7", noAnswer(), 5 * MIN);
             check(!r.admits("a", 0, 6 * MIN), "which fails: it rests again");
-            JSONObject small = r.finished("a", "8", seen(true), 11 * MIN);
+            JSONObject small = finished(r, "8", seen(true), 11 * MIN);
             check(r.admits("a", 1, 11 * MIN), "which works: it is back");
             check(!small.has("regression") && small.getString("status").equals("pass"), "the texts stay out of memory");
             check(j.size() == 8 && j.read(7, 1).entries.getJSONObject(0).getJSONObject("result").has("regression"),
                 "and are in the journal");
+        }
+
+        // one event hits all cases that are at the tester
+        try (ResultJournal j = ResultJournal.open(dir.resolve("d24.jsonl").toFile())) {
+            RegressionRequest r = new RegressionRequest("d24", RegressionOptions.of(request()), j, 5 * MIN, 0);
+            for (int event = 1; event <= 3; event++) {
+                int[] sent = new int[24];
+                for (int i = 0; i < 24; i++) sent[i] = r.sent("a");
+                for (int i = 0; i < 24; i++) r.finished("a", event + "/" + i, sent[i], noAnswer(), event);
+                check(r.admits("a", 0, event) == (event < 3), "24 cases lost at once are one fault; after event " + event
+                    + (event < 3 ? " it goes on" : " it rests"));
+            }
+            check(r.results(0, 0, 1).getJSONArray("testers").getJSONObject(0).getInt("faults") == 72, "/results counts them all");
+            long rested = 3 + 5 * MIN;
+            check(r.admits("a", 2, rested) && !r.admits("a", 3, rested), "after its rest it gets up to three cases at a time");
+            int before = r.sent("a"), beside = r.sent("a"), third = r.sent("a");
+            r.finished("a", "t1", before, noAnswer(), rested);
+            r.finished("a", "t2", beside, noAnswer(), rested + 1);
+            check(!r.admits("a", 0, rested + 5 * MIN - 1) && r.admits("a", 0, rested + 5 * MIN), "they fail together: one more rest, from the first of them");
+            r.finished("a", "t3", third, seen(true), rested + 2);
+            check(r.admits("a", 23, rested + 2), "one of them has a result: it is back with all its places");
+            for (int i = 0; i < 2; i++) r.finished("a", "u" + i, r.sent("a"), noAnswer(), rested + 3);
+            check(r.admits("a", 0, rested + 3), "and starts to count anew");
         }
 
         // the Builder's own time for it: regression_tester_rest_seconds
@@ -239,12 +262,17 @@ public class RegressionRequestTest {
         log.addHandler(listener);
         try (ResultJournal j = ResultJournal.open(dir.resolve("e.jsonl").toFile())) {
             RegressionRequest r = new RegressionRequest("e", RegressionOptions.of(asked), j, restMs, 0);
-            for (int i = 0; i < 3; i++) r.finished("a", "" + i, noAnswer(), 0);
+            for (int i = 0; i < 3; i++) finished(r, "" + i, noAnswer(), 0);
             check(!r.admits("a", 0, 9_999) && r.admits("a", 0, 10_000), "ten seconds of rest");
             check(logged.size() == 1 && logged.get(0).equals("[e] 3 system faults in a row on a; no new case there for 10 s"), "the log says so: " + logged);
         } finally {
             log.removeHandler(listener);
         }
+    }
+
+    /** A case that goes to tester a and comes back before the next one goes. */
+    private static JSONObject finished(RegressionRequest r, String test, JSONObject result, long now) {
+        return r.finished("a", test, r.sent("a"), result, now);
     }
 
     private static void resultsOfEveryState(Path dir) throws Exception {
@@ -265,7 +293,7 @@ public class RegressionRequestTest {
         RegressionRequest r = all.accept("r1", request());
         check(ask(all, "r1", 0).getString("state").equals("queued"), "queued");
         r.started();
-        r.finished("a", "t1", seen(true), 1);
+        finished(r, "t1", seen(true), 1);
         JSONObject answer = ask(all, "r1", 0);
         check(answer.getString("state").equals("running") && answer.getJSONArray("entries").length() == 1
             && answer.getInt("next") == 1 && answer.getJSONArray("testers").getJSONObject(0).getInt("results") == 1, "running");

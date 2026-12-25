@@ -5059,10 +5059,10 @@ public class BuilderTask {
         }
     }
 
-    /** Keeps the result of a test that was sent to a tester. */
-    private void addResult(Assignment a, JSONObject result) {
+    /** Keeps the result of a test that was sent to a tester; sent: {@link RegressionRequest#sent}. */
+    private void addResult(Assignment a, int sent, JSONObject result) {
         results.add(regression == null ? result
-            : regression.finished(a.getTargetNodeId(), a.getTestKey(), result, System.currentTimeMillis()));
+            : regression.finished(a.getTargetNodeId(), a.getTestKey(), sent, result, System.currentTimeMillis()));
     }
 
     /**
@@ -5321,6 +5321,7 @@ public class BuilderTask {
                 // tester published on another port), and runTest/finalize parse "host:port".
                 String workerIp = extractWorkerKey(a.getTargetNodeId());
                 boolean released = false;  // the tester confirmed the slot free by responding
+                int sent = regression == null ? 0 : regression.sent(a.getTargetNodeId());
                 try {
                     if (testRequestId != null) {
                         RequestContext.setRequestId(testRequestId);
@@ -5336,12 +5337,12 @@ public class BuilderTask {
                         a.getTestKey(), workerIp, this.baselineKey, buildType, a.getTest());
                     released = !testResult.optBoolean(RESPONSE_UNCERTAIN, false);
                     testResult.remove(RESPONSE_UNCERTAIN);
-                    addResult(a, testResult);
+                    addResult(a, sent, testResult);
                 } catch (CancelledException e) {
                     taskLogger.warning("Cancellation requested; stopping smart scheduling test");
                 } catch (Exception e) {
                     taskLogger.log(Level.WARNING, "[Smart Scheduling] Test execution error", e);
-                    addResult(a, new JSONObject()
+                    addResult(a, sent, new JSONObject()
                         .put("commit", a.getCommit())
                         .put("test", a.getTestKey())
                         .put("status", "error")
