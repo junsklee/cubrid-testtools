@@ -603,7 +603,7 @@ abstract class BuilderRun {
         return null;
     }
 
-    private static final int TWO_QUIET = 8;
+    private static final int TWO_QUIET = 8, BACK_AT_ONCE = 3;
 
     private List<String> open(Judge.Phase phase) {
         List<String> tasks = new ArrayList<>(state.following().keySet());
@@ -612,17 +612,13 @@ abstract class BuilderRun {
     }
 
     /**
-     * The cases that a system fault sent back while others of the suite still wait, for a request beside the open one. A Builder with
-     * one queue gives them their place among the others, the long ones first; sent at the suite's end, the run would wait for them.
-     * Without that queue they would wait at a tester. A few such requests at a time: where every case meets a fault, they would never end.
+     * The cases of the suite that need a run although a request is open, most of them because a system fault sent them back. A Builder
+     * with one queue gives them their place among the others, the long ones first; sent at the suite's end, the run would wait for
+     * them. Without that queue they would wait at a tester. A few such requests at a time: where every case meets a fault, there is no end.
      */
     private List<String> back() {
-        if (!builder.oneQueue || usable.size() < 2 || patience.pausing(now(), Judge.Phase.SUITE)) return Collections.emptyList();
-        int open = open(Judge.Phase.SUITE).size();
-        if (open == 0 || open > 3) return Collections.emptyList();
-        List<String> cases = new ArrayList<>(state.nextBatch(Judge.Phase.SUITE, usable, slowDisks, true));
-        cases.removeIf(t -> state.state(t).faults() == 0);
-        return cases;
+        if (!builder.oneQueue || patience.pausing(now(), Judge.Phase.SUITE) || open(Judge.Phase.SUITE).size() > BACK_AT_ONCE) return Collections.emptyList();
+        return state.nextBatch(Judge.Phase.SUITE, usable, slowDisks, true);
     }
 
     /**
@@ -728,7 +724,7 @@ abstract class BuilderRun {
             // free still: what is open gets nothing new. After a restart it takes a look at every request to know
             free = freeTesters();
             if (free.isEmpty() && early(state.pending())) free = quietTester(state.pending().cases.get(0));
-            if (free.isEmpty() && builder.oneQueue && state.pending().phase == Judge.Phase.SUITE && again(Judge.Phase.SUITE, state.pending().cases)) free = usable;
+            if (free.isEmpty() && builder.oneQueue && state.pending().phase == Judge.Phase.SUITE) free = usable;
             if (free.isEmpty()) return;
         }
         RunState.Submission s = state.pending();

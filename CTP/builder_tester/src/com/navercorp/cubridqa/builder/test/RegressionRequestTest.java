@@ -384,7 +384,8 @@ public class RegressionRequestTest {
             {198, 2, 92, 8, 0},     // five times as many: that can be chance
             {198, 2, 92, 11, 0},
             {198, 2, 92, 12, 1},    // that not
-            {198, 2, 50, 14, 1}};
+            {198, 2, 50, 14, 1},
+            {99, 1, 123, 15, 0}};   // 15 or more: 1.09 in ten million, exactly 15: 0.93
         for (int[] n : numbers) {
             String what = Arrays.toString(n);
             try (ResultJournal j = ResultJournal.open(dir.resolve("s" + what.replaceAll("[^0-9]+", "-") + ".jsonl").toFile())) {
@@ -405,7 +406,6 @@ public class RegressionRequestTest {
             int late = r.sent("a");
             gives(r, "a", 1, false, 1);
             check(!r.admits("a", 0, 1) && r.admits("b", 20, 1) && spoils(r, "a").equals("9 of 9 cases failed there, 0 of 40 on the others"), "it rests: " + spoils(r, "a"));
-            check(r.results(0, 0, 1).getJSONArray("testers").toString().contains("\"restingSeconds\":" ), "/results says so");
             for (int i = 0; i < 4; i++) r.finished("a", "late" + i, late, seen(true), 2 + i);
             check(!r.admits("a", 0, 5 * MIN), "cases that were there before say nothing");
             long t = 1 + 5 * MIN;
@@ -425,6 +425,13 @@ public class RegressionRequestTest {
             // the build breaks what all long cases use, and they go to one tester after the other: some go on at any time
             gives(r, "b", 40, false, t + 2);
             check(r.admits("b", 20, t + 2), "b alone has nobody to be compared with");
+        }
+        try (ResultJournal j = ResultJournal.open(dir.resolve("s4.jsonl").toFile())) {
+            RegressionRequest r = new RegressionRequest("s4", RegressionOptions.of(request()), j, 5 * MIN, 0);
+            gives(r, "b", 40, true, System.currentTimeMillis());
+            gives(r, "a", 8, false, System.currentTimeMillis());
+            String said = r.results(0, 0, 1).getJSONArray("testers").toString();
+            check(said.split("\"restingSeconds\":0").length == 2 && said.matches(".*\"restingSeconds\":(29\\d|300).*"), "/results says that it rests: " + said);
         }
         try (ResultJournal j = ResultJournal.open(dir.resolve("s2.jsonl").toFile())) {
             RegressionRequest r = new RegressionRequest("s2", RegressionOptions.of(alone), j, 5 * MIN, 0);

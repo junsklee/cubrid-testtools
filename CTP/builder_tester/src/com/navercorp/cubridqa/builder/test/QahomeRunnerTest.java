@@ -181,6 +181,8 @@ public class QahomeRunnerTest {
         final Map<String, String> suiteBeside = Collections.synchronizedMap(new java.util.LinkedHashMap<>());
         /** With tells: the most requests to run alone at a time while the suite had cases for every tester. */
         final AtomicInteger mostAlone = new AtomicInteger();
+        /** The most requests of the suite at a time. */
+        final AtomicInteger mostSuite = new AtomicInteger();
         /** The answer for a HEAD of the package, and a refusal of the plan (HTTP 400), or null. */
         volatile int packageCode = 200;
         /** The answers one after the other, instead of packageCode; null: that. */
@@ -462,6 +464,9 @@ public class QahomeRunnerTest {
                         for (Req other : requests.values()) {
                             if (tells && !r.alone && !other.alone && other.waits()) suiteBeside.put(id, tests.stream().map(QahomeRunnerTest::name)
                                 .collect(java.util.stream.Collectors.joining(",")) + "@" + String.join(",", r.nodes));
+                        }
+                        if (!r.alone) {
+                            mostSuite.accumulateAndGet(1 + (int) requests.values().stream().filter(q -> !q.alone && "running".equals(q.state)).count(), Math::max);
                         }
                         if (r.alone && tells && requests.values().stream().anyMatch(q -> !q.alone && q.waits())) {
                             mostAlone.accumulateAndGet(1 + (int) requests.values().stream().filter(q -> q.alone && "running".equals(q.state)).count(), Math::max);

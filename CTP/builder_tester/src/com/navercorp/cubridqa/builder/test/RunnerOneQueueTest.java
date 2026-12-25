@@ -144,6 +144,17 @@ public final class RunnerOneQueueTest {
 
     /** Where every case meets a fault there is no flood of requests. */
     private static void faultsWithoutEnd() throws Exception {
+        String[] all = new String[60];
+        for (int i = 0; i < all.length; i++) all[i] = "fault_" + (100 + i);
+        QahomeRunnerTest.Run many = suite("msg-back-many", 4, all);
+        many.builder.caseMs = 60;
+        many.builder.lastMs = 1_000;   // so each request beside the suite stays open for a while
+        try {
+            whole(many, many.go(), "many faults");
+            check(many.builder.mostSuite.get() == 4, "many faults: three requests beside the suite's at most: " + many.builder.mostSuite);
+        } finally {
+            many.stop();
+        }
         QahomeRunnerTest.Run r = suite("msg-back-all", 2);
         try {
             r.builder.onlyFaults = true;
