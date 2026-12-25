@@ -83,7 +83,8 @@ public final class RegressionExecutor {
     private static final int GONE_MINUTES = 5;
     private static final long SWEEP_INTERVAL_MS = TimeUnit.MINUTES.toMillis(10);
     private static final int REMOVE_LIMIT_SECONDS = 300;
-    private static final int CONF_LIMIT_SECONDS = 300;
+    /** For the container that makes CUBRID's configuration files: seconds, but on a busy disk its start alone takes minutes. */
+    private static final int CONF_LIMIT_SECONDS = 1200;
     private static final int OOM_SCORE_ADJ = 500;
     private static final long MB = 1024L * 1024L;
     private static final SecureRandom RANDOM = new SecureRandom();

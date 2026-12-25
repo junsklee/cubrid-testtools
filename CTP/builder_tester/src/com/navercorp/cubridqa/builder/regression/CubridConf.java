@@ -45,6 +45,8 @@ public final class CubridConf {
     private static final Pattern VALUE = Pattern.compile("[A-Za-z0-9_.,:/%@+*() -]{1,200}");
     private static final String MARK = "@@QDR-CONF ";
     private static final int KEPT = 8;
+    /** How often a case that waited for another one's container asks again when that fails. */
+    private static final int AGAIN = 2;
 
     /** Runs a script in a container of the image that has CTP in /workspace/CTP, and returns what it prints. */
     public interface Shell {
@@ -76,37 +78,42 @@ public final class CubridConf {
      * Puts the files with these settings into out/conf.
      *
      * @param base  names the image and the CTP
-     * @param shell is used by the first case that asks for them; the others wait for it, and share its failure. The next
-     *              case tries again
+     * @param shell is used by the first case that asks for them, and the others wait for it. When it fails, one of those
+     *              tries with its own, and so on: a Docker that was late once must not end all cases that start just now
      */
     public void install(JSONObject settings, String base, Path out, Shell shell) throws IOException, InterruptedException {
-        String key = base + ' ' + script(settings);
-        FutureTask<Map<String, byte[]>> mine = new FutureTask<>(() -> files(settings, shell.run(script(settings))));
-        FutureTask<Map<String, byte[]>> task;
-        synchronized (made) {
-            task = made.get(key);
-            if (task == null) {
-                made.put(key, task = mine);
-                Iterator<?> oldest = made.keySet().iterator();
-                while (made.size() > KEPT) {
-                    oldest.next();
-                    oldest.remove();
-                }
-            }
-        }
-        if (task == mine) mine.run();
-        Map<String, byte[]> files;
-        try {
-            files = task.get();
-        } catch (ExecutionException e) {
-            synchronized (made) {
-                made.remove(key, task);
-            }
-            Throwable why = e.getCause();
-            throw new IOException(why.getMessage() == null ? why.toString() : why.getMessage(), why);
-        }
+        Map<String, byte[]> files = files(settings, base + ' ' + script(settings), shell);
         Path dir = Files.createDirectories(out.resolve(DIR));
         for (Map.Entry<String, byte[]> f : files.entrySet()) Files.write(dir.resolve(f.getKey()), f.getValue());
+    }
+
+    private Map<String, byte[]> files(JSONObject settings, String key, Shell shell) throws IOException, InterruptedException {
+        for (int again = AGAIN; ; again--) {
+            FutureTask<Map<String, byte[]>> mine = new FutureTask<>(() -> files(settings, shell.run(script(settings))));
+            FutureTask<Map<String, byte[]>> task;
+            synchronized (made) {
+                task = made.get(key);
+                if (task == null) {
+                    made.put(key, task = mine);
+                    Iterator<?> oldest = made.keySet().iterator();
+                    while (made.size() > KEPT) {
+                        oldest.next();
+                        oldest.remove();
+                    }
+                }
+            }
+            if (task == mine) mine.run();
+            try {
+                return task.get();
+            } catch (ExecutionException e) {
+                synchronized (made) {
+                    made.remove(key, task);
+                }
+                if (task != mine && again > 0) continue;
+                Throwable why = e.getCause();
+                throw new IOException(why.getMessage() == null ? why.toString() : why.getMessage(), why);
+            }
+        }
     }
 
     /** CTP's commands on the build's files, then the files. */

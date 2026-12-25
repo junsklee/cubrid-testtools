@@ -315,7 +315,8 @@ fault** in the answer, and the runner sends the case elsewhere.
   `default.ha.*`, `default.broker1.*` … into the build's files with its `ini.sh`: ports 1568, 10090, 13091 and 19909,
   and every line as `name = value`. Some cases depend on both. A tester does the same with `cubridConf` (the lines are
   in `shell_docker.conf`), once per build, in a container of its own; each case gets the files before it starts. The
-  results are the same, byte for byte, as those of a deployment by CTP. When they cannot be made, that is a system fault.
+  results are the same, byte for byte, as those of a deployment by CTP. When that container fails, its case is a system
+  fault, and one of the cases that waited for it tries again, twice at most.
   A parameter that an older version does not know would keep its server from starting. `run_shell_docker.sh` gives the
   runner a copy of the settings without it, made by CTP's `strip_unsupported_conf_params`, as `run_shell.sh` does. So
   does `rerun_shell_docker.sh` for QAHome's re-runs, as `rerun_shell.sh`.

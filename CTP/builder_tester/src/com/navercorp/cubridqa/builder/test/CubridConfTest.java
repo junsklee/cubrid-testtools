@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -123,25 +124,37 @@ public class CubridConfTest {
         check(runs.get() == 12, "the oldest are forgotten: " + runs);
     }
 
-    private static void failures(Path root) throws Exception {
+    /** Five cases at once, of whose containers the first ones fail. */
+    private static void fail(Path root, int fail, int expectedRuns, String expected) throws Exception {
         CubridConf conf = new CubridConf();
         AtomicInteger runs = new AtomicInteger();
         List<String> said = java.util.Collections.synchronizedList(new ArrayList<>());
         List<Thread> cases = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
-            Thread t = new Thread(() -> said.add(failure(conf, root, script -> {
-                runs.incrementAndGet();
-                Thread.sleep(300);
+            Path out = root.resolve("fail" + fail + i);
+            cases.add(new Thread(() -> said.add(failure(conf, out, script -> {
+                // the others have come and wait for this one, or are through
+                for (Thread t : cases) {
+                    while (t != Thread.currentThread() && t.getState() != Thread.State.TERMINATED
+                        && Arrays.stream(t.getStackTrace()).noneMatch(e -> e.getMethodName().equals("awaitDone"))) Thread.sleep(5);
+                }
+                if (runs.incrementAndGet() > fail) return nodes();
                 throw new IOException("docker ended with 125: no space");
-            })));
-            t.start();
-            cases.add(t);
+            }))));
         }
+        for (Thread t : cases) t.start();
         for (Thread t : cases) t.join();
-        check(runs.get() == 1 && said.size() == 5 && new java.util.HashSet<>(said).equals(java.util.Collections.singleton("docker ended with 125: no space")),
-            "those who wait share the failure: " + runs + " " + said);
+        java.util.Collections.sort(said);
+        check(runs.get() == expectedRuns && said.toString().equals(expected), fail + " fail: " + runs + " " + said);
         conf.install(new JSONObject(NODES), "image ctp", root.resolve("d"), script -> nodes());
         check(text(root.resolve("d/conf/cubrid_ha.conf")).equals(HA), "the next case tries again");
+    }
+
+    private static void failures(Path root) throws Exception {
+        String no = "docker ended with 125: no space";
+        fail(root, 1, 2, Arrays.asList(no, "no failure", "no failure", "no failure", "no failure").toString());
+        fail(root, 2, 3, Arrays.asList(no, no, "no failure", "no failure", "no failure").toString());
+        fail(root, 9, 3, Arrays.asList(no, no, no, no, no).toString());   // not one after the other for ever
 
         String old = "[broker]\nMASTER_SHM_ID=30001\n\n[%query_editor]\nBROKER_PORT             =30000\nAPPL_SERVER_SHM_ID=10090\n[%BROKER1]\nBROKER_PORT=10090\n";
         String[][] wrong = {
