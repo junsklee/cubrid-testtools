@@ -21,6 +21,8 @@ public final class Patience {
     public enum Builder {
         /** Nothing: no request, or it does not answer. */
         IDLE,
+        /** Nothing, for the cases wait for a quiet disk: that has a limit of its own. */
+        HELD,
         /** The request waits for others at the Builder. */
         QUEUED,
         RUNNING
@@ -56,7 +58,7 @@ public final class Patience {
             for (Judge.Phase phase : Judge.Phase.values()) lost.merge(phase, ms, Long::sum);
         } else if (doing == Builder.RUNNING) {
             running += ms;
-        } else {
+        } else if (doing == Builder.QUEUED) {
             queued += ms;
         }
         return ms;

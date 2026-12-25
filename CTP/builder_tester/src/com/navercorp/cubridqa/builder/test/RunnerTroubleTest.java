@@ -271,14 +271,14 @@ public class RunnerTroubleTest {
     }
 
     /**
-     * After an outage the failed cases may have less patience left than they wait for a disk that is not slow (here that
-     * wait is longer than all of it). They run before they are given up: a run alone at a slow disk is better than none.
+     * The disks stay slow to the end, and the wait for a quiet one is longer than all the patience: it costs none, and the
+     * failed cases run after it. A run alone at a slow disk is better than none.
      */
     private static void slowDisksToTheEnd() throws Exception {
         QahomeRunnerTest.Run r = run("msg-slow-end");
         try {
             r.timing.infraWaitMs = 6_000;
-            r.timing.slowDiskWaitMs = 60_000;
+            r.timing.slowDiskWaitMs = 7_000;
             r.builder.disks = n -> new JSONObject[] {QahomeRunnerTest.disk(true, 900, ""), QahomeRunnerTest.disk(true, 700, "")};
             whole(r, r.go(), "slow disks to the end");
         } finally {

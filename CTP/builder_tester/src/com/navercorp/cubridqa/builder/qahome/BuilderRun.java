@@ -294,7 +294,7 @@ abstract class BuilderRun {
                 answered = read(r.getKey(), r.getValue());
             }
             if (!answered) {
-                patience.passed(now(), Patience.Builder.IDLE);
+                patience.passed(now(), waitingForDisk != 0 ? Patience.Builder.HELD : Patience.Builder.IDLE);
             }
             budget();
             submit();

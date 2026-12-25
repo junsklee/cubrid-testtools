@@ -952,6 +952,29 @@ public class QahomeRunnerTest {
         return disk(false, ms, "").put("slowForAlone", true);
     }
 
+    /** A case that has three system faults, each a quarter of the patience, and passes then. The disks turn slow after so many requests. */
+    private static void fourTries(String msg, int slowAfter, boolean waits) throws Exception {
+        Run r = new Run(msg, new Properties());
+        try {
+            FakeBuilder b = r.builder;
+            b.plan.clear();
+            b.plan.add("pass");
+            b.caseMs = 1_050;
+            b.entries = e -> {
+                if (b.bodies.size() < 4) e.getJSONObject("result").getJSONObject("regression").put("fault", "free disk space fell to 3 MB");
+                return e;
+            };
+            r.timing.infraWaitMs = 4_000;
+            r.timing.slowDiskWaitMs = 2_000;
+            r.timing.testerCheckMs = 50;
+            b.disks = n -> new JSONObject[] {disk(b.bodies.size() >= slowAfter, 900, ""), disk(b.bodies.size() >= slowAfter, 700, "")};
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && "OK/0/N/N".equals(r.items().get("pass")) && b.bodies.size() == 4
+                && r.log().contains("too slow for a run alone") && r.log().contains("the disk of every tester is slow") == waits, msg + ": " + r.items() + "\n" + r.log());
+        } finally {
+            r.stop();
+        }
+    }
+
     /** A slow disk is a warning, and failed cases run alone elsewhere, or later; a disk that hangs leaves the tester out. */
     static void slowDisks() throws Exception {
         Run r = new Run("msg-slowdisk-one", new Properties());
@@ -1038,25 +1061,8 @@ public class QahomeRunnerTest {
             r.stop();
         }
 
-        // three system faults have cost three quarters of the patience: the last try does not wait until the case is given up
-        r = new Run("msg-slowdisk-last", new Properties());
-        try {
-            FakeBuilder b = r.builder;
-            b.plan.clear();
-            b.plan.add("pass");
-            b.caseMs = 1_050;
-            b.entries = e -> {
-                if (b.bodies.size() < 4) e.getJSONObject("result").getJSONObject("regression").put("fault", "free disk space fell to 3 MB");
-                return e;
-            };
-            r.timing.infraWaitMs = 4_000;
-            r.timing.testerCheckMs = 50;
-            b.disks = n -> new JSONObject[] {disk(b.bodies.size() > 2, 900, ""), disk(b.bodies.size() > 2, 700, "")};
-            check(r.go() == QahomeRunner.Outcome.IMPORTED && "OK/0/N/N".equals(r.items().get("pass")) && b.bodies.size() == 4
-                && r.log().contains("too slow for a run alone") && !r.log().contains("the disk of every tester is slow"), "slow, the last try: at once: " + r.items() + "\n" + r.log());
-        } finally {
-            r.stop();
-        }
+        fourTries("msg-slowdisk-last", 3, false);   // the last try does not wait until the case is given up
+        fourTries("msg-slowdisk-held", 0, true);   // the wait costs no try: with it only two would fit into the patience
 
         r = new Run("msg-slowdisk-stays", new Properties());
         try {

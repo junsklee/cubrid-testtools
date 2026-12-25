@@ -426,8 +426,8 @@ disk hangs, `disk` says so. `GET /alive` answers only `startedAt`, when the test
 it does: the Builder asks it whether the tester is still there (section 3, `TesterWatch`).
 The runner asks before a run starts and every 5 minutes. A tester with `diskOk` false gets no cases. Failed
 cases run alone only on testers whose disk is not too slow for that (`slowForAlone`); when all are, they wait, and so does a
-request whose cases all met a system fault: at most 30 minutes in all, and no longer when three quarters of their patience are
-gone (section 3). The runner looks once more before it lets them wait, and then every 15 seconds. The report says how each disk did.
+request whose cases all met a system fault: at most 30 minutes in all, which cost no patience, and not at all when three
+quarters of that are gone (section 3). The runner looks once more before it lets them wait, and then every 15 seconds. The report says how each disk did.
 
 The settings are described in `conf/tester.conf` (keys `regression_*`).
 
