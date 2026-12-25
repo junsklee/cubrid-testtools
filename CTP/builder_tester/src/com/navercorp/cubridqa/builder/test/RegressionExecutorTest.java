@@ -30,6 +30,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 import java.util.stream.Stream;
 
@@ -72,6 +73,7 @@ public class RegressionExecutorTest {
             notRemoved(root.resolve("notremoved"));
             notCleaned(root.resolve("notcleaned"));
             housekeepingPauses(root.resolve("pauses"));
+            slowAround(root.resolve("slow"));
         } finally {
             SafeIo.deleteDirectory(root.toFile());
         }
@@ -130,8 +132,11 @@ public class RegressionExecutorTest {
             "-Dbt.health.lists.seconds=1",
             "-cp", System.getProperty("java.class.path"), RegressionExecutorTest.class.getName(), step, dir.toString());
         pb.environment().put("PATH", path);
+        if (Files.exists(dir.resolve("minute"))) pb.command().add(1, "-Dbt.regression.minute.ms=" + text(dir.resolve("minute")));
         File out = dir.resolve(step + ".out").toFile();
-        int exit = pb.redirectErrorStream(true).redirectOutput(out).start().waitFor();
+        Process p = pb.redirectErrorStream(true).redirectOutput(out).start();
+        int exit = p.waitFor(3, TimeUnit.MINUTES) ? p.exitValue() : -1;
+        p.destroyForcibly();
         System.out.print(text(out.toPath()));
         return exit;
     }
@@ -689,6 +694,42 @@ public class RegressionExecutorTest {
         check(failed == 1, "failed once: " + failed);
     }
 
+    // ------------------------------------------------------------------ a busy disk
+
+    /** Docker fails, and what comes after a case takes its time: the case's result comes all the same. */
+    private static void slowAround(Path dir) throws Exception {
+        String ok = "say START; echo 'x-1 : OK' > $W/regression/result; ";
+        String counted = "echo 0 > $W/regression/cores.found; ";
+        String[][] cases = {   // the container, bt.regression.minute.ms with regression_finish_minutes=1, the step, status and fault
+            {"timeout", ok + "until_ ended; sleep 1; say END 137; " + counted + "say DONE\n", "4000", "overdue", "fail", ""},
+            {"cores", ok + "say END 0; sleep 6; " + counted + "say DONE\n", "4000", "case", "pass", ""},
+            {"check", ok + "say END 0; " + counted + "exec sleep 100\n", "2000", "case", "execution_error", "CTP's after-case check did not finish"},
+            {"health", ok + "say END 0; " + counted + "say DONE; phase done; until_ go\n", "60000", "goes", "pass", ""},
+            {"container", ok + "say END 0; " + counted + "say DONE; exec sleep 100\n", "500", "case", "pass", ""},
+            {"stuck", ok + "say END 0; " + counted + "say DONE; exec sleep 100\n", "500", "stuck", "pass", ""}};
+        for (String[] c : cases) {
+            Path d = dir.resolve(c[0]);
+            stage(d, c[1]);
+            // ending a case fails twice, and then takes longer than the case has after it
+            write(d.resolve("bin/docker"), text(d.resolve("bin/docker")).replace("\nesac\n",
+                "\nexec) echo >> tries; [ $(wc -l < tries) = 3 ] || { echo busy; exit 1; }; sleep 5; touch ended;;\nesac\n"));
+            write(d.resolve("tester.conf"), text(d.resolve("tester.conf")) + "regression_finish_minutes=1\n");
+            write(d.resolve("minute"), c[2]);
+            if (c[3].equals("stuck")) write(d.resolve("stuck"), "");
+            check(run(c[3], d) == 0, c[0] + ": it ends");
+            JSONObject answer = new JSONObject(text(d.resolve("answer")));
+            JSONObject seen = answer.getJSONObject("regression");
+            check(answer.getString("status").equals(c[4]) && seen.getString("fault").equals(c[5]) && seen.getBoolean("timedOut") == c[0].equals("timeout")
+                && seen.getString("result").equals("x-1 : OK\n"), c[0] + ": " + answer);
+            boolean goes = !c[1].endsWith("sleep 100\n");
+            check(text(d.resolve("docker.log")).contains("rm -f " + text(d.resolve("name"))) != goes, c[0] + ": its container is removed when it does not go");
+        }
+    }
+
+    private static boolean healthRuns() {
+        return Thread.getAllStackTraces().keySet().stream().anyMatch(t -> t.getName().equals("regression-health") && t.isAlive());
+    }
+
     // ------------------------------------------------------------------ in the process of a step
 
     private static void step(String step, Path dir) throws Exception {
@@ -749,9 +790,28 @@ public class RegressionExecutorTest {
                 sharedCtp(new SharedCtp(ctp, dir.resolve("work"), 18990, "p"), commit);
                 break;
             }
+            case "goes": {
+                boolean[] ended = new boolean[1];
+                Thread watch = new Thread(() -> {
+                    try {
+                        await(dir, "done");
+                        for (int i = 0; i < 100 && healthRuns(); i++) Thread.sleep(100);
+                        ended[0] = !healthRuns();
+                        write(dir.resolve("go"), "");
+                    } catch (Exception e) {
+                        LOG.warning(e.toString());
+                    }
+                });
+                watch.setDaemon(true);
+                watch.start();
+                step("case", dir);
+                check(ended[0], "what the disk does while the container goes is not the case's own");
+                break;
+            }
+            case "overdue":
             case "case": {
                 JSONObject r = request();
-                r.getJSONObject("regression").put("scratch", "tester");
+                r.getJSONObject("regression").put("scratch", "tester").put("caseTimeoutMinutes", step.equals("overdue") ? 0 : 1);
                 if (Files.exists(dir.resolve("writes"))) {
                     r.put("observedWriteMb", Long.parseLong(text(dir.resolve("writes"))));
                     r.getJSONObject("regression").put("alone", Boolean.parseBoolean(text(dir.resolve("alone"))));
@@ -770,7 +830,7 @@ public class RegressionExecutorTest {
                 Path work = Files.createTempDirectory(dir.resolve("work"), "test_");
                 TestResult answer = e.execute(new TestRequest(request()), work, LOG);
                 write(dir.resolve("answer"), TestOrchestrator.convertToJSONObject(answer).toString());
-                boolean container = !answer.getStatus().equals("pass");   // it hangs, too
+                boolean container = !text(dir.resolve("container.sh")).endsWith("say DONE\n");   // it hangs, too
                 String rm = "rm -f " + text(dir.resolve("name"));
                 check(text(dir.resolve("docker.log")).contains(rm) == container && caseDirectories(dir).size() == 1, "they are left");
                 check(Files.exists(work.resolve(".regression_owner")) && Files.exists(work.resolve("KEEP_WORKSPACE")), "the caller does not delete the rest");

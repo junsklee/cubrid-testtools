@@ -191,7 +191,8 @@ public final class RegressionScript {
         s.append("[ -r ").append(OUT).append('/').append(ENV_FILE).append(" ] && . ").append(OUT).append('/').append(ENV_FILE).append(" >/dev/null 2>&1\n");
         s.append("P=$(cat ").append(OUT).append('/').append(CASE_PID_FILE).append(" 2>/dev/null)\n");
         s.append("tree() { local c; for c in $(ps -o pid= --ppid \"$1\" 2>/dev/null); do tree \"$c\"; echo \"$c\"; done; }\n");
-        s.append("[ -z \"$P\" ] || kill -STOP $P 2>/dev/null\n");
+        // Docker can be late with it, or run it twice: when the case is over, its check must not be disturbed
+        s.append("[ -z \"$P\" ] || kill -STOP $P 2>/dev/null || { echo timeout-handled; exit 0; }\n");
         s.append("timeout -k 5 60 cubrid service stop >/dev/null 2>&1\n");
         for (String name : new String[]{"cub_admin", "cub_master", "cub_auto", "cub_broker", "cub_server", "cub",
                 "broker", "cm_admin", "csql", "loadjava", "make_locale", "migrate", "shard", "java", "sleep", "expect", "dos2unix"}) {

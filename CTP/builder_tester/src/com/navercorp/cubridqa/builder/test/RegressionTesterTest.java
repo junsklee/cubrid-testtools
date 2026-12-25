@@ -1029,6 +1029,13 @@ public class RegressionTesterTest {
             check(!Files.exists(java.nio.file.Paths.get("/proc", text(c.root.resolve("server")).trim(), "stat")), "its server is gone");
             check(hangs ? a.coresFound == 0 && a.result.equals("\nx-1 : OK\n") : a.coresFound == 1 && shown(a).hasCore(),
                 "what the stop left is found: " + a.coresFound + " " + a.result);
+
+            // once more, for Docker was late: what runs now is the check
+            Process later = new ProcessBuilder("bash", "-c", "echo $$ > " + c.root.resolve("server") + "; exec sleep 60").start();
+            await("its pid", () -> later.isAlive() && !text(c.root.resolve("server")).trim().isEmpty());
+            Process twice = new ProcessBuilder("bash", "-c", t).redirectErrorStream(true).redirectOutput(c.root.resolve("timeout").toFile()).start();
+            check(twice.waitFor(20, TimeUnit.SECONDS) && text(c.root.resolve("timeout")).equals("timeout-handled\n") && later.isAlive(), "a case that is over is left alone");
+            later.destroyForcibly();
         }
     }
 

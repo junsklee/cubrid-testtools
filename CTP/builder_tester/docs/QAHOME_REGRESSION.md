@@ -322,11 +322,14 @@ fault** in the answer, and the runner sends the case elsewhere.
 - **Timeout** (`caseTimeoutMinutes`, from the start marker): the tester ends the case's processes inside
   the container the way CTP does: `cubrid service stop`, CUBRID's processes by name, shared memory, and last the
   case's own process tree. The case's shell is held first and ended last, because the script goes on with the
-  after-case check when it is gone, and a core of the stop must be there by then. The container is removed by
-  force only when the check does not end within `regression_finish_minutes` (10), or `regression_crash_minutes`
-  (60) when the case left a core.
-- **Health** while the case runs, every half second: free space of the work directory, the scratch directory and
-  Docker's root (under `regression_disk_free_min_mb`, 1 GB, is a fault); processes the kernel killed for
+  after-case check when it is gone, and a core of the stop must be there by then. When `docker exec` fails or takes
+  over 150 seconds, it is tried again, three times in all. The container is removed by force only when the check does
+  not end within `regression_finish_minutes` (30), or `regression_crash_minutes` (60) when the case left a core or its
+  cores are not counted yet.
+- **The container's end** is not the case's: its result is complete by then. A container that is not gone 5 minutes after
+  its script is removed by force, and what Docker does not remove the tester tries again later.
+- **Health** until the container's script is done, every half second: free space of the work directory, the scratch
+  directory and Docker's root (under `regression_disk_free_min_mb`, 1 GB, is a fault); processes the kernel killed for
   memory on the host (`/proc/vmstat`, so also those of other containers) or in the container (its cgroup);
   hits of the container's process limit. Any of them makes the answer a fault, whatever the verdict.
 - **A full disk between two looks** shows in what the case met: "No space left on device", or CUBRID's own words

@@ -1181,10 +1181,10 @@ public class BuilderConfig {
 
     /**
      * regression_finish_minutes: after a timeout or the case's end, how long the after-case check may
-     * take before the container is removed (10 by default).
+     * take before the container is removed (30 by default: on a busy disk each step of it can take minutes).
      */
     public int getRegressionFinishMinutes() {
-        return intProperty("regression_finish_minutes", 10, 1, 240);
+        return intProperty("regression_finish_minutes", 30, 1, 240);
     }
 
     /**
