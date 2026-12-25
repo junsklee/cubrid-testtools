@@ -380,6 +380,7 @@ public class RegressionExecutorTest {
         String docker = text(dir.resolve("docker.log"));
         check(docker.contains("run --rm -i ") && docker.contains(" --init ") && docker.contains(" --oom-score-adj=500 "),
             "its container listens to the tester, ends with its script, and is the kernel's first choice: " + docker);
+        check(docker.contains(" --ulimit nofile=327680:327680 ") && docker.contains(" --sysctl net.core.somaxconn=2048 "), "limits as on a CTP node: " + docker);
         String script = text(dir.resolve("script"));
         check(script.startsWith("#!/bin/bash\n" + RegressionScript.endsOnALine()), "that is the first thing its script does: " + script.substring(0, 200));
     }

@@ -279,7 +279,8 @@ on the tester's side (image, checkout, `docker run`, a container that dies or ha
 fault** in the answer, and the runner sends the case elsewhere.
 
 - **Container.** The optimized executor's image, checkout, set-up script and process and I/O limits,
-  plus `--ulimit core` (`regression_core_limit_mb`, 10 GB) and labels naming the tester instance and its
+  plus `--ulimit core` (`regression_core_limit_mb`, 10 GB), the CTP nodes' limits for open files (327,680) and for
+  connections that wait to be taken (2,048; a new container has 128), and labels naming the tester instance and its
   process. **No CPU or memory limit from predictions** (D14): CTP gives a case none, and a 512 MB limit had the
   kernel kill `cub_server` in two of three real cases. `regression_memory_limit_mb` sets one explicitly.
   `scratch: disk` keeps the case's scratch layer in the work directory.

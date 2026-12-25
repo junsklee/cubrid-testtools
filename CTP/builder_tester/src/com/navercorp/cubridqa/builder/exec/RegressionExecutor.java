@@ -90,6 +90,12 @@ public final class RegressionExecutor {
     /** For the container that makes CUBRID's configuration files: seconds, but on a busy disk its start alone takes minutes. */
     private static final int CONF_LIMIT_SECONDS = 1200;
     private static final int OOM_SCORE_ADJ = 500;
+    /**
+     * What the CTP nodes have and a new container does not: 327,680 open files (Docker's 1,048,576 make cub_master, which
+     * closes them all, start 0.7 s later), and 2,048 connections that may wait to be taken. The kernel begins each new
+     * network with 128, and a case with hundreds of clients on a busy machine could see refused ones that no CTP node has.
+     */
+    private static final List<String> CTP_NODE_LIMITS = Arrays.asList("--ulimit", "nofile=327680:327680", "--sysctl", "net.core.somaxconn=2048");
     private static final long MB = 1024L * 1024L;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static volatile Path dockerRoot;
@@ -610,6 +616,7 @@ public final class RegressionExecutor {
         long coreBytes = config.getRegressionCoreLimitMb() * MB;
         cmd.add("--ulimit");
         cmd.add("core=" + coreBytes + ":" + coreBytes);
+        cmd.addAll(CTP_NODE_LIMITS);
         cmd.addAll(Arrays.asList("--log-driver", "json-file", "--log-opt", "max-size=50m", "--log-opt", "max-file=3"));
         // If memory does run out, the kernel takes a process of a case (a system fault: it runs again), not Docker, the Builder or the tester
         cmd.add("--oom-score-adj=" + OOM_SCORE_ADJ);
