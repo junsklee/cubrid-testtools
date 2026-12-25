@@ -17,14 +17,14 @@ import java.util.logging.Logger;
 
 /**
  * A log handler that nobody waits for: one thread writes the lines, in their order. For the logs that every thread of the
- * Builder or the tester writes to (the console, which their start scripts put into a file, and the Builder's own log): they
- * are on the disk that the tests use, where a write can take minutes, and java.util.logging's handlers write under one lock,
- * so that then every thread with something to say would stand still.
+ * Builder or the tester writes to (the console, which their start scripts put into a file, the Builder's own log, and each
+ * request's log): they are on the disk that the tests use, where a write can take minutes, and java.util.logging's handlers
+ * write under one lock, so that then every thread with something to say would stand still.
  */
 public final class BackgroundLog extends Handler {
     /** The lines of one log that may wait for the disk; what is above it is counted and left out. */
     private static final long MAX_WAITING_BYTES = 32L << 20;
-    /** At the end of the process: the longest wait for the last lines. */
+    /** At the end of a log or of the process: the longest wait for the last lines. */
     private static final long LAST_LINES_MS = 5_000;
 
     private static final class Console {
@@ -37,14 +37,22 @@ public final class BackgroundLog extends Handler {
     }
 
     private final Writer writer;
+    private final boolean alone;
 
+    /** A log of its own: {@link #close} ends it. */
     public BackgroundLog(OutputStream out, Formatter formatter, Level level) {
-        this(new Writer(out, MAX_WAITING_BYTES), formatter, level);
+        this(new Writer(out, MAX_WAITING_BYTES), true, formatter, level);
         writer.start();
     }
 
+    /** One of several handlers with the same writer, which goes on without it. */
     public BackgroundLog(Writer writer, Formatter formatter, Level level) {
+        this(writer, false, formatter, level);
+    }
+
+    private BackgroundLog(Writer writer, boolean alone, Formatter formatter, Level level) {
         this.writer = writer;
+        this.alone = alone;
         setFormatter(formatter);
         setLevel(level);
     }
@@ -84,8 +92,14 @@ public final class BackgroundLog extends Handler {
         writer.await(LAST_LINES_MS);
     }
 
+    /** The stream is closed behind the last line. Who reads the log now finds all of it: this waits as {@link #flush} does. */
     @Override
-    public void close() { }
+    public void close() {
+        if (alone) {
+            writer.end();
+            flush();
+        }
+    }
 
     /** Writes the lines of any number of handlers to one stream. */
     public static final class Writer implements Runnable {
@@ -96,6 +110,7 @@ public final class BackgroundLog extends Handler {
         private final ArrayDeque<byte[]> lines = new ArrayDeque<>();
         private long bytes;       // of the lines above, and of those being written
         private long leftOut;
+        private boolean ended;
 
         public Writer(OutputStream out, long max) {
             this.out = out;
@@ -111,12 +126,21 @@ public final class BackgroundLog extends Handler {
         void add(String line) {
             byte[] b = line.getBytes(Charset.defaultCharset());
             synchronized (lines) {
+                if (ended) return;
                 if (bytes + b.length > max) {
                     leftOut++;
                     return;
                 }
                 lines.add(b);
                 bytes += b.length;
+                lines.notifyAll();
+            }
+        }
+
+        /** No more lines: the stream is closed when those that wait are written, and the thread ends. */
+        void end() {
+            synchronized (lines) {
+                ended = true;
                 lines.notifyAll();
             }
         }
@@ -128,7 +152,8 @@ public final class BackgroundLog extends Handler {
                 while (true) {
                     long taken = 0;
                     synchronized (lines) {
-                        while (lines.isEmpty()) lines.wait();
+                        while (lines.isEmpty() && !ended) lines.wait();
+                        if (lines.isEmpty() && leftOut == 0) break;
                         while (!lines.isEmpty() && taken < BATCH_BYTES) {
                             byte[] b = lines.remove();
                             batch.write(b, 0, b.length);
@@ -152,8 +177,11 @@ public final class BackgroundLog extends Handler {
                         lines.notifyAll();
                     }
                 }
+                out.close();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            } catch (IOException e) {
+                // closing: every line was written before
             }
         }
 

@@ -1,12 +1,15 @@
 package com.navercorp.cubridqa.builder.logging;
 
-import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.logging.*;
 
@@ -18,7 +21,7 @@ public class RequestLogManager {
     private static RequestLogManager instance;
     private final LogConfig config;
     private final Logger systemLogger;
-    // Request loggers with an open FileHandler, keyed "<requestId>.<component>". Strong references keep
+    // Request loggers with an open file, keyed "<requestId>.<component>". Strong references keep
     // java.util.logging from collecting a logger (and leaking its handler) while it is attached.
     private final Map<String, Logger> requestLoggers = new HashMap<>();
     private final Map<String, Path> attachedLogPaths = new HashMap<>();
@@ -101,12 +104,10 @@ public class RequestLogManager {
         Files.createDirectories(requestDir);
         logger.setUseParentHandlers(false);
         // The log was never attached here, or its directory was deleted (cancel): start fresh.
-        closeHandlers(logger);
+        close(detach(logger));
 
-        // File handler for request-specific log (no rotation)
-        FileHandler fileHandler = new FileHandler(logPath.toString(), 0, 1, true);
-        fileHandler.setFormatter(new RequestLogFormatter(requestId));
-        logger.addHandler(fileHandler);
+        // The request's own log (no rotation)
+        logger.addHandler(new BackgroundLog(new FileOutputStream(logPath.toFile(), true), new RequestLogFormatter(requestId), Level.ALL));
 
         // Console handler for debugging
         logger.addHandler(BackgroundLog.console(new RequestLogFormatter(requestId), consoleLevel()));
@@ -118,28 +119,41 @@ public class RequestLogManager {
     }
 
     /**
-     * Close the file handlers of every component logger of a request (end of request, cancel,
-     * finalize). A later {@link #getRequestLogger} call reopens the log in append mode.
+     * Close the files of every component logger of a request (end of request, cancel, finalize).
+     * All lines are in them when this returns, unless the disk hangs: then they follow later.
+     * A later {@link #getRequestLogger} call reopens the log in append mode.
      */
-    public synchronized void closeRequestLoggers(String requestId) {
+    public void closeRequestLoggers(String requestId) {
         if (requestId == null) {
             return;
         }
         String prefix = requestId + ".";
-        Iterator<Map.Entry<String, Logger>> it = requestLoggers.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, Logger> entry = it.next();
-            if (entry.getKey().startsWith(prefix)) {
-                closeHandlers(entry.getValue());
-                attachedLogPaths.remove(entry.getKey());
-                it.remove();
+        List<Handler> handlers = new ArrayList<>();
+        synchronized (this) {
+            Iterator<Map.Entry<String, Logger>> it = requestLoggers.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Logger> entry = it.next();
+                if (entry.getKey().startsWith(prefix)) {
+                    handlers.addAll(detach(entry.getValue()));
+                    attachedLogPaths.remove(entry.getKey());
+                    it.remove();
+                }
             }
         }
+        close(handlers);  // without the lock: other requests' tests need it to start
     }
 
-    private static void closeHandlers(Logger logger) {
-        for (Handler h : logger.getHandlers()) {
+    /** Takes the logger's handlers off it. */
+    private static List<Handler> detach(Logger logger) {
+        List<Handler> handlers = Arrays.asList(logger.getHandlers());
+        for (Handler h : handlers) {
             logger.removeHandler(h);
+        }
+        return handlers;
+    }
+
+    private static void close(List<Handler> handlers) {
+        for (Handler h : handlers) {
             h.close();
         }
     }

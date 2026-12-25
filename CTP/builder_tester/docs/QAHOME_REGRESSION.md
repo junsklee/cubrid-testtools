@@ -362,8 +362,9 @@ fault** in the answer, and the runner sends the case elsewhere.
   when the tester works out whether another test fits. The expectation is near the highest use a run has shown, with
   a margin while few runs are known, and all cases together use half to three quarters of the sum: in a debug run
   with 24 places, 13 cases filled the books with 23.5 GB and used 12 to 18, and 11 cases waited beside them.
-- **The programs themselves.** Every thread of the tester and of the Builder writes to the same logs, so one thread does it
-  for all (`BackgroundLog`): a disk that hangs stops nobody who has something to log. And `bin/start_tester.sh` and
+- **The programs themselves.** Every thread of the tester and of the Builder writes to the same logs (the console, the
+  Builder's own, each request's), so one thread per log does it for all (`BackgroundLog`): a disk that hangs stops nobody
+  who has something to log. And `bin/start_tester.sh` and
   `bin/start_builder.sh` keep Java's young generation at 256 MB (`TESTER_JAVA_OPTS`, `BUILDER_JAVA_OPTS`). By its own choice
   the two programs held 4 GB on func45, 1.8 GB of them in the swap file, and stood still while a collection got that back.
 - **Statistics** of regression runs have a series of their own per build type (`regression-debug:<test>`), so

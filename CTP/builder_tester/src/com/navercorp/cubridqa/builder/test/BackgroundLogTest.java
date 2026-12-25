@@ -99,9 +99,8 @@ public class BackgroundLogTest {
         for (Thread t : threads) t.join(20_000);
         long ms = (System.nanoTime() - start) / 1_000_000;
         check(ms < 10_000 && disk.lines().isEmpty(), "40,000 lines of 8 threads while nothing can be written: " + ms + " ms");
-        slow.close();
         disk.hangs.countDown();
-        slow.flush();
+        slow.close();
         List<String> lines = disk.lines();
         int[] next = new int[8];
         for (String l : lines) {
