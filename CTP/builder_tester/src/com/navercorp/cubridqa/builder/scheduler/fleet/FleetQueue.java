@@ -289,14 +289,14 @@ public final class FleetQueue {
             alike.add(new double[] {id, loss});
         }
         if (at < 0) {
-            // None of these cases runs, and none may start on a tester that nobody knows: the shortest one shows what it can do
+            // Nobody knows any of these testers, so there is none to keep the cases for: short ones show what each of them can do
+            for (Fleet.Node n : there) if (known(n, now)) return null;
             int id = shortestWaiting();
-            for (int a = 0; a < f && running.isEmpty(); a++) {
-                if (!known[a] && mayStart(free.get(a), freeSeen[a], id, expected(freeSeen[a], id), inUse[a], used[a], limit[a], false, now)) {
-                    return choice(id, free.get(a), end, now);
-                }
+            for (int a = 0; a < f; a++) {
+                if (mayStart(free.get(a), freeSeen[a], id, expected(freeSeen[a], id), inUse[a], used[a], limit[a], false, now)
+                    && (at < 0 || free.get(a).busy() < free.get(at).busy())) at = a;
             }
-            return null;
+            return at < 0 ? null : choice(id, free.get(at), end, now);
         }
         for (double[] x : alike) {
             if (x[1] <= bestLoss * 1.2) return choice((int) x[0], free.get(at), end, now);

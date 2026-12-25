@@ -196,6 +196,35 @@ public class FleetQueueTest {
             check(w.run(0) == (testers == 1 ? 640 : 500), "and they are over after " + w.now);
         }
 
+        // Two kinds that nobody knows: neither waits for the other, and both begin with short cases
+        w = new World();
+        w.tester("new", "N", 8, 64000, 3, "");
+        w.tester("newer", "M", 8, 64000, 3, "");
+        w.unknown.add("N");
+        w.unknown.add("M");
+        w.cases("N", 300, 300, 300, 300, 300, 300, 300, 300, 1000, 100, 90, 80);
+        w.cases("M", 300, 300, 300, 300, 300, 300, 300, 300, 1000, 100, 90, 80);
+        w.start(0);
+        check(w.at("new").size() == 3 && w.at("newer").size() == 3, "all places are used: " + w.where);
+        check(!w.where.containsKey(8) && w.where.containsKey(9) && w.where.containsKey(10) && w.where.containsKey(11), "the short ones first, the longest later: " + w.where);
+        for (int id : new int[] {9, 10, 11}) w.finish(id, 200);
+        w.start(200);
+        check(w.where.containsKey(8), "after three minutes they are measured: the longest one starts");
+
+        w = new World();
+        for (String kind : new String[] {"N", "M"}) {
+            w.tester("a " + kind, kind, 8, 4000, 20, "");
+            w.unknown.add(kind);
+            for (int i = 0; i < 100; i++) w.add(kind, new FleetCase(300, 1, 390, 390, 0, true));
+        }
+        w.ready();
+        FleetQueue.Choice one = w.queue.next(0, t -> true);
+        w.queue.started(one.id, one.tester, 0);
+        check(!w.queue.next(0, t -> true).tester.equals(one.tester), "they take turns");
+        w.queue.back(one.id);
+        w.start(0);
+        check(w.at("a N").size() == 10 && w.at("a M").size() == 10, "within their memory: " + w.at("a N").size() + ", " + w.at("a M").size());
+
         // Only another request's cases run on two kinds that nobody knows: one of ours has to measure them
         w = new World();
         w.tester("new", "N", 8, 64000, 4, "");
@@ -443,8 +472,10 @@ public class FleetQueueTest {
         double rule = 0, plain = 0;
         for (int seed = 0; seed < situations; seed++) {
             double[] ends = new double[2];
+            int unknownKinds = 0;
             for (int way = 0; way < 2; way++) {
                 World w = randomWorld(new Random(seed));
+                unknownKinds = w.unknown.size();
                 if (way == 1) w.plain = true;
                 else w.trouble = seed % 3 == 0 ? new Random(seed) : null;
                 ends[way] = w.go();
@@ -454,9 +485,11 @@ public class FleetQueueTest {
             if (seed % 3 != 0) {
                 rule += ends[0];
                 plain += ends[1];
-                check(ends[0] < 1.6 * ends[1] + 60, "situation " + seed + ": " + ends[0] + " s, the longest first to whoever is free: " + ends[1]);
+                // with several kinds that nobody knows the longest case can go to the slowest one: 3.2 times slower at most
+                check(ends[0] < (unknownKinds > 1 ? 3.2 : 1.6) * ends[1] + 60, "situation " + seed + ": " + ends[0] + " s, the longest first to whoever is free: " + ends[1]);
             }
         }
+        System.out.println("random situations: the rule needs " + rule / plain + " of the time of the longest first to whoever is free");
         check(rule < .97 * plain, "on average the rule is better than the longest first to whoever is free: " + rule / plain);
     }
 
@@ -470,15 +503,15 @@ public class FleetQueueTest {
             int k = r.nextInt(kinds);
             w.tester("t" + t, "K" + k, 4 + r.nextInt(13), 8000 + r.nextInt(24000), 1 + r.nextInt(12), r.nextInt(3) == 0 ? "" : "s" + r.nextInt(2));
         }
-        boolean unknown = r.nextInt(3) == 0;
-        if (unknown) w.unknown.add("K" + (kinds - 1));
+        boolean unknown = r.nextInt(3) == 0, all = r.nextInt(3) == 0;
+        for (int k = 0; unknown && k < kinds; k++) if (all || k == kinds - 1) w.unknown.add("K" + k);
         for (int i = 0; i < count; i++) {
             double s = 5 + 40 * Math.exp(r.nextGaussian()), cpu = r.nextDouble(), mean = 100 + 600 * r.nextDouble();
             if (r.nextInt(30) == 0) s *= 10;
             for (int k = 0; k < kinds; k++) {
                 double there = s * (1 - cpu) + s * cpu * speed[k];
                 w.truth.computeIfAbsent("K" + k, x -> new ArrayList<>()).add(there * (.8 + .4 * r.nextDouble()));
-                boolean guess = unknown && k == kinds - 1;
+                boolean guess = w.unknown.contains("K" + k);
                 w.add("K" + k, new FleetCase(guess ? s : there, s * cpu * (guess ? 1 : speed[k]), mean, mean * (1 + r.nextDouble()), s * (1 - cpu) * r.nextDouble(), true));
             }
         }
