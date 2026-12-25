@@ -175,6 +175,7 @@ public class BuilderCheck {
             ctpCommit(a, pkg);
             sentTwice(a, b, pkg);
             quiet(a, pkg);
+            quietBeside(a, b, pkg);
             quarantine(a, b, pkg);
             hangup(a, b, pkg);
             stall(a, pkg);
@@ -364,6 +365,31 @@ public class BuilderCheck {
         check(a.busiest.getOrDefault(id, 99) <= 2, "testerMaxTests 2: at most " + a.busiest.get(id) + " tests ran when one of them started");
         check(((JSONArray) follow(other, 60_000)[0]).length() == 12, "the other request goes on to its end");
         a.caseMs = 300;
+    }
+
+    /** The runner sends a long failed case early: the suite's request goes on, and the one tester that is to be quiet drains. */
+    static void quietBeside(FakeTester a, FakeTester b, String pkg) throws Exception {
+        a.mode = "ok"; b.mode = "ok"; a.caseMs = 1_200; b.caseMs = 1_200;
+        int maxB = b.maxRunning.getAndSet(0);
+        String suite = call("POST", "/build", request(pkg, cases(12), java.util.Arrays.asList(a, b), 3, 30)).getString("taskId");
+        long t0 = System.currentTimeMillis();
+        while (a.running.get() + b.running.get() < 6 && System.currentTimeMillis() - t0 < 30_000) Thread.sleep(20);
+        check(a.running.get() == 3 && b.running.get() == 3, "the suite fills both testers: " + a.running.get() + ", " + b.running.get());
+        JSONObject early = request(pkg, cases(1), Collections.singletonList(a), 1, 30);
+        early.getJSONObject("regression").put("testerMaxTests", 2).put("key", "early");
+        String id = call("POST", "/build", early).getString("taskId");
+        JSONArray result = (JSONArray) follow(id, 60_000)[0];
+        int onA = a.perRequest.get(suite);
+        int onB = b.perRequest.get(suite);
+        boolean suiteRan = "running".equals(call("GET", "/results?taskId=" + suite + "&after=0&waitMs=0", null).optString("state"));
+        check(result.length() == 1 && result.getJSONObject(0).getString("node").equals(a.node), "the failed case ran on its tester: " + result);
+        check(suiteRan, "and before the suite was through");
+        check(a.busiest.getOrDefault(id, 99) <= 2, "beside at most one other test: " + a.busiest.get(id));
+        check(((JSONArray) follow(suite, 60_000)[0]).length() == 12, "the suite has all its results");
+        check(b.maxRunning.get() == 3 && onB >= 6 && onA <= onB, "the other tester went on with as many as before: " + b.maxRunning.get()
+            + " at once; until the failed case was through " + onB + " cases, the quiet one " + onA);
+        b.maxRunning.accumulateAndGet(maxB, Math::max);
+        a.caseMs = 300; b.caseMs = 300;
     }
 
     static void quarantine(FakeTester a, FakeTester b, String pkg) throws Exception {
