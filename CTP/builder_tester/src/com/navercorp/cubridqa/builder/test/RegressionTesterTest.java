@@ -904,9 +904,11 @@ public class RegressionTesterTest {
     /** On a busy disk a core takes minutes to be written: it counts as soon as its file is there, and CTP's check gets the whole one. */
     static void halfCore(Path root) throws Exception {
         String line = ": NOK found core file (CTP's check of it did not finish)";
-        String dies = "echo 'x-1 : OK' >> x.result\nmkdir -p $QDR_PROC/77\nprintf 'Name:\\tcub_server\\nCoreDumping:\\t1\\n' > $QDR_PROC/77/status\n"
-            + "(until [ -f ../file ]; do sleep 0.05; done; echo half > $CUBRID/core.77; until [ -f ../end ]; do sleep 0.05; done\n"
-            + "echo whole >> $CUBRID/core.77; printf 'CoreDumping:\\t0\\n' > $QDR_PROC/77/status) < /dev/null > /dev/null 2>&1 &\n";
+        // a wait ends after a minute, or with the test's directory: the process must not outlive a test that fails
+        String until = "until_() { for i in $(seq 1200); do [ ! -f $1 ] && [ -d $CUBRID ] || return 0; sleep 0.05; done; }\n";
+        String dies = until + "echo 'x-1 : OK' >> x.result\nmkdir -p $QDR_PROC/77\nprintf 'Name:\\tcub_server\\nCoreDumping:\\t1\\n' > $QDR_PROC/77/status\n"
+            + "(until_ ../file; echo half > $CUBRID/core.77; until_ ../end; echo whole >> $CUBRID/core.77\n"
+            + "printf 'CoreDumping:\\t0\\n' > $QDR_PROC/77/status) < /dev/null > /dev/null 2>&1 &\n";
         for (String mode : new String[] {"after", "inside", "gone", "never"}) {
             Container c = new Container(root.resolve(mode));
             boolean inside = mode.equals("inside");
@@ -920,7 +922,7 @@ public class RegressionTesterTest {
                 check(!text(check).equals(text), "its limit");
             }
             // what else is read at the case's end can take minutes, too
-            script(c.root.resolve("bin/grep"), "case \"$*\" in *'No space left'*) until [ -f " + c.root + "/read ]; do sleep 0.05; done;; esac\nexec /bin/grep \"$@\"\n");
+            script(c.root.resolve("bin/grep"), until + "case \"$*\" in *'No space left'*) until_ " + c.root + "/read;; esac\nexec /bin/grep \"$@\"\n");
             Path result = c.out.resolve(RegressionScript.RESULT_FILE), cores = c.out.resolve(RegressionScript.CORES_FILE), seen = c.cubrid.resolve("seen");
             Process p = c.start();
             if (!inside) await("the cores are counted first", () -> has(cores, "0\n"));
@@ -928,18 +930,18 @@ public class RegressionTesterTest {
             write(c.cases.resolveSibling("file"), "");
             await("half a core counts", () -> has(result, line));
             check(text(result).contains("x-1 : OK") && !Files.exists(seen), mode + ": and is waited for: " + text(result));
-            if (mode.equals("gone")) {
-                c.gone();
-                p.waitFor();
-                RegressionAnswer a = c.answer(c.crashes(3));
-                check(!a.console.done() && a.fault() == null && shown(a).hasCore(), "it counts when the container goes meanwhile: " + a.fault() + " " + a.result);
-                continue;
-            }
-            if (!mode.equals("never")) write(c.cases.resolveSibling("end"), "");
+            if (mode.equals("gone")) c.gone();
+            else if (!mode.equals("never")) write(c.cases.resolveSibling("end"), "");
             check(p.waitFor(60, TimeUnit.SECONDS), "the script ends");
             RegressionAnswer a = c.answer(c.crashes(3));
-            check(text(seen).equals(mode.equals("never") ? "half\n" : "half\nwhole\n") && (!inside || a.console.console().equals("half\nwhole\n")), mode + ": CTP's check gets " + text(seen));
-            check(a.console.done() && a.fault() == null && a.coresFound == 1, mode + ": the cores are counted once more: " + a.coresFound + " " + a.fault());
+            if (mode.equals("gone")) {
+                check(!a.console.done() && a.fault() == null && shown(a).hasCore(), "it counts when the container goes meanwhile: " + a.fault() + " " + a.result);
+            } else {
+                check(text(seen).equals(mode.equals("never") ? "half\n" : "half\nwhole\n") && (!inside || a.console.console().equals("half\nwhole\n")), mode + ": CTP's check gets " + text(seen));
+                check(a.console.done() && a.fault() == null && a.coresFound == 1, mode + ": the cores are counted once more: " + a.coresFound + " " + a.fault());
+            }
+            write(c.cases.resolveSibling("end"), "");
+            await("the core's writer goes", () -> has(c.root.resolve("proc/77/status"), "CoreDumping:\t0"));
         }
     }
 

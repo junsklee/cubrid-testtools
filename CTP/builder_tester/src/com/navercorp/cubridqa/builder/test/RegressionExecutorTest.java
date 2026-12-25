@@ -116,7 +116,7 @@ public class RegressionExecutorTest {
             + "  C=$(printf '%s\\n' \"$@\" | sed -n 's|:/workspace/CTP:ro$||p')\n"
             + "  printf '%s\\n' \"$@\" | grep -A 1 -x -- --name | tail -n 1 > name\n"
             + "  say() { [ $1 != DONE ] || echo 0 > $W/regression/final_check.exit; printf '\\n@@QDR-%s@@\\n' \"$1 $T${2:+ $2}\"; }\n"
-            + "  until_() { while [ ! -f $1 ]; do sleep 0.05; done; }\n"
+            + "  until_() { for i in {1..3000}; do [ ! -f $1 ] && [ -f container.sh ] || return 0; sleep 0.05; done; }\n"   // no wait outlives the test
             + "  phase() { echo $1 > phase; }\n"
             + "  . ./container.sh;;\n"
             + "esac\n");
@@ -268,7 +268,7 @@ public class RegressionExecutorTest {
     private static void answersAlways(Path dir) throws Exception {
         stage(dir, "");
         write(dir.resolve("bin/docker"), text(dir.resolve("bin/docker")).replace("info) echo /;;\n",
-            "info) echo /;;\nimages) while [ -f hang ]; do sleep 0.05; done; cat images;;\n"));
+            "info) echo /;;\nimages) for i in {1..3000}; do [ -f hang ] || break; sleep 0.05; done; cat images;;\n"));
         write(dir.resolve("images"), "cubrid-test:one\n<none>:<none>\n");
         int port;
         try (ServerSocket s = new ServerSocket(0)) {
