@@ -74,7 +74,7 @@ public final class RegressionExecutor {
     static final int CONSOLE_MAX_BYTES = 4 * 1024 * 1024;
     private static final long HEALTH_INTERVAL_MS = 500L;
     private static final long SETUP_LIMIT_MS = TimeUnit.MINUTES.toMillis(20);
-    /** A minute of a case's limits; shorter in tests. */
+    /** A minute of the limits here; shorter in tests. */
     private static final long MINUTE_MS = Long.getLong("bt.regression.minute.ms", 60_000L);
     /** How long Docker may take to end a case whose time is over, and how often it is asked. */
     private static final int END_LIMIT_SECONDS = 150;
@@ -82,6 +82,8 @@ public final class RegressionExecutor {
     /** How long a container may take to go when its script is done: it unmounts, and Docker deletes its files. */
     private static final int GONE_MINUTES = 5;
     private static final long SWEEP_INTERVAL_MS = TimeUnit.MINUTES.toMillis(10);
+    /** As long as something of an earlier process is there: its containers may still run, beside the new cases. */
+    private static final long LEFTOVERS_INTERVAL_MS = MINUTE_MS / 2;
     private static final int REMOVE_LIMIT_SECONDS = 300;
     /** For the container that makes CUBRID's configuration files: seconds, but on a busy disk its start alone takes minutes. */
     private static final int CONF_LIMIT_SECONDS = 1200;
@@ -206,7 +208,7 @@ public final class RegressionExecutor {
                     log.log(Level.WARNING, "Cleaning up crash archives failed", e);
                 }
                 try {
-                    Thread.sleep(SWEEP_INTERVAL_MS);
+                    Thread.sleep(clean ? SWEEP_INTERVAL_MS : LEFTOVERS_INTERVAL_MS);
                 } catch (InterruptedException e) {
                     return;
                 }

@@ -74,6 +74,7 @@ public class RegressionExecutorTest {
             dockerHangs(root.resolve("hangs"));
             notRemoved(root.resolve("notremoved"));
             notCleaned(root.resolve("notcleaned"));
+            leftoversSoon(root.resolve("soon"));
             housekeepingPauses(root.resolve("pauses"));
             slowAround(root.resolve("slow"));
         } finally {
@@ -705,7 +706,18 @@ public class RegressionExecutorTest {
         check(new JSONObject(text(dir.resolve("answer"))).getString("status").equals("pass"), "it passes all the same");
     }
 
-    /** What fails at every try is tried every ten minutes, not all the time. */
+    /** Docker is too busy to remove what an earlier process left behind: it is asked again soon, for the containers run beside the new cases. */
+    private static void leftoversSoon(Path dir) throws Exception {
+        stage(dir, "");
+        write(dir.resolve("ps"), "cafe01 another-process\n");
+        write(dir.resolve("stuck"), "");
+        write(dir.resolve("minute"), "2000");
+        write(Files.createDirectories(dir.resolve("work/test_1")).resolve(".regression_owner"),
+            new JSONObject().put("tester", "executor-test:18990").put("process", "another").toString());
+        check(run("soon", dir) == 0, "they go when Docker has time");
+    }
+
+    /** What fails at every try is tried after a pause, not all the time. */
     private static void housekeepingPauses(Path dir) throws Exception {
         stage(dir, "");
         Path work = Files.createDirectories(dir.resolve("work/test_1/regression_1"));
@@ -878,6 +890,16 @@ public class RegressionExecutorTest {
                 e.startHousekeeping(LOG);
                 for (int i = 0; i < 200 && Files.exists(work); i++) Thread.sleep(50);
                 check(text(dir.resolve("docker.log")).contains(rm) == container && !Files.exists(work), "the housekeeping removes them");
+                break;
+            }
+            case "soon": {
+                executor(dir, () -> { }).startHousekeeping(LOG);
+                String no = "Could not remove the regression containers left behind";
+                for (int i = 0; i < 600 && !text(dir.resolve("soon.out")).contains(no); i++) Thread.sleep(50);
+                check(text(dir.resolve("soon.out")).contains(no) && Files.exists(dir.resolve("work/test_1")), "Docker does not remove them at first");
+                Files.delete(dir.resolve("stuck"));
+                for (int i = 0; i < 600 && Files.exists(dir.resolve("work/test_1")); i++) Thread.sleep(50);
+                check(!Files.exists(dir.resolve("work/test_1")), "it is asked again long before the next sweep");
                 break;
             }
             case "remove":
