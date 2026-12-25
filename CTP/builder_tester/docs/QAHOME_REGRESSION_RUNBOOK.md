@@ -755,7 +755,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `CTP: ...` | The commit of CTP in the containers, the same for the whole run | |
 | `Not tested: N` *(N above 0)*, then one line for each case | No row in QAHome, with the reason | 1.10 |
 | `Not run alone: N failed case(s): ...` * | These failures count from the last run they had, not from their third, because the time was up or no tester was left | 1.11 |
-| `Crashes found: N, K different`, then for each SUMMARY `Nx ...`, `full: ...`, `case: ...` | All crashes of the run. `full:` names the archives with a core file, on which tester | Look at them in QAHome |
+| `Crashes found: N, K different`, then for each SUMMARY `Nx ...`, `full: ...`, `case: ...` | All crashes of the run. `full:` names the archives with a core file, on which tester. `(the disk stood still for N s while it ran)` beside a case: a debug server ends itself after some waits of a minute (`stop_execution`) or five (`pgbuf_timed_sleep`), so the storage may be the reason | Look at them in QAHome |
 | `Crash on a tester that was not healthy, not in QAHome: ...` * | A case crashed while, for example, the disk was full. It ran again. The archive is kept | Usually the machine's fault. Look at the archive (6.8) if the same SUMMARY comes again |
 | `Crash without an archive: ...` * | The crash is in QAHome, its files are not | The reason stands there. Disk full: 6.9 |
 | `Passed without any check: N`, then one line for each case | The case's result has neither `OK` nor `NOK`. CTP counts that as passed, so QAHome shows an ordinary OK, but the case tested nothing | Read the case. Usually it looks for something that is already over on a fast machine. `stat_info` does this in every release run on func45 |

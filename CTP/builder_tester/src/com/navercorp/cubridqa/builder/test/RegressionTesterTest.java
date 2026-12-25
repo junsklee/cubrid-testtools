@@ -313,7 +313,8 @@ public class RegressionTesterTest {
         check(stalled.fault() == null, "a slow disk is no fault");
         stalled.diskSyncMaxMs = 42_000;
         check(stalled.fault().equals("the disk hung while the case ran (a synced 4 KB write took 42 s), and it failed"), stalled.fault());
-        check(stalled.toJson().getJSONObject("health").getLong("diskSyncMaxMs") == 42_000, "the answer has the time");
+        check(stalled.toJson().getJSONObject("health").getLong("diskSyncMaxMs") == 42_000
+            && stalled.toJson().getJSONObject("health").getLong("diskStallMs") == 10_000, "the answer has the time and the limit");
         stalled.timedOut = true;
         check(stalled.fault().endsWith("and it timed out"), stalled.fault());
         stalled.coresFound = 1;

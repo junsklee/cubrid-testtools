@@ -50,11 +50,19 @@ final class CrashReport {
             }
             Group g = bySummary.computeIfAbsent(what, k -> new Group());
             g.count++;
-            g.cases.add(test);
+            g.cases.add(test + stall(seen));
             if ("full".equals(kept)) {
                 g.archives.add(where(seen, archive));
             }
         }
+    }
+
+    /** Debug servers give up on waits of their own (a minute, five minutes): whoever looks at the crash should know of such a disk. */
+    private static String stall(JSONObject seen) {
+        JSONObject health = seen.optJSONObject("health");
+        long limitMs = health == null ? 0 : health.optLong("diskStallMs");
+        long ms = health == null ? 0 : health.optLong("diskSyncMaxMs");
+        return limitMs > 0 && ms >= limitMs ? " (the disk stood still for " + ms / 1000 + " s while it ran)" : "";
     }
 
     private static String where(JSONObject seen, String archive) {

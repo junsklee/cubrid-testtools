@@ -191,6 +191,7 @@ public final class RegressionAnswer {
                 .put("diskFreeMinMb", diskFreeMinMb)
                 .put("diskFreeMinPath", diskFreeMinPath == null ? "" : diskFreeMinPath)
                 .put("diskSyncMaxMs", diskSyncMaxMs)
+                .put("diskStallMs", diskStallMs)
                 .put("diskSlowPercent", diskSlowPercent)
                 .put("scratch", scratch)
                 .put("refusedWrites", refusedWrites)

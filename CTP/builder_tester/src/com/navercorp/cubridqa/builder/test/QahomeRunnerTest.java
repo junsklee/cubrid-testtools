@@ -758,13 +758,21 @@ public class QahomeRunnerTest {
         Run r = new Run("msg-cores", new Properties());
         try {
             r.builder.plan.add("core2");
-            check(r.go() == QahomeRunner.Outcome.IMPORTED, "crash report: imported");
+            r.builder.entries = e -> {
+                String n = name(e.getString("test"));
+                if (n.startsWith("core")) {
+                    e.getJSONObject("result").getJSONObject("regression").getJSONObject("health").put("diskStallMs", 60_000).put("diskSyncMaxMs", n.equals("core2") ? 95_400 : 59_999);
+                }
+                return e;
+            };
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && "NOK/0/N/Y".equals(r.items().get("core2")), "crash report: imported, a crash is final whatever the disk did: " + r.items());
             // a restart reads the crashes from its ledger
             for (int i = 0; i < 2; i++) {
                 String report = new String(Files.readAllBytes(new File(r.cfg.runDir(), "report.txt").toPath()), StandardCharsets.UTF_8);
                 check(report.contains("Crashes found: 3, 2 different\n"), "crash report: how many: " + report);
                 check(report.contains("  2x Core dumped in qexec_execute at query_executor.c:1\n     full: qa@10.0.0.1:22 ~/ERROR_BACKUP/AUTO_x_20261223_120000.tar.gz\n     case: "
-                    + path("core") + "\n     case: " + path("core2") + "\n"), "crash report: by SUMMARY, with the full archive: " + report);
+                    + path("core") + "\n     case: " + path("core2") + " (the disk stood still for 95 s while it ran)\n"),
+                    "crash report: by SUMMARY, with the full archive, and a disk that stood still: " + report);
                 check(report.contains("\nCrash without an archive: " + path("core2") + ": Core dumped in qexec_execute at query_executor.c:1 (tar failed)\n"),
                     "crash report: a crash whose archive failed: " + report);
                 check(report.contains("\nCrash on a tester that was not healthy, not in QAHome: " + path("fault1") + ": Core dumped in on_a_full_disk, qa@10.0.0.1:22 ~/ERROR_BACKUP/AUTO_f_20261223_120000.tar.gz\n"),

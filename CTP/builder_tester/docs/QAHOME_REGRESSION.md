@@ -191,7 +191,9 @@ host never runs again. The time limit of a case is the VMs' as well, 60 minutes.
 
 **A crash on an unhealthy host** is run again, although cases with cores are otherwise never re-run: a
 full disk makes the server abort, and that is not a product failure. The archive is kept and the run's
-report names it.
+report names it. A crash while the disk hung is final like any other. But a debug server gives up on waits of its own
+(a minute for a thread that has to end, five minutes for a page), so the report says beside such a case for how long the
+disk stood still.
 
 **Many failures.** Alone re-runs have a time budget (`alone_budget_minutes`, default 240). A broken
 build fails hundreds of cases; what is left when the budget ends is recorded from its last run, as CTP
@@ -395,7 +397,7 @@ The answer, in the field `regression` of the tester's result:
 | `result` | The case's `.result` after the check (CTP's verdict text). One over 4 MB keeps its first and last 2 MB, and a line between them says how much is left out and which failure words are in it. One that cannot be read is a fault |
 | `console`, `consoleBytes`, `consoleBytesLeftOut`, `consoleCharsLeftOut` | The case's console, as CTP reads it. With the last one the row of a failed case names the length of all of it, as CTP does (`THE CONTENT LENGTH IS`) |
 | `timedOut`, `elapseMs`, `exitCode` | The timeout; the case's own duration, start marker to end marker |
-| `health` | `diskFreeMinMb`, `diskFreeMinPath`, `diskSyncMaxMs`, `diskSlowPercent`, `oomKills`, `pidsLimitHits` |
+| `health` | `diskFreeMinMb`, `diskFreeMinPath`, `diskSyncMaxMs`, `diskStallMs` (the limit for it), `diskSlowPercent`, `oomKills`, `pidsLimitHits` |
 | `coresFound`, `crashes` | Core files at the case's end; per crash its archive, what is kept and why, and the SUMMARY of each core (section 8) |
 | `address`, `tester` | The account QAHome's links name (`host`, `port`, `user`); the tester instance |
 | `fault`, `diskFault` | Empty, or why the result says nothing about the product; whether the disk is the only reason |
