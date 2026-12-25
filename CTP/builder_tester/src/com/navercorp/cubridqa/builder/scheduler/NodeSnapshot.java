@@ -56,6 +56,12 @@ public class NodeSnapshot {
     private final boolean diskPressure;
     private final int slowDisk;
 
+    // What kind of machine it is, for the regression's profile and budgets
+    private final String machineKind;
+    private final int hostCpus;
+    private final String storage;
+    private final long diskSyncMs;
+
     private NodeSnapshot(Builder builder) {
         this.nodeId = builder.nodeId;
         this.timestamp = builder.timestamp;
@@ -86,6 +92,10 @@ public class NodeSnapshot {
         this.degraded = builder.degraded;
         this.diskPressure = builder.diskPressure;
         this.slowDisk = builder.slowDisk;
+        this.machineKind = builder.machineKind;
+        this.hostCpus = builder.hostCpus;
+        this.storage = builder.storage;
+        this.diskSyncMs = builder.diskSyncMs;
     }
 
     public static Builder builder() {
@@ -225,6 +235,13 @@ public class NodeSnapshot {
         if (disk != null && disk.optBoolean("slowForAlone", disk.optBoolean("slow"))) {   // an older tester has one limit
             builder.slowDisk(disk.optBoolean("holdsAlone") ? 1 : 2);
         }
+        if (disk != null) {
+            builder.diskSyncMs(disk.optLong("syncMs", -1));
+        }
+        JSONObject host = json.optJSONObject("host");
+        if (host != null) {
+            builder.machine(host.optString("kind", ""), host.optInt("cpus", 0), host.optString("storage", ""));
+        }
 
         return builder.build();
     }
@@ -245,6 +262,26 @@ public class NodeSnapshot {
 
     public int getMaxConcurrentTests() {
         return maxConcurrentTests;
+    }
+
+    /** What kind of machine the tester runs on (MachineKind); empty: it does not say. */
+    public String getMachineKind() {
+        return machineKind;
+    }
+
+    /** The CPUs of the tester's host; 0: it does not say. */
+    public int getHostCpus() {
+        return hostCpus;
+    }
+
+    /** The storage the tester's work directory lies on (storage_name), when others use it too; else empty. */
+    public String getStorage() {
+        return storage;
+    }
+
+    /** How long a small synced write takes there now, in ms; negative: it does not say. */
+    public long getDiskSyncMs() {
+        return diskSyncMs;
     }
 
     public int getRunningTests() {
@@ -432,6 +469,10 @@ public class NodeSnapshot {
         private boolean degraded = false;
         private boolean diskPressure = false;
         private int slowDisk = 0;
+        private String machineKind = "";
+        private int hostCpus = 0;
+        private String storage = "";
+        private long diskSyncMs = -1;
 
         private Builder() {
         }
@@ -578,6 +619,18 @@ public class NodeSnapshot {
 
         public Builder slowDisk(int val) {
             this.slowDisk = val;
+            return this;
+        }
+
+        public Builder machine(String kind, int cpus, String storage) {
+            this.machineKind = kind;
+            this.hostCpus = cpus;
+            this.storage = storage;
+            return this;
+        }
+
+        public Builder diskSyncMs(long val) {
+            this.diskSyncMs = val;
             return this;
         }
 

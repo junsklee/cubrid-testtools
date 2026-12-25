@@ -3,6 +3,8 @@ package com.navercorp.cubridqa.builder.scheduler;
 import com.navercorp.cubridqa.builder.BuilderConfig;
 import com.navercorp.cubridqa.builder.concurrency.BuildGate;
 import com.navercorp.cubridqa.builder.concurrency.HostIdentity;
+import com.navercorp.cubridqa.builder.regression.CaseProfile;
+import com.navercorp.cubridqa.builder.scheduler.fleet.Fleet;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -44,8 +46,12 @@ public final class ClusterScheduler {
     private final NodeDirectory directory;
     private final TesterLimits limits;
     private final SlotArbiter arbiter;
+    private final BuilderConfig config;
+    private Fleet fleet;
+    private CaseProfile profile;
 
     public ClusterScheduler(BuilderConfig config, BuildGate gate, Predicate<String> colocated) {
+        this.config = config;
         long poll = config != null ? config.getSchedulingNodePollIntervalSeconds() : 5;
         long stale = config != null ? config.getSchedulingNodeStaleThresholdSeconds() : 30;
         this.directory = new NodeDirectory(Collections.<String>emptyList(), poll, stale, config);
@@ -92,6 +98,24 @@ public final class ClusterScheduler {
 
     public TesterLimits limits() {
         return limits;
+    }
+
+    /** The books of the testers for regression_scheduling=fleet: all regression requests share them. */
+    public synchronized Fleet fleet() {
+        if (fleet == null) {
+            Fleet.Settings settings = new Fleet.Settings();
+            settings.storageBudget = config != null && config.isRegressionStorageBudget();
+            fleet = new Fleet(settings);
+        }
+        return fleet;
+    }
+
+    /** What this Builder knows of the regression's cases; it keeps it when regression_profile_file is set. */
+    public synchronized CaseProfile profile() {
+        if (profile == null) {
+            profile = new CaseProfile(config == null ? null : config.getRegressionProfileFile());
+        }
+        return profile;
     }
 
     /** A request starts using nodes (they are polled from now on). */

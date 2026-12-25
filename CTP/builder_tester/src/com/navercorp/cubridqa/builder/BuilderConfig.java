@@ -1121,6 +1121,48 @@ public class BuilderConfig {
     }
 
     /**
+     * storage_name (tester): a name for the storage below the work directory when other testers' machines use it too; the same
+     * name on each of them. Their regression cases then share one budget of storage work. Empty (default): nobody else's.
+     */
+    public String getStorageName() {
+        return properties.getProperty("storage_name", "").trim();
+    }
+
+    /**
+     * regression_profile_file (Builder): where it keeps how long each regression case takes on each kind of tester, and what it
+     * needs there (CaseProfile). Empty (default): it keeps nothing.
+     */
+    public Path getRegressionProfileFile() {
+        String path = properties.getProperty("regression_profile_file", "").trim();
+        return path.isEmpty() ? null : Paths.get(expandEnvironmentVariables(path));
+    }
+
+    /**
+     * regression_scheduling (Builder): "fleet" gives regression cases to testers by the profile, each tester's speed and the
+     * budgets for CPUs, memory and storage, and a tester starts a case at once or refuses it (docs/QAHOME_REGRESSION.md).
+     * "scheduling_order" (default): in the order of the other requests.
+     */
+    public boolean isRegressionFleet() {
+        return "fleet".equalsIgnoreCase(properties.getProperty("regression_scheduling", "scheduling_order").trim());
+    }
+
+    /**
+     * regression_storage_budget (Builder, with regression_scheduling=fleet): on limits the work that all testers of one
+     * storage_name have there at once; the limit follows the storage's response time. true or false (default).
+     */
+    public boolean isRegressionStorageBudget() {
+        return Boolean.parseBoolean(properties.getProperty("regression_storage_budget", "false").trim());
+    }
+
+    /**
+     * regression_storage_slow_ms (Builder, with regression_storage_budget=true): a storage is slow while a small synced write takes
+     * this long, in ms, on half of its testers. 500 by default.
+     */
+    public int getRegressionStorageSlowMs() {
+        return intProperty("regression_storage_slow_ms", 500, 1, 3_600_000);
+    }
+
+    /**
      * regression_tester_rest_seconds (Builder): how long a tester gets no case of a regression request after three
      * system faults of it in a row there (300 by default). After that it gets up to three cases to try.
      */

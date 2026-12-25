@@ -97,6 +97,11 @@ public final class FleetQueue {
         return waitingCount;
     }
 
+    /** Whether this case waits. */
+    public boolean waits(int id) {
+        return waiting[id];
+    }
+
     public int running() {
         return running.size();
     }

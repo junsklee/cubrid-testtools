@@ -16,6 +16,13 @@ public final class RegressionOptions {
     /** Request field, and the field of a tester's answer that holds what it saw. */
     public static final String FIELD = "regression";
 
+    /**
+     * In the object a tester gets: it starts the case within so many ms or refuses it, for the Builder has a place for it elsewhere.
+     * A refusal has {@link #NO_ROOM}: what kept the case from starting. A tester of an older version lets the case wait.
+     */
+    public static final String START_WITHIN = "startWithinMs";
+    public static final String NO_ROOM = "noRoom";
+
     private static final Pattern RUN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,99}");
     private static final Pattern PACKAGE = Pattern.compile("https?://[^\\s'\"\\\\$`]+\\.tar\\.gz");
     private static final Pattern ENV_NAME = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
@@ -158,6 +165,11 @@ public final class RegressionOptions {
     public long expectedMs(String test, long testersMs, double confidence) {
         long known = caseMs.getOrDefault(test, 0L);
         return known > 0 && confidence <= 0 ? known : Math.max(0, testersMs);
+    }
+
+    /** How long a case took before, in ms, as far as the runner knows; 0: it does not. */
+    public long knownMs(String test) {
+        return caseMs.getOrDefault(test, 0L);
     }
 
     /**

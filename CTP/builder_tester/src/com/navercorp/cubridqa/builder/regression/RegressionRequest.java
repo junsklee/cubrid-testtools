@@ -107,6 +107,13 @@ public final class RegressionRequest {
         return n.faultsCounted;
     }
 
+    /** node did not start the case that went there: it waits again. */
+    public synchronized void refused(String node) {
+        Node n = nodes.get(node);
+        n.running = Math.max(0, n.running - 1);
+        if (waiting >= 0) waiting++;
+    }
+
     /** Whether result comes from a tester that did its job, whatever the case's verdict. */
     public static boolean isFault(JSONObject result) {
         JSONObject seen = result.optJSONObject(RegressionOptions.FIELD);

@@ -21,12 +21,14 @@ import org.json.JSONArray;
 import com.navercorp.cubridqa.builder.logging.*;
 import com.navercorp.cubridqa.builder.workload.*;
 import com.navercorp.cubridqa.builder.scheduler.*;
+import com.navercorp.cubridqa.builder.scheduler.fleet.FleetScheduler;
 import com.navercorp.cubridqa.builder.tester.stats.*;
 import com.navercorp.cubridqa.builder.transfer.SftpUploader;
 import com.navercorp.cubridqa.builder.concurrency.BuildGate;
 import com.navercorp.cubridqa.builder.concurrency.RepoLocks;
 import com.navercorp.cubridqa.builder.git.TcPinTable;
 import com.navercorp.cubridqa.builder.git.TcSelection;
+import com.navercorp.cubridqa.builder.regression.CaseProfile;
 import com.navercorp.cubridqa.builder.regression.RegressionOptions;
 import com.navercorp.cubridqa.builder.regression.RegressionRequest;
 import com.navercorp.cubridqa.builder.regression.TesterWatch;
@@ -87,6 +89,8 @@ public class BuilderTask {
     // How long a test waits for a tester that refuses connections (restarting) before it is an error
     private static final long TESTER_CONNECT_RETRY_MS = 5 * 60_000L;
     private static final long TESTER_CONNECT_RETRY_INTERVAL_MS = 10_000L;
+    /** regression_scheduling=fleet: a tester that cannot start a case within this time says so, and another one gets it. */
+    private static final long REGRESSION_START_WITHIN_MS = 2_000L;
 
     private static boolean isValidCommitBuildMode(String value) {
         return COMMIT_BUILD_MODE_BASELINE_CHERRYPICK.equals(value) || COMMIT_BUILD_MODE_CHECKOUT.equals(value);
@@ -2620,7 +2624,9 @@ public class BuilderTask {
             } catch (Exception ignore) { }
 
             if (regression != null) {
-                testRequest.put(RegressionOptions.FIELD, regression.options.forTester(testPath));
+                JSONObject options = regression.options.forTester(testPath);
+                if (config.isRegressionFleet() && testInstance != null) options.put(RegressionOptions.START_WITHIN, REGRESSION_START_WITHIN_MS);
+                testRequest.put(RegressionOptions.FIELD, options);
                 testRequest.put(AnswerBeat.FIELD, config.getRegressionBeatSeconds());
             }
 
@@ -2836,6 +2842,7 @@ public class BuilderTask {
                     .put("commit", commit)
                     .put("test", testPath)
                     .put("status", status)
+                    .putOpt(RegressionOptions.NO_ROOM, responseJson.opt(RegressionOptions.NO_ROOM))
                     .put("message", message);
             }
             
@@ -2848,7 +2855,11 @@ public class BuilderTask {
                 .put("message", responseJson.optString("message", ""));
 
             if (regression != null && responseJson.has(RegressionOptions.FIELD)) {
-                result.put(RegressionOptions.FIELD, responseJson.getJSONObject(RegressionOptions.FIELD));
+                JSONObject used = responseJson.optJSONObject("executionMetrics");
+                result.put(RegressionOptions.FIELD, responseJson.getJSONObject(RegressionOptions.FIELD).putOpt("used", used == null ? null
+                    : new JSONObject().put("ms", used.optLong("duration_ms")).put("cpuPct", Math.round(used.optDouble("cpu_pct_mean", -1)))
+                        .put("meanMb", Math.round(used.optDouble("mem_mb_mean", -1))).put("peakMb", Math.round(used.optDouble("mem_mb_peak", -1)))
+                        .put("readMb", Math.round(used.optDouble("bytes_read_mb", -1))).put("writeMb", Math.round(used.optDouble("bytes_write_mb", -1)))));
             }
             if (responseJson.has("storageRuns")) {
                 result.put("shellStorage", request.optString("shellStorage", "disk"));
@@ -5104,6 +5115,19 @@ public class BuilderTask {
     }
 
     /**
+     * What a case took goes into the profile. Not from a repeat, which had its tester nearly to itself; and a failed run may have ended
+     * early or late, so it counts only as long as there is nothing better.
+     */
+    private void learn(CaseProfile profile, String buildType, String test, NodeSnapshot tester, JSONObject result) {
+        JSONObject used = result.getJSONObject(RegressionOptions.FIELD).optJSONObject("used");
+        if (used == null || tester == null || regression.options.alone()) return;
+        String type = CaseProfile.type(buildType), kind = tester.getMachineKind();
+        if (!"pass".equals(result.optString("status")) && profile.has(type, test, kind)) return;
+        profile.ran(type, test, kind, used.optLong("ms"), used.optDouble("cpuPct", -1), used.optDouble("meanMb", -1), used.optDouble("peakMb", -1), System.currentTimeMillis());
+        if (testsCompleted.get() % 200 == 199) profile.save();
+    }
+
+    /**
      * Smart scheduling distribution: uses scheduler for intelligent test placement.
      */
     private void distributeTestsWithSmartScheduling(Map<String, String> builtPackages, JSONArray tests,
@@ -5165,6 +5189,30 @@ public class BuilderTask {
             return basePenalty + elephantPenalty + 1e6 * slowDisk.applyAsInt(nodeId);  // more than all the rest of a score
         };
 
+        java.util.function.BiPredicate<String, TestInstance> takesNow = (node, test) -> arbiter.canPlace(node, slotRequest, test, false)
+            && (regression == null || regression.admits(node, arbiter.held(slotRequest, node), System.currentTimeMillis())
+                && !regression.leftToQuicker(node, schedulerNodes, slowDisk, System.currentTimeMillis()));
+        // regression_scheduling=fleet: a regression request has a scheduler of its own kind
+        final CaseProfile caseProfile = regression == null ? null : cluster.profile();
+        final FleetScheduler fleet = regression == null || !config.isRegressionFleet() ? null
+            : new FleetScheduler(cluster.fleet(), schedulerNodes, new FleetScheduler.Testers() {
+                @Override
+                public NodeSnapshot healthy(String node) {
+                    return cluster.directory().getHealthyNode(node);
+                }
+
+                @Override
+                public boolean takes(String node) {
+                    return takesNow.test(node, null);
+                }
+
+                @Override
+                public int limit(String node) {
+                    return testerLimits.quietLimit(node);
+                }
+            }, caseProfile.view(CaseProfile.type(buildType), regression.options::knownMs), regression.options.maxPerTester,
+                config.getRegressionStorageSlowMs(), System::currentTimeMillis);
+
         cluster.useNodes(schedulerNodes);
         if (regression != null && regression.options.testerMaxTests > 0) {
             testerLimits.keepQuiet(slotRequest, schedulerNodes, regression.options.testerMaxTests);
@@ -5175,10 +5223,7 @@ public class BuilderTask {
             sharedDirectory.pollNow();
             // This request's view: its testers, and only those with a free slot in the ledger that take
             // the test now (no heavy test beside a compile on the same host; a VM kept for its request)
-            NodeDirectory nodeDirectory = sharedDirectory.view(schedulerNodes,
-                (node, test) -> arbiter.canPlace(node, slotRequest, test, false)
-                    && (regression == null || regression.admits(node, arbiter.held(slotRequest, node), System.currentTimeMillis())
-                        && !regression.leftToQuicker(node, schedulerNodes, slowDisk, System.currentTimeMillis())));
+            NodeDirectory nodeDirectory = sharedDirectory.view(schedulerNodes, takesNow);
             if (nodeDirectory.getHealthyNodes().isEmpty()) {
                 try {
                     Thread.sleep(Math.max(1000, config.getSchedulingNodePollIntervalSeconds() * 1000));
@@ -5203,7 +5248,8 @@ public class BuilderTask {
 
             // Use computed elephant threshold for queue separation
             ReadyQueue readyQueue = new ReadyQueue(elephantThresholdMs);
-            SchedulerService scheduler = new SchedulerService(nodeDirectory, scoreFunction, readyQueue, config.getSchedulingElephantWeight(), config);
+            SchedulerService scheduler = fleet != null ? fleet
+                : new SchedulerService(nodeDirectory, scoreFunction, readyQueue, config.getSchedulingElephantWeight(), config);
 
             // Normalize tests once for scoring and instance creation
             List<String> normalizedTests = new ArrayList<>();
@@ -5377,6 +5423,7 @@ public class BuilderTask {
                 // tester published on another port), and runTest/finalize parse "host:port".
                 String workerIp = extractWorkerKey(a.getTargetNodeId());
                 boolean released = false;  // the tester confirmed the slot free by responding
+                boolean refused = false;   // it did not start the case: another tester gets it
                 int sent = regression == null ? 0 : regression.sent(a.getTargetNodeId());
                 try {
                     if (testRequestId != null) {
@@ -5393,6 +5440,16 @@ public class BuilderTask {
                         a.getTestKey(), workerIp, this.baselineKey, buildType, a.getTest());
                     released = !testResult.optBoolean(RESPONSE_UNCERTAIN, false);
                     testResult.remove(RESPONSE_UNCERTAIN);
+                    if (fleet != null && testResult.has(RegressionOptions.NO_ROOM)) {
+                        refused = true;
+                        regression.refused(a.getTargetNodeId());
+                        fleet.refused(a.getTest(), testResult.optString(RegressionOptions.NO_ROOM));
+                        return;
+                    }
+                    if (regression != null && !RegressionRequest.isFault(testResult)) {
+                        if (fleet != null) fleet.over(a.getTest());
+                        learn(caseProfile, buildType, a.getTestKey(), cluster.directory().getSnapshot(a.getTargetNodeId()), testResult);
+                    }
                     addResult(a, sent, testResult);
                 } catch (CancelledException e) {
                     taskLogger.warning("Cancellation requested; stopping smart scheduling test");
@@ -5404,7 +5461,7 @@ public class BuilderTask {
                         .put("status", "error")
                         .put("message", e.getMessage()));
                 } finally {
-                    testsCompleted.incrementAndGet();
+                    if (!refused) testsCompleted.incrementAndGet();
                     RequestContext.clear();
                     // scheduling_slot_accounting=exact: its reservation is free from now on
                     nodeDirectory.recordCompletion(a.getTargetNodeId(), a.getTest(), released);
@@ -5427,6 +5484,11 @@ public class BuilderTask {
             taskLogger.info("[Smart Scheduling] Completed: assigned " + outcome.assigned + " tests");
         } finally {
             testerLimits.quietEnds(slotRequest);
+            if (fleet != null) {
+                fleet.close();
+                if (!fleet.refusals().isEmpty()) taskLogger.info("[Smart Scheduling] Cases that testers did not start at once: " + fleet.refusals());
+            }
+            if (caseProfile != null) caseProfile.save();
             arbiter.kick();
             cluster.releaseNodes(schedulerNodes);
         }

@@ -54,6 +54,8 @@ public class TestOrchestrator {
     private final TestObservationWriter observationWriter;
     private final TestStatsStore testStatsStore;
     private final AtomicInteger runningTestCount = new AtomicInteger(0);
+    /** Those of the running tests whose needs the Builder has counted (regression_scheduling=fleet). */
+    private final java.util.Set<String> placedTests = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final AtomicInteger heavyInFlight = new AtomicInteger(0);
     private final AtomicInteger queuedTestCount = new AtomicInteger(0);
     private final int maxConcurrencyHeavy;
@@ -277,9 +279,11 @@ public class TestOrchestrator {
         
         // Use timeout from request if available, otherwise default to 24 hours
         long reqTimeoutSec = request.optLong("timeout", 0);
-        long waitTimeoutMs = reqTimeoutSec > 0 ? reqTimeoutSec * 1000L : 24 * 60 * 60 * 1000L;
+        final long startWithinMs = regressionCase ? request.getJSONObject(RegressionOptions.FIELD).optLong(RegressionOptions.START_WITHIN, 0) : 0;
+        long waitTimeoutMs = startWithinMs > 0 ? startWithinMs : reqTimeoutSec > 0 ? reqTimeoutSec * 1000L : 24 * 60 * 60 * 1000L;
         
-        boolean reserved = waitForReservation(testId, testKey, regressionCase, aloneCase, demand, heavyTest, testLogger, waitTimeoutMs, requestId);
+        String[] heldBy = new String[1];
+        boolean reserved = waitForReservation(testId, testKey, regressionCase, aloneCase, demand, heavyTest, testLogger, waitTimeoutMs, requestId, startWithinMs > 0, heldBy);
         
         if (!reserved) {
             if (CancelledRequests.isCancelled(requestId)) {
@@ -288,6 +292,9 @@ public class TestOrchestrator {
                 JSONObject response = new JSONObject();
                 response.put("status", "rejected");
                 response.put("error", "No capacity - node oversubscribed (timeout waiting for resources)");
+                if (startWithinMs > 0) {
+                    response.put(RegressionOptions.NO_ROOM, heldBy[0] == null ? "" : heldBy[0]);
+                }
                 return response;
             }
         }
@@ -343,7 +350,7 @@ public class TestOrchestrator {
                     boolean ownReservation = false;
                     try {
                         if (run > 1) {
-                            ownReservation = waitForReservation(runId, testKey, regressionCase, aloneCase, demand, heavyTest, testLogger, waitTimeoutMs, requestId);
+                            ownReservation = waitForReservation(runId, testKey, regressionCase, aloneCase, demand, heavyTest, testLogger, waitTimeoutMs, requestId, false, new String[1]);
                             if (!ownReservation) {
                                 throw new IllegalStateException(CancelledRequests.isCancelled(requestId)
                                     ? "Request cancelled" : "No capacity for run " + run);
@@ -636,6 +643,7 @@ public class TestOrchestrator {
                 }
             }
             // Release concurrency slot
+            placedTests.remove(testId);
             releaseSlot(heavyTest);
             
             // Unregister test from tracker (releases reserved capacity)
@@ -1304,8 +1312,13 @@ public class TestOrchestrator {
      * short tests (mice) to reduce overall makespan and prevent starvation.
      * 
      * Returns false if timeout reached.
+     *
+     * @param placed the Builder has counted what this case needs beside those it sent before (regression_scheduling=fleet):
+     *               while only such cases run here, its books decide, and this tester looks at what is really in use
+     * @param heldBy gets what kept the test from starting, when it did not
      */
-    private boolean waitForReservation(String testId, String testKey, boolean regressionCase, boolean aloneCase, PredictedDemand pd, boolean heavyTest, Logger logger, long timeoutMs, String requestId) {
+    private boolean waitForReservation(String testId, String testKey, boolean regressionCase, boolean aloneCase, PredictedDemand pd, boolean heavyTest, Logger logger, long timeoutMs, String requestId,
+                                       boolean placed, String[] heldBy) {
         long start = System.currentTimeMillis();
 
         QueueToken token = new QueueToken(testId, testKey, regressionCase, aloneCase, pd.getDurationMs());
@@ -1334,13 +1347,17 @@ public class TestOrchestrator {
                         int running = runningTestCount.get();
                         boolean idle = running == 0;
                         boolean ioHold = devicePressure != null && devicePressure.holds(running, testKey);
+                        heldBy[0] = ioHold ? "the disk is busy" : null;
                         if (!ioHold && hostPressure != null && hostPressure.holds(running, testKey)) {
                             ioHold = true;
+                            heldBy[0] = "the host is short of memory or disk space";
                         }
                         if (!ioHold && memoryEviction != null && memoryEviction.holdsAdmission(running, testKey)) {
                             ioHold = true;   // restart first: a stopped case goes before new cases
+                            heldBy[0] = "the memory guard";
                         }
-                        if (!ioHold && (hasLocalHeadroom(pd) || idle) && tryAcquireSlot(heavyTest)) {
+                        boolean room = idle || (placed && placedTests.size() >= running ? !circuitBreakerTripped(true) : hasLocalHeadroom(pd));
+                        if (!ioHold && room && tryAcquireSlot(heavyTest)) {
                             if (idle && !hasLocalHeadroom(pd)) {
                                 logger.warning("Admitting " + testKey + " on an idle node although its predicted demand exceeds the free capacity");
                             }
@@ -1348,6 +1365,7 @@ public class TestOrchestrator {
                             // Success! Claim the resources.
                             runningTestTracker.admit(testId, testKey, pd);
                             runningTestTracker.startRunning(testId);
+                            if (placed) placedTests.add(testId);
                             
                             // Remove myself from the queue and notify others 
                             // (so the next head can check if they also fit)
@@ -1355,9 +1373,12 @@ public class TestOrchestrator {
                             reservationLock.notifyAll();
                             return true;
                         }
+                        if (!ioHold) heldBy[0] = room ? "all slots are taken" : "CPUs or memory in use";
                         // If I am head but don't fit, I wait.
                         // Everyone else waits too, because I am blocking the head of the queue.
                         // This is intentional to prioritize elephants.
+                    } else {
+                        heldBy[0] = head == null ? "the disk is slow" : "another test waits for room";
                     }
 
                     long elapsed = System.currentTimeMillis() - start;
