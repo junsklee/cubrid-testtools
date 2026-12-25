@@ -943,6 +943,16 @@ public class QahomeRunnerTest {
             r.stop();
         }
 
+        r = new Run("msg-slowdisk-old", new Properties());
+        try {
+            r.builder.disks = n -> new JSONObject[] {slowForAlone(n == 1 ? 840 : 9).put("slowForAlone", n == 1), slowForAlone(n == 1 ? 700 : 9).put("slowForAlone", n == 1)};
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && r.items().equals(withSkipped(EXPECTED)), "an old look: the same rows: " + r.items());
+            check(r.builder.looks.get() == 2 && !r.log().contains("the failed cases wait") && !r.report().contains("Failed cases waited "),
+                "an old look: the disks are looked at again before anybody waits for them: " + r.builder.looks.get() + " looks\n" + r.log());
+        } finally {
+            r.stop();
+        }
+
         r = new Run("msg-slowdisk-both", new Properties());
         try {
             r.timing.testerCheckMs = 100;

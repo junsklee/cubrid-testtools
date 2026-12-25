@@ -73,7 +73,7 @@ abstract class BuilderRun {
         public long packageWaitMs = 10 * 60_000L;
         /** A request that runs without a result for this long is cancelled: the Builder waits no longer for a case. */
         public long stuckMs = Long.MAX_VALUE;
-        /** How often the testers' health is asked again. */
+        /** How often the testers' health is asked again; 20 times as often while failed cases wait for a disk. */
         public long testerCheckMs = 5 * 60_000L;
         /** Without progress for this long the open cases are given up (infra_wait_minutes). */
         public long infraWaitMs;
@@ -283,7 +283,7 @@ abstract class BuilderRun {
         lastTesters = now();
         patience = new Patience(now(), timing.infraWaitMs, timing.pauseMs, timing.maxPauseMs);
         while (!state.finished()) {
-            if (usable.isEmpty() || now() - lastTesters >= (waitingForDisk != 0 ? timing.testerCheckMs / 5 : timing.testerCheckMs)) {
+            if (usable.isEmpty() || now() - lastTesters >= (waitingForDisk != 0 ? timing.testerCheckMs / 20 : timing.testerCheckMs)) {
                 lookAtTesters();
             }
             boolean answered = false;
@@ -513,7 +513,10 @@ abstract class BuilderRun {
      * The testers for alone runs: those whose disk is not slow, because a failure there would be recorded. Empty while
      * it is worth waiting for one: not until the failed cases are given up, for a run alone at a slow disk is better than none.
      */
-    private List<String> quietTesters() {
+    private List<String> quietTesters() throws LedgerBroken {
+        // the last look can be minutes old, from when the suite kept the disks busy
+        if (waitingForDisk == 0 && slowDisks.containsAll(usable)) lookAtTesters();
+        if (usable.isEmpty()) return usable;
         List<String> quiet = new ArrayList<>(usable);
         quiet.removeAll(slowDisks);
         if (quiet.isEmpty() && waitedForDisk + (waitingForDisk == 0 ? 0 : now() - waitingForDisk) < timing.slowDiskWaitMs
