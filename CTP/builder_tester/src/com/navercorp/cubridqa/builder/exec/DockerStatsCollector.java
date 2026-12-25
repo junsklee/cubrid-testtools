@@ -8,6 +8,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
@@ -380,6 +383,13 @@ final class DockerStatsCollector {
     }
 
     private static final class DockerStatsMux implements Runnable {
+        /** docker stats answers for all containers or for none: while Docker waits for the disk with one of them, it hangs. */
+        private static final long ROUND_LIMIT_SECONDS = Long.getLong("bt.docker.stats.limit.seconds", 20);
+        private final ScheduledExecutorService limit = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "docker-stats-limit");
+            t.setDaemon(true);
+            return t;
+        });
         private final Object lock = new Object();
         private final Map<String, CollectorRegistration> collectors = new HashMap<>();
         private final AtomicBoolean started = new AtomicBoolean(false);
@@ -483,10 +493,12 @@ final class DockerStatsCollector {
             cmd.add(FORMAT);
 
             Process process = null;
+            ScheduledFuture<?> end = null;
             try {
                 ProcessBuilder pb = new ProcessBuilder(cmd);
                 pb.redirectErrorStream(true);
                 process = pb.start();
+                end = limit.schedule(process::destroyForcibly, ROUND_LIMIT_SECONDS, TimeUnit.SECONDS);
 
                 try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
                     String line;
@@ -515,6 +527,7 @@ final class DockerStatsCollector {
             } catch (Exception e) {
                 MUX_LOGGER.log(Level.FINE, "docker stats mux sampling failed: {0}", e.getMessage());
             } finally {
+                if (end != null) end.cancel(false);
                 if (process != null) {
                     process.destroyForcibly();
                 }

@@ -47,6 +47,8 @@ public class RegressionExecutorTest {
             killedBeforeDockerRun(root.resolve("killed"));
             secondTester(root.resolve("second"));
             evictedOnlyWhileItRuns(root.resolve("evicted"));
+            stopped(root.resolve("stopped"));
+            statsHang(root.resolve("stats"));
             noCheckout(root.resolve("checkout"));
             ctpOfTheRun(root.resolve("ctp"));
             noDocker(root.resolve("nodocker"));
@@ -84,7 +86,9 @@ public class RegressionExecutorTest {
         write(dir.resolve("bin/docker"), "#!/bin/bash\ncd " + dir + "\necho \"$*\" >> docker.log\ncase \"$1\" in\n"
             + "info) echo /;;\n"
             + "ps) [ ! -f ps ] || cat ps;;\n"
-            + "stats) [ ! -f name ] || echo \"$(cat name)|5%|500MiB / 1GiB|0B / 0B|0B / 0B\";;\n"
+            + "kill) kill -9 $(cat pid); rm -rf cgroup/memory/docker/*; sleep 3;;\n"   // the processes at once, the answer when the disk has written
+            + "stats) [ ! -f statshang ] || { rm statshang; exec sleep 60; }\n"
+            + "  [ ! -f name ] || echo \"$(cat name)|5%|500MiB / 1GiB|0B / 0B|0B / 0B\";;\n"
             + "rm) [ ! -f stuck ] || { echo 'Error response from daemon: could not kill container'; exit 1; }\n"
             + "  [ ! -s going ] || { sed -i 1d going; echo 'Error response from daemon: removal of container cafe01 is already in progress'; exit 1; }\n"
             + "  [ ! -f going ] || { echo 'Error response from daemon: No such container: cafe01'; exit 1; };;\n"
@@ -109,7 +113,7 @@ public class RegressionExecutorTest {
 
     private static int run(String step, Path dir, String path) throws Exception {
         ProcessBuilder pb = new ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-ea", "-Duser.home=" + dir.resolve("home"),
-            "-Dshell.scratch.sys.block=" + dir.resolve("sys"),
+            "-Dshell.scratch.sys.block=" + dir.resolve("sys"), "-Dbt.cgroup.root=" + dir.resolve("cgroup"), "-Dbt.docker.stats.limit.seconds=2",
             "-cp", System.getProperty("java.class.path"), RegressionExecutorTest.class.getName(), step, dir.toString());
         pb.environment().put("PATH", path);
         File out = dir.resolve(step + ".out").toFile();
@@ -263,6 +267,7 @@ public class RegressionExecutorTest {
                 while (!chosen(eviction).equals("the case")) Thread.sleep(50);
                 write(dir.resolve("crash"), "");
                 await(dir, "crashed");
+                Thread.sleep(1000);   // the case's own loop looks for its result, five times a second
                 for (int i = 0; i < 5; i++) if (chosen(eviction).equals("the case")) wrong.add("after a crash");
                 write(dir.resolve("end"), "");
                 await(dir, "ended");
@@ -281,6 +286,102 @@ public class RegressionExecutorTest {
         watch.join(1000);
         System.out.println(result.getStatus() + " " + wrong);
         if (watch.isAlive() || !wrong.isEmpty()) System.exit(1);
+    }
+
+    /**
+     * A case is stopped while Docker is slow: what it holds is known without docker stats, nobody waits for docker kill, and the
+     * case runs again, unless its answer was there before the kill was: a crash that was found once must not get lost.
+     */
+    private static void stopped(Path dir) throws Exception {
+        String runs = "echo $$ > pid; G=cgroup/memory/docker/$ID; mkdir -p $G; printf 'rss 1\ntotal_rss 734003200\ntotal_shmem 0\n' > $G/memory.stat\n"
+            + "printf %s $ID > $(printf '%s\n' \"$@\" | grep -A 1 -x -- --cidfile | tail -n 1); say START; sleep 0.5; phase runs; until_ go\n";
+        for (String[] c : new String[][] {
+            {"runs", "sleep 60\n", "false the container ended while the case ran"},
+            {"crashed", "echo ': NOK found core file on host h(a)' > $W/regression/result; phase now; sleep 60\n", "true "},
+            {"over", "echo 'x-1 : OK' > $W/regression/result; say END 0; sleep 0.3; say DONE; phase now; sleep 60\n", "true "},
+            {"itself", "echo 'x-1 : OK' > $W/regression/result; say END 0; sleep 0.3; say DONE; phase now; exit 0\n", "true "}}) {
+            Path d = dir.resolve(c[0]);
+            stage(d, "ID=$(printf '%064d' 7)\n" + runs + c[1]);
+            if (c[0].equals("itself")) write(d.resolve("bin/docker"), text(d.resolve("bin/docker")).replace("kill) kill -9 $(cat pid);", "kill) "));
+            check(run("stop", d) == 0, c[0] + ": the check did not wait");
+            String out = text(d.resolve("stop.out"));
+            check(out.contains("\nanswer: " + c[2] + "\n"), c[0] + ": " + c[2]);
+            check(out.contains(" (container ") && out.contains(", 700 MiB, running "), "what it held, from its control group");
+        }
+    }
+
+    private static void stop(Path dir) throws Exception {
+        java.util.concurrent.atomic.AtomicLong avail = new java.util.concurrent.atomic.AtomicLong(9000);
+        MemoryEviction eviction = new MemoryEviction(7168, 11264, 2, 10_000, 60_000, 1, false, avail::get, c -> {
+            try {
+                write(dir.resolve("go"), "");
+                if (text(dir.resolve("container.sh")).contains("phase now")) await(dir, "now");
+            } catch (Exception e) {
+                LOG.warning(e.toString());
+            }
+            TestOrchestrator.stopEvicted(c, LOG);
+        }, System::currentTimeMillis, MemoryEviction.ownThread("memory-eviction-stop"));
+        Thread other = new Thread(() -> {
+            eviction.begin("another", 0);
+            MemoryEviction.attach("another", () -> 300.0);
+        });
+        other.start();
+        other.join();
+        List<String> wrong = java.util.Collections.synchronizedList(new ArrayList<>());
+        Thread watch = new Thread(() -> {
+            try {
+                await(dir, "runs");
+                if (!chosen(eviction).equals("none")) wrong.add("9,000 MiB are enough");
+                avail.set(7000);
+                for (int i = 0; i < 30; i++) {
+                    long t = System.nanoTime();
+                    String c = chosen(eviction);
+                    if (System.nanoTime() - t > 1_000_000_000L) wrong.add("check " + i + " waited");
+                    if (!c.equals(i == 0 ? "the case" : "none")) wrong.add("check " + i + ": " + c);
+                    Thread.sleep(100);
+                }
+            } catch (Exception e) {
+                wrong.add(e.toString());
+            }
+        });
+        watch.start();
+        MemoryEviction.Run run = eviction.begin("the case", 0);
+        TestResult result = executor(dir, () -> { }).execute(new TestRequest(request()), Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
+        boolean evicted = eviction.end(run);
+        watch.join(10_000);
+        JSONObject answer = TestOrchestrator.convertToJSONObject(result);
+        System.out.println("wrong: " + wrong + "\nanswer: " + TestOrchestrator.cameToItsEnd(answer) + " " + answer.getJSONObject("regression").optString("fault"));
+        if (!evicted || watch.isAlive() || !wrong.isEmpty()) System.exit(1);
+    }
+
+    /** docker stats hangs with one container for all of them: it is ended, and the next round has figures again. */
+    private static void statsHang(Path dir) throws Exception {
+        stage(dir, "say START; for i in {1..100}; do [ ! -f seen ] || break; sleep 0.1; done; say END 0; say DONE\n");
+        write(dir.resolve("statshang"), "");
+        check(run("statistics", dir) == 0, "figures after a round that hung");
+    }
+
+    private static void statistics(Path dir) throws Exception {
+        MemoryEviction eviction = new MemoryEviction(7168, 11264, 2, 0, 1, 1, true, () -> 7000, c -> { }, System::currentTimeMillis);
+        Thread other = new Thread(() -> {
+            eviction.begin("another", 0);
+            MemoryEviction.attach("another", () -> 300.0);
+        });
+        other.start();
+        other.join();
+        Thread watch = new Thread(() -> {
+            try {
+                while (!chosen(eviction).equals("the case")) Thread.sleep(50);
+                write(dir.resolve("seen"), "");
+            } catch (Exception e) {
+                LOG.warning(e.toString());
+            }
+        });
+        watch.setDaemon(true);
+        watch.start();
+        eviction.begin("the case", 0);
+        executor(dir, () -> { }).execute(new TestRequest(request()), Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
+        if (Files.exists(dir.resolve("statshang")) || !Files.exists(dir.resolve("seen"))) System.exit(1);
     }
 
     private static String chosen(MemoryEviction eviction) {
@@ -515,6 +616,12 @@ public class RegressionExecutorTest {
             }
             case "evict":
                 evict(dir);
+                break;
+            case "stop":
+                stop(dir);
+                break;
+            case "statistics":
+                statistics(dir);
                 break;
             case "checkout": {
                 Config config = new Config(dir.resolve("tester.conf").toString());

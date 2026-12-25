@@ -6,7 +6,10 @@ import java.nio.file.Paths;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -53,15 +56,21 @@ import java.util.logging.Logger;
  * above is unchanged. And a case that was already stopped is chosen again only when no case that
  * was never stopped can be (a case just started again scores high: it is new and large).
  *
- * <p>Stopping off the monitor thread: the stop (the killer, {@code docker kill} on a tester) runs on
- * the stop executor, so the 1 s check goes on while Docker works. On busy storage a synchronous
- * {@code docker rm -f} held the check for 6 to 115 s, and three full runs on func45 ran out of
- * memory meanwhile (17 and 18 December: fullN3c, fullP3pinRF, fullC28late). Until a stop has
- * ended (at most {@link #STOP_PENDING_MAX_MS}) the victim's memory counts as free: the checks
- * compare MemAvailable plus that memory with the floor, half the floor and the last stop's
- * reading, and the "still falling" time starts when the last stop has ended. Otherwise a slow
- * stop would let the falling rule stop another case every 3 s (review of 22 December: 7 of 8
- * cases in 19 s).
+ * <p>The check waits for nothing: neither for Docker nor for the disk nor for a log file. The stop (the killer,
+ * {@code docker kill} on a tester) and every log line run on threads of their own, and what a case holds comes from
+ * the kernel's files where its executor gives them ({@link CgroupMemory}), for {@code docker stats} stands still while
+ * Docker waits for the disk. On busy storage a {@code docker rm -f} inside the check held it for 6 to 115 s, and three
+ * full runs on func45 ran out of memory meanwhile (17 and 18 December: fullN3c, fullP3pinRF, fullC28late).
+ *
+ * <p>Memory that comes back in a moment: what the cases stopped before still hold counts as free, or a slow stop
+ * would let the rules below stop another case every 3 s (7 of 8 cases in 19 s, review of 22 December). It counts as
+ * long as they really hold it, not until {@code docker kill} returns: that waits until Docker has unmounted the
+ * container, which writes out the whole file system, long after the processes and their memory are gone. After
+ * {@link #STOP_PENDING_MAX_MS} it counts no longer, and with MemAvailable under a quarter of the floor another case
+ * goes every {@link #FALLING_AFTER_MS} whatever the others still hold.
+ *
+ * <p>Pages that wait to be written count as available for the kernel, but on a slow disk nobody gets them soon (5.5 GB
+ * on func45, 25 December, 02:00). MemAvailable without them must stay above half the floor.
  *
  * <p>Pausing ({@code docker pause}) instead was rejected: a frozen container keeps all its
  * memory, so it frees nothing, and the case's timers (HA heartbeats, lock and wait timeouts) see
@@ -69,8 +78,8 @@ import java.util.logging.Logger;
  *
  * <p>Wiring: the tester calls {@link #begin} before a shell run and {@link #end} after it, on the
  * same thread; the Docker executor calls {@link #attach} on that thread once the container runs.
- * A run that never attaches (SQL, VM, keep-alive, a standard-executor fallback, stats off) is
- * never stopped.
+ * A run that never attaches (SQL, VM, keep-alive, a standard-executor fallback, a plain shell run
+ * with the statistics off) is never stopped.
  */
 public final class MemoryEviction {
     private static final Logger LOG = Logger.getLogger(MemoryEviction.class.getName());
@@ -83,8 +92,12 @@ public final class MemoryEviction {
     public static final long ROOM_WINDOW_MS = 60_000;
     /** After this long, a MemAvailable still under the last stop's reading lifts the gap. */
     public static final long FALLING_AFTER_MS = 3_000;
-    /** A stop that has not ended after this long no longer counts its case's memory as free. */
+    /** What a stopped case still holds after this long no longer counts as free. */
     public static final long STOP_PENDING_MAX_MS = 30_000;
+    /** The same where what it holds is not known: a stop normally needs less. */
+    public static final long STOP_USUAL_MS = 5_000;
+    /** A stopped case that holds less than this has given its memory back. */
+    static final double GONE_MB = 32;
     /** A stop that takes longer than this is logged with its time. */
     public static final long STOP_SLOW_MS = 5_000;
 
@@ -98,6 +111,8 @@ public final class MemoryEviction {
         private final int priorEvictions;
         private volatile String container;
         private volatile DoubleSupplier memMb;
+        private volatile DoubleSupplier heldMb;
+        private volatile boolean stopEnded;
         private volatile long attachedMs = -1;
         private volatile boolean evicted;
         private volatile long evictedAtMs = -1;
@@ -111,8 +126,11 @@ public final class MemoryEviction {
             this.priorEvictions = priorEvictions;
         }
 
-        double currentMemMb() {
-            DoubleSupplier s = memMb;
+        double currentMemMb() { return ask(memMb); }
+        /** What the container holds now (MiB), 0 when it is gone, -1 when nobody knows. */
+        double heldMb() { return ask(heldMb); }
+
+        private static double ask(DoubleSupplier s) {
             if (s == null) return -1;
             try {
                 return s.getAsDouble();
@@ -141,10 +159,13 @@ public final class MemoryEviction {
     private final LongSupplier memAvailMb, clock;
     private final Consumer<String> killer;
     private final Executor stopRunner;
-    /** Stops made and not yet ended: run -> its stop's time (ms). */
-    private final java.util.Map<Run, Long> pendingStops = new java.util.LinkedHashMap<>();
-    private long lastStopDoneMs = Long.MIN_VALUE / 2;
-    private long stopsEnded, slowStops, longestStopMs;
+    /** Stopped cases that may still hold memory. */
+    private final Map<Run, Long> holding = new LinkedHashMap<>();
+    private int stopsUnderWay;
+    private long stopsEnded, slowStops, longestStopMs, longestFreeMs;
+    private long lastCheckMs = -1, longestCheckGapMs;
+    private volatile LongSupplier unwrittenMb = () -> 0;
+    private volatile boolean quiet;
     private final Set<Run> runs = ConcurrentHashMap.newKeySet();
 
     private long lastEvictMs = Long.MIN_VALUE / 2;
@@ -179,8 +200,8 @@ public final class MemoryEviction {
     }
 
     /**
-     * As above; stopRunner runs each stop (the killer). A tester gives one that runs it on a
-     * thread of its own ({@link #ownThread}); the other constructor runs it in the check.
+     * As above; stopRunner runs each stop (the killer) and each log line. A tester gives one that does it on a
+     * thread of its own ({@link #ownThread}); the other constructor does it in the check.
      */
     public MemoryEviction(long floorMb, long resumeBaseMb, int maxPerCase, long gapMs, long waitMaxMs, long waitPollMs,
                           boolean logOnly, LongSupplier memAvailMb, Consumer<String> killer, LongSupplier clock,
@@ -209,6 +230,11 @@ public final class MemoryEviction {
         };
     }
 
+    /** Pages that wait to be written, in MiB (see the class comment); without it none do. */
+    public void setUnwrittenMb(LongSupplier mb) {
+        unwrittenMb = mb;
+    }
+
     /**
      * Restart first: after this wait a stopped case goes before new cases (0 = off, the default).
      * See the class comment.
@@ -223,27 +249,31 @@ public final class MemoryEviction {
      * Restart first: true while a stopped case has waited at least the switch's time, so the
      * tester admits no new case (the stopped case keeps its own slot). Logs each hold.
      */
-    public synchronized boolean holdsAdmission(int running, String testKey) {
+    public boolean holdsAdmission(int running, String testKey) {
         long after = restartFirstAfterMs;
         if (after <= 0 || logOnly) return false;
-        long now = clock.getAsLong();
         Run starved = null;
-        for (Run r : waitingRuns) {
-            if (now - r.evictedAtMs >= after && (starved == null || r.evictedAtMs < starved.evictedAtMs)) starved = r;
+        String line = null;
+        synchronized (this) {
+            long now = clock.getAsLong();
+            for (Run r : waitingRuns) {
+                if (now - r.evictedAtMs >= after && (starved == null || r.evictedAtMs < starved.evictedAtMs)) starved = r;
+            }
+            if (starved != null && holdStartMs < 0) {
+                holdStartMs = now;
+                holds++;
+                holdCase = starved.testKey;
+                line = String.format("restart first: hold %d start: running %d, head %s waits for %s (stopped %.0f s ago)",
+                    holds, running, testKey, starved.testKey, (now - starved.evictedAtMs) / 1000.0);
+            } else if (starved == null && holdStartMs >= 0) {
+                long d = now - holdStartMs;
+                heldMs += d;
+                holdStartMs = -1;
+                line = String.format("restart first: hold %d end after %.1f s (%s runs again): running %d, head %s",
+                    holds, d / 1000.0, holdCase, running, testKey);
+            }
         }
-        if (starved != null && holdStartMs < 0) {
-            holdStartMs = now;
-            holds++;
-            holdCase = starved.testKey;
-            LOG.warning(String.format("[MemoryEviction] restart first: hold %d start: running %d, head %s waits for %s (stopped %.0f s ago)",
-                holds, running, testKey, starved.testKey, (now - starved.evictedAtMs) / 1000.0));
-        } else if (starved == null && holdStartMs >= 0) {
-            long d = now - holdStartMs;
-            heldMs += d;
-            holdStartMs = -1;
-            LOG.warning(String.format("[MemoryEviction] restart first: hold %d end after %.1f s (%s runs again): running %d, head %s",
-                holds, d / 1000.0, holdCase, running, testKey));
-        }
+        if (line != null) say(line);
         return starved != null;
     }
 
@@ -270,6 +300,7 @@ public final class MemoryEviction {
     /** Ends the run; true when it was stopped by this class (its result must be discarded). */
     public synchronized boolean end(Run r) {
         runs.remove(r);
+        holding.remove(r);   // its container is gone, or the housekeeping's business
         if (CURRENT.get() == r) CURRENT.remove();
         return r.evicted;
     }
@@ -279,9 +310,20 @@ public final class MemoryEviction {
      * called {@link #begin}; does nothing on any other thread.
      */
     public static void attach(String container, DoubleSupplier memMb) {
+        attach(container, memMb, null);
+    }
+
+    /**
+     * As above. Both are asked by the check, so they must answer at once.
+     *
+     * @param memMb  what a stop would free (MiB); negative while the case must not be stopped, or when it is not known
+     * @param heldMb what the container holds, also after the stop: 0 once it is gone, negative when not known; or null
+     */
+    public static void attach(String container, DoubleSupplier memMb, DoubleSupplier heldMb) {
         Run r = CURRENT.get();
         if (r == null || container == null || container.isEmpty() || memMb == null) return;
         r.container = container;
+        r.heldMb = heldMb;
         r.memMb = memMb;
         r.attachedMs = r.owner.clock.getAsLong();
     }
@@ -292,23 +334,26 @@ public final class MemoryEviction {
     }
 
     /**
-     * One check: when MemAvailable is under the floor, stops the chosen case and returns it
-     * (in log-only mode returns it without stopping it); otherwise null.
+     * One check: when memory is short, stops the chosen case and returns it (in log-only mode returns it without
+     * stopping it); otherwise null. See the class comment for the rules.
      */
     public Run check() {
         Run victim = null;
-        String line;
+        String line = null;
         synchronized (this) {
-            long avail = memAvailMb.getAsLong();
             long now = clock.getAsLong();
+            if (lastCheckMs >= 0) longestCheckGapMs = Math.max(longestCheckGapMs, now - lastCheckMs);
+            lastCheckMs = now;
+            long avail = memAvailMb.getAsLong();
             noteAvail(now, avail);
-            if (avail < 0 || avail >= floorMb) return null;
-            // the memory of cases whose stop has not ended yet counts as free (see the class comment)
-            long freeing = pendingMb(now);
+            long freeing = stillHeldMb(now);
+            if (avail < 0) return null;
             long seen = avail + freeing;
-            if (seen >= floorMb) return null;
+            long unwritten = Math.max(0, unwrittenMb.getAsLong());
+            boolean critical = avail < floorMb / 4;
+            if (seen >= floorMb && seen - unwritten >= floorMb / 2 && !critical) return null;
             boolean emergency = seen < floorMb / 2
-                || (lastEvictAvailMb >= 0 && now - Math.max(lastEvictMs, lastStopDoneMs) >= FALLING_AFTER_MS && seen < lastEvictAvailMb);
+                || (now - lastEvictMs >= FALLING_AFTER_MS && (critical || (lastEvictAvailMb >= 0 && seen < lastEvictAvailMb)));
             if (now - lastEvictMs < gapMs && !emergency) return null;
             List<Run> live = new ArrayList<>();
             for (Run r : runs) {
@@ -333,75 +378,97 @@ public final class MemoryEviction {
                     victimMem = mem;
                 }
             }
+            String state = String.format("MemAvailable %d MiB%s%s, floor %d MiB, %d cases running", avail,
+                freeing > 0 ? " + " + freeing + " MiB that stopped cases still hold" : "",
+                seen >= floorMb && !critical ? ", of it " + unwritten + " MiB not yet written to the disk" : "", floorMb, live.size());
             if (victim == null) {
-                if (now - lastNoVictimLogMs >= 60_000) {
-                    lastNoVictimLogMs = now;
-                    LOG.warning("[MemoryEviction] MemAvailable " + avail + " MiB < floor " + floorMb + " MiB, " + live.size()
-                        + " cases running, but none can be stopped (each under " + (long) MIN_VICTIM_MB
-                        + " MiB or already stopped " + maxPerCase + " times)");
-                }
-                return null;
-            }
-            lastEvictMs = now;
-            lastEvictAvailMb = seen;
-            long running = now - victim.attachedMs;
-            line = String.format("MemAvailable %d MiB%s < floor %d MiB, %d cases running: %s %s (container %s, %.0f MiB, running %.0f s; stop %d of at most %d for this case)",
-                avail, freeing > 0 ? " + " + freeing + " MiB of stops under way" : "", floorMb, live.size(),
-                logOnly ? "would stop (log only)" : "stopping", victim.testKey, victim.container,
-                victimMem, running / 1000.0, victim.priorEvictions + 1, maxPerCase);
-            if (logOnly) {
-                logOnlyChoices++;
+                if (now - lastNoVictimLogMs < 60_000) return null;
+                lastNoVictimLogMs = now;
+                line = state + ", but none can be stopped (each under " + (long) MIN_VICTIM_MB + " MiB, over already, or stopped "
+                    + maxPerCase + " times before)";
             } else {
-                victim.evicted = true;
-                victim.evictedAtMs = now;
-                victim.memAtEvictMb = victimMem;
-                victim.availAtEvictMb = avail;
-                victim.runningAtEvictMs = running;
-                evictions++;
-                pendingStops.put(victim, now);
+                lastEvictMs = now;
+                lastEvictAvailMb = seen;
+                long running = now - victim.attachedMs;
+                line = String.format("%s: %s %s (container %s, %.0f MiB, running %.0f s; stop %d of at most %d for this case)", state,
+                    logOnly ? "would stop (log only)" : "stopping", victim.testKey, victim.container,
+                    victimMem, running / 1000.0, victim.priorEvictions + 1, maxPerCase);
+                if (logOnly) {
+                    logOnlyChoices++;
+                } else {
+                    victim.evicted = true;
+                    victim.evictedAtMs = now;
+                    victim.memAtEvictMb = victimMem;
+                    victim.availAtEvictMb = avail;
+                    victim.runningAtEvictMs = running;
+                    evictions++;
+                    stopsUnderWay++;
+                    holding.put(victim, now);
+                }
             }
         }
-        LOG.warning("[MemoryEviction] " + line);
-        if (!logOnly) {
-            final Run stopped = victim;
-            try {
-                stopRunner.execute(() -> stop(stopped));
-            } catch (RuntimeException e) {   // no thread to be had: stop it here
-                LOG.warning("[MemoryEviction] stop of " + stopped.testKey + " runs in the check: " + e);
-                stop(stopped);
-            }
+        if (victim != null && !logOnly) {
+            Run stopped = victim;
+            aside(() -> stop(stopped));
         }
+        say(line);
         return victim;
+    }
+
+    /** Runs it beside the check; in it when there is no thread to be had. */
+    private void aside(Runnable task) {
+        try {
+            stopRunner.execute(task);
+        } catch (RuntimeException | OutOfMemoryError e) {
+            task.run();
+        }
+    }
+
+    private void say(String line) {
+        aside(() -> {
+            if (!quiet) LOG.warning("[MemoryEviction] " + line);
+        });
     }
 
     /** Runs the killer for a stopped case and records when the stop has ended. */
     private void stop(Run r) {
+        String failed = null;
         try {
             killer.accept(r.container);
         } catch (RuntimeException e) {
-            LOG.warning("[MemoryEviction] stop of " + r.testKey + " (container " + r.container + ") failed: " + e);
-        } finally {
-            long took;
-            synchronized (this) {
-                long now = clock.getAsLong();
-                Long since = pendingStops.remove(r);
-                took = since == null ? 0 : now - since;
-                lastStopDoneMs = now;
-                stopsEnded++;
-                longestStopMs = Math.max(longestStopMs, took);
-                if (took > STOP_SLOW_MS) slowStops++;
-            }
-            if (took > STOP_SLOW_MS) {
-                LOG.warning(String.format("[MemoryEviction] the stop of %s (container %s) took %.1f s", r.testKey, r.container, took / 1000.0));
-            }
+            failed = e.toString();
+        }
+        long took;
+        synchronized (this) {
+            took = clock.getAsLong() - r.evictedAtMs;
+            r.stopEnded = true;
+            stopsUnderWay--;
+            stopsEnded++;
+            longestStopMs = Math.max(longestStopMs, took);
+            if (took > STOP_SLOW_MS) slowStops++;
+        }
+        if (failed != null || took > STOP_SLOW_MS) {
+            LOG.warning(String.format("[MemoryEviction] the stop of %s (container %s) took %.1f s%s", r.testKey, r.container,
+                took / 1000.0, failed == null ? "" : " and failed: " + failed));
         }
     }
 
-    /** MiB of the cases whose stop is under way, not counting stops older than STOP_PENDING_MAX_MS. */
-    private long pendingMb(long now) {
+    /** MiB that the cases stopped before still hold, and that will be free in a moment. */
+    private long stillHeldMb(long now) {
         double mb = 0;
-        for (java.util.Map.Entry<Run, Long> e : pendingStops.entrySet()) {
-            if (now - e.getValue() <= STOP_PENDING_MAX_MS) mb += Math.max(0, e.getKey().memAtEvictMb);
+        for (Iterator<Map.Entry<Run, Long>> i = holding.entrySet().iterator(); i.hasNext();) {
+            Map.Entry<Run, Long> e = i.next();
+            Run r = e.getKey();
+            long since = now - e.getValue();
+            double held = r.heldMb();
+            if (held >= 0 && held < GONE_MB) {
+                longestFreeMs = Math.max(longestFreeMs, since);
+                i.remove();
+            } else if (held < 0 && (r.stopEnded || since > STOP_USUAL_MS)) {
+                i.remove();
+            } else if (since <= STOP_PENDING_MAX_MS) {
+                mb += held >= 0 ? held : Math.max(0, r.memAtEvictMb);
+            }
         }
         return (long) mb;
     }
@@ -478,8 +545,32 @@ public final class MemoryEviction {
         }
     }
 
+    /**
+     * Stops a made-up case once, so that everything a stop needs is loaded: the first real one comes when memory is
+     * short, and reading a class from a busy disk could take it longer than the memory lasts.
+     */
+    static void rehearse() {
+        MemoryEviction e = new MemoryEviction(1024, 1024, 1, 0, 0, 1, false, () -> 100, c -> { }, System::currentTimeMillis, ownThread("memory-eviction-rehearsal"));
+        e.quiet = true;
+        e.setUnwrittenMb(() -> 0);
+        List<Run> made = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            Run r = new Run(e, "rehearsal", 0);
+            r.container = "none";
+            r.memMb = () -> 1024;
+            r.heldMb = new CgroupMemory()::heldMb;
+            r.attachedMs = 0;
+            e.runs.add(r);
+            made.add(r);
+        }
+        e.check();
+        e.check();
+        for (Run r : made) e.end(r);
+    }
+
     /** Starts the daemon thread that checks every pollMs. */
     public Thread startMonitor(long pollMs) {
+        rehearse();
         Thread t = new Thread(() -> {
             while (!Thread.currentThread().isInterrupted()) {
                 try {
@@ -488,7 +579,7 @@ public final class MemoryEviction {
                 } catch (InterruptedException e) {
                     return;
                 } catch (Throwable e) {
-                    LOG.warning("[MemoryEviction] check failed: " + e);
+                    say("check failed: " + e);
                 }
             }
         }, "memory-eviction");
@@ -507,26 +598,44 @@ public final class MemoryEviction {
     public synchronized int waiting() { return waiting; }
     public synchronized long lastAvailMb() { return lastAvailMb; }
     /** Stops made and not yet ended. */
-    public synchronized int stopsUnderWay() { return pendingStops.size(); }
+    public synchronized int stopsUnderWay() { return stopsUnderWay; }
     /** Stops that have ended. */
     public synchronized long stopsEnded() { return stopsEnded; }
     /** Stops that took longer than STOP_SLOW_MS. */
     public synchronized long slowStops() { return slowStops; }
-    /** The longest stop so far (ms). */
+    /** The longest stop so far (ms), until docker kill returned. */
     public synchronized long longestStopMs() { return longestStopMs; }
+    /** The longest time until a stopped case had given its memory back (ms), where that is known. */
+    public synchronized long longestFreeMs() { return longestFreeMs; }
+    /** The longest time between two checks (ms): much more than a second means that something held them up. */
+    public synchronized long longestCheckGapMs() { return longestCheckGapMs; }
 
     /** MemAvailable from /proc/meminfo in MiB, -1 when unreadable. */
     public static long systemMemAvailMb() {
+        return meminfoMb("MemAvailable:");
+    }
+
+    /** Pages of files that wait to be written or are being written, in MiB; 0 when unreadable. */
+    public static long systemUnwrittenMb() {
+        return Math.max(0, meminfoMb("Dirty:", "Writeback:"));
+    }
+
+    /** The sum of these lines of /proc/meminfo in MiB, -1 when one cannot be read. */
+    private static long meminfoMb(String... keys) {
+        long kb = 0;
+        int found = 0;
         try {
             for (String line : Files.readAllLines(Paths.get("/proc/meminfo"))) {
-                if (line.startsWith("MemAvailable:")) {
-                    String[] f = line.trim().split("\\s+");
-                    return Long.parseLong(f[1]) / 1024;
+                for (String key : keys) {
+                    if (line.startsWith(key)) {
+                        kb += Long.parseLong(line.trim().split("\\s+")[1]);
+                        found++;
+                    }
                 }
             }
         } catch (IOException | RuntimeException e) {
-            // unknown
+            return -1;
         }
-        return -1;
+        return found == keys.length ? kb / 1024 : -1;
     }
 }

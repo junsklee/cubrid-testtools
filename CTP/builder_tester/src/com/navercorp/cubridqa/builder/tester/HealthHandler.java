@@ -169,7 +169,8 @@ public class HealthHandler implements HttpHandler {
                 .put("restartFirstAfterS", ev.restartFirstAfterMs() / 1000)
                 .put("admissionHolds", ev.admissionHolds()).put("admissionHeldMs", ev.admissionHeldMs())
                 .put("stopsUnderWay", ev.stopsUnderWay()).put("stopsEnded", ev.stopsEnded())
-                .put("slowStops", ev.slowStops()).put("longestStopMs", ev.longestStopMs()));
+                .put("slowStops", ev.slowStops()).put("longestStopMs", ev.longestStopMs())
+                .put("longestFreeMs", ev.longestFreeMs()).put("longestCheckGapMs", ev.longestCheckGapMs()));
         }
         response.put("concurrency", concurrency);
         // The host's free memory, for the builder's full-SQL-suite shard count (always, not only with the pause)

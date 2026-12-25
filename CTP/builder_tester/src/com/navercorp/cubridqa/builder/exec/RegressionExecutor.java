@@ -44,6 +44,7 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -76,6 +77,7 @@ public final class RegressionExecutor {
     private static final long SWEEP_INTERVAL_MS = TimeUnit.MINUTES.toMillis(10);
     private static final int REMOVE_LIMIT_SECONDS = 300;
     private static final int CONF_LIMIT_SECONDS = 300;
+    private static final int OOM_SCORE_ADJ = 500;
     private static final long MB = 1024L * 1024L;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static volatile Path dockerRoot;
@@ -581,7 +583,10 @@ public final class RegressionExecutor {
         cmd.add("--ulimit");
         cmd.add("core=" + coreBytes + ":" + coreBytes);
         cmd.addAll(Arrays.asList("--log-driver", "json-file", "--log-opt", "max-size=50m", "--log-opt", "max-file=3"));
-        cmd.addAll(Arrays.asList("--name", container));
+        // If memory does run out, the kernel takes a process of a case (a system fault: it runs again), not Docker, the Builder or the tester
+        cmd.add("--oom-score-adj=" + OOM_SCORE_ADJ);
+        Path cid = workDir.resolve("container.id");
+        cmd.addAll(Arrays.asList("--name", container, "--cidfile", cid.toString()));
         DockerLabels.addRequestLabel(cmd, requestId);
         cmd.addAll(Arrays.asList("--label", INSTANCE_LABEL + "=" + instance, "--label", PROCESS_LABEL + "=" + process));
         // /tmp stays on the disk, as on the CTP nodes: a RAM disk would be full at some size and take the testers' memory
@@ -611,6 +616,8 @@ public final class RegressionExecutor {
         long crashMs = Math.max(finishMs, TimeUnit.MINUTES.toMillis(config.getRegressionCrashMinutes()));
         CaseCrashes caseCrashes = new CaseCrashes(crashes, runId, opts.optInt("crashFullArchives", 3), request.getTestPath(), out, log);
         DockerStatsCollector stats = config.isStatsEnabled() ? new DockerStatsCollector(container, log, config.getDockerStatsIntervalMs()) : null;
+        CgroupMemory memory = new CgroupMemory();
+        AtomicBoolean saved = new AtomicBoolean();   // the case is over, or its check found a crash and saved it (crash_check.sh)
         String status = null;
         boolean removed = true;
         Process client = null;   // docker run, while there may be a container
@@ -628,13 +635,14 @@ public final class RegressionExecutor {
             }, "regression-console");
             reader.setDaemon(true);
             reader.start();
-            if (stats != null) {
-                stats.start();
-                // shell_evict_mem_avail_floor_mb: short of memory, the tester ends this run and starts the case again later;
-                // not once the case is over, or its check found a crash and saved it (crash_check.sh)
-                MemoryEviction.attach(container, () -> a.timedOut || console.ended() || Files.exists(out.resolve(RegressionScript.RESULT_FILE))
-                    ? -1 : stats.currentMemMb());
-            }
+            if (stats != null) stats.start();
+            // shell_evict_mem_avail_floor_mb: short of memory, the tester ends this run and starts the case again later. It asks
+            // from its own thread, once a second for all cases: nothing here may wait for the disk or for Docker
+            MemoryEviction.attach(container, () -> {
+                if (a.timedOut || saved.get() || console.ended()) return -1;
+                double held = memory.heldMb();
+                return held >= 0 || stats == null ? held : stats.currentMemMb();
+            }, memory::heldMb);
             long launched = System.nanoTime();
             long endedAt = 0;
             while (!console.closed()) {
@@ -663,6 +671,8 @@ public final class RegressionExecutor {
                         caseCrashes.any() || coresFound(out) > 0 ? crashMs : finishMs)) {
                     break;       // the after-case check hangs: a fault, unless a crash was found
                 }
+                if (!memory.hasId()) memory.id(readText(cid, 100));
+                if (!saved.get() && Files.exists(out.resolve(RegressionScript.RESULT_FILE))) saved.set(true);
                 boolean afterCase = console.ended();
                 if (caseCrashes.poll() && afterCase) {
                     health.stop();   // the case is over; what its archive does to the disk is not its own

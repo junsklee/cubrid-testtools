@@ -35,6 +35,7 @@ public class DockerCtl {
     /** Removes a container that may be gone already; false when Docker did not do it in that time. */
     public static boolean remove(int seconds, String containerName, Logger log) {
         long start = System.nanoTime();
+        long pause = 200;
         try {
             while (true) {
                 try {
@@ -51,7 +52,8 @@ public class DockerCtl {
                         return false;
                     }
                 }
-                Thread.sleep(200);
+                Thread.sleep(pause);
+                pause = Math.min(2_000, pause * 3 / 2);   // on a busy disk this goes on for minutes, for many containers at once
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

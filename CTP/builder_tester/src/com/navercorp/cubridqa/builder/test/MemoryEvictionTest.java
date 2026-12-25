@@ -1,5 +1,6 @@
 package com.navercorp.cubridqa.builder.test;
 
+import com.navercorp.cubridqa.builder.exec.CgroupMemory;
 import com.navercorp.cubridqa.builder.exec.MemoryEviction;
 
 import java.util.ArrayList;
@@ -173,6 +174,7 @@ public class MemoryEvictionTest {
 
         restartFirst();
         stopsOffTheCheck();
+        cgroups();
 
         check(MemoryEviction.systemMemAvailMb() > 0, "MemAvailable is readable on this host");
 
@@ -253,99 +255,195 @@ public class MemoryEvictionTest {
         off.end(op);
     }
 
-    /**
-     * The stop runs off the monitor thread, and a stop under way does not set off the next one.
-     * func45, 17/18 December: a docker rm -f of 19 to 92 s held the 1 s check while MemAvailable
-     * fell from 7,332 to 2,958 MiB; with the removal on a thread of its own and the decision's
-     * time as the start of "still falling", a probe stopped 7 of 8 cases in 19 s (review of 22 December).
-     */
-    private static void stopsOffTheCheck() throws Exception {
-        AtomicLong avail = new AtomicLong(9000);
-        AtomicLong clock = new AtomicLong(70_000_000);
-        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
-        List<String> started = java.util.Collections.synchronizedList(new ArrayList<>());
-        List<String> threads = java.util.Collections.synchronizedList(new ArrayList<>());
-        java.util.function.Consumer<String> slowKiller = c -> {
-            started.add(c);
+    /** An eviction with func45's limits (floor 7,168 MiB, 10 s gap) and a killer and a log that hang until released. */
+    private static final class Stuck {
+        final AtomicLong avail = new AtomicLong(9000);
+        final AtomicLong unwritten = new AtomicLong();
+        final AtomicLong clock = new AtomicLong(70_000_000);
+        final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        final List<String> started = java.util.Collections.synchronizedList(new ArrayList<>());
+        final List<String> threads = java.util.Collections.synchronizedList(new ArrayList<>());
+        final List<String> lines = java.util.Collections.synchronizedList(new ArrayList<>());
+        final MemoryEviction ev = new MemoryEviction(7168, 11264, 2, 10_000, 30 * 60_000L, 1, false, avail::get, c -> {
             threads.add(Thread.currentThread().getName());
+            started.add(c);
+            hang();
+        }, clock::get, MemoryEviction.ownThread("memory-eviction-stop"));
+        final MemoryEviction.Run[] run;
+        /** What each container holds; a negative number: not known. */
+        final AtomicLong[] held;
+        final java.util.logging.Logger logger = java.util.logging.Logger.getLogger(MemoryEviction.class.getName());
+        final java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                lines.add(r.getMessage());
+                hang();   // the log file is on the same disk
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+
+        Stuck(boolean known, long... mb) {
+            logger.setUseParentHandlers(false);
+            logger.addHandler(handler);
+            ev.setUnwrittenMb(unwritten::get);
+            run = new MemoryEviction.Run[mb.length];
+            held = new AtomicLong[mb.length];
+            for (int i = 0; i < mb.length; i++) {
+                AtomicLong h = held[i] = new AtomicLong(mb[i]);
+                run[i] = ev.begin("case" + i, 0);
+                if (known) MemoryEviction.attach("c" + i, h::get, h::get);
+                else MemoryEviction.attach("c" + i, h::get);
+            }
+            clock.addAndGet(60_000);
+        }
+
+        private void hang() {
             try {
-                release.await(20, java.util.concurrent.TimeUnit.SECONDS);   // busy storage: docker does not answer
+                release.await(20, java.util.concurrent.TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-        };
-        // floor 7168 (func45), 10 s gap
-        MemoryEviction ev = new MemoryEviction(7168, 11264, 2, 10_000, 30 * 60_000L, 1, false,
-            avail::get, slowKiller, clock::get, MemoryEviction.ownThread("memory-eviction-stop"));
-        MemoryEviction.Run[] r = new MemoryEviction.Run[8];
-        for (int i = 0; i < r.length; i++) {
-            r[i] = ev.begin("case" + i, 0);
-            final double mb = 1000 + 100 * i;
-            MemoryEviction.attach("c" + i, () -> mb);
         }
-        clock.addAndGet(60_000);
 
-        avail.set(7000);
-        long t0 = System.nanoTime();
-        MemoryEviction.Run v1 = ev.check();
-        long checkMs = (System.nanoTime() - t0) / 1_000_000;
-        for (int i = 0; i < 400 && started.isEmpty(); i++) Thread.sleep(5);
-        check(v1 == r[7] && checkMs < 1000 && started.size() == 1 && ev.stopsUnderWay() == 1,
-            "the check returns at once (" + checkMs + " ms) while the stop of case7 (1,700 MiB) hangs");
-        check("memory-eviction-stop".equals(threads.get(0)), "the stop runs on its own thread, not on the check's");
-
-        // memory goes on falling, but less than the 1,700 MiB that the stop under way frees
-        for (int s = 1; s <= 19; s++) {
-            clock.addAndGet(1_000);
-            avail.set(7000 - 80 * s);   // 5,480 MiB after 19 s, + 1,700 = 7,180 >= the floor
-            check(ev.check() == null, "second " + s + ": " + avail.get() + " MiB + 1,700 of the stop under way: nothing more is stopped");
+        /** The check after this many seconds, with this much available. */
+        MemoryEviction.Run after(int seconds, long mb) {
+            clock.addAndGet(seconds * 1000L);
+            avail.set(mb);
+            long t = System.nanoTime();
+            MemoryEviction.Run r = ev.check();
+            long ms = (System.nanoTime() - t) / 1_000_000;
+            if (ms >= 1000) check(false, "the check waited " + ms + " ms");
+            return r;
         }
-        check(ev.evictions() == 1 && started.size() == 1, "one stop in 19 s of falling memory (before: 7 of 8 cases)");
 
-        // it falls by more than the case frees: the next stop, despite the one under way
-        clock.addAndGet(1_000);
-        avail.set(5000);   // 5,000 + 1,700 = 6,700 < the floor and < 7,000 at the first stop, 20 s later
-        MemoryEviction.Run v2 = ev.check();
-        check(v2 == r[6] && ev.evictions() == 2, "memory fell by more than the stop frees (6,700 < 7,000): case6 is stopped too");
-        for (int i = 0; i < 400 && started.size() < 2; i++) Thread.sleep(5);
-        check(ev.stopsUnderWay() == 2, "two stops under way");
+        void await(int stops) throws Exception {
+            for (int i = 0; i < 1000 && started.size() < stops; i++) Thread.sleep(5);
+        }
 
-        // under half the floor counts the stops under way too: 1,500 + 1,700 + 1,600 = 4,800 >= 3,584
-        clock.addAndGet(1_000);
-        avail.set(1500);
-        check(ev.check() == null, "1,500 MiB, but with the 3,300 MiB of the stops under way above half the floor, and within the gap: no third stop yet");
+        void end() throws Exception {
+            release.countDown();
+            for (int i = 0; i < 1000 && ev.stopsUnderWay() > 0; i++) Thread.sleep(5);
+            for (MemoryEviction.Run r : run) ev.end(r);
+            logger.removeHandler(handler);
+            logger.setUseParentHandlers(true);
+        }
+    }
 
-        // a stop that hangs longer than STOP_PENDING_MAX_MS no longer counts
-        clock.addAndGet(MemoryEviction.STOP_PENDING_MAX_MS);
-        MemoryEviction.Run v3 = ev.check();
-        check(v3 == r[5], "the two stops hang for " + MemoryEviction.STOP_PENDING_MAX_MS / 1000 + " s: their memory no longer counts, case5 is stopped");
+    /**
+     * On a busy disk Docker and the log file can hang for minutes: the check goes on all the same. func45, 17/18 December: a
+     * docker rm -f of 19 to 92 s inside the check, and MemAvailable fell from 7,332 to 2,958 MiB meanwhile.
+     */
+    private static void stopsOffTheCheck() throws Exception {
+        Stuck s = new Stuck(true, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700);
+        check(s.after(0, 7000) == s.run[7], "under the floor: case7 (1,700 MiB) is stopped");
+        s.await(1);
+        check(s.started.size() == 1 && s.ev.stopsUnderWay() == 1 && "memory-eviction-stop".equals(s.threads.get(0)),
+            "Docker hangs with it, on a thread of its own; the check has returned");
+        for (int i = 0; i < 1000 && s.lines.isEmpty(); i++) Thread.sleep(5);
+        check(s.lines.size() == 1 && s.lines.get(0).contains("stopping case7"), "the log file hangs too: " + s.lines);
 
-        release.countDown();
-        for (int i = 0; i < 400 && ev.stopsUnderWay() > 0; i++) Thread.sleep(5);
-        check(ev.stopsUnderWay() == 0 && ev.stopsEnded() == 3 && ev.slowStops() >= 2
-                && ev.longestStopMs() >= MemoryEviction.STOP_PENDING_MAX_MS,
-            "Docker answers: all three stops ended, the slow ones counted (" + ev.slowStops() + ", longest " + ev.longestStopMs() + " ms)");
+        // memory goes on falling, but by less than what case7 still holds
+        for (int i = 1; i <= 19; i++) {
+            if (s.after(1, 7000 - 80 * i) != null) check(false, "second " + i + ": a stop too many");
+        }
+        check(s.ev.evictions() == 1, "19 s of falling memory (5,480 MiB, and 1,700 come back in a moment): nothing more is stopped (before: 7 of 8 cases)");
+        MemoryEviction.Run second = s.after(1, 5000);
+        check(second == s.run[6], "memory fell by more than case7 holds: case6 is stopped too");
+        s.await(2);
+        check(s.after(1, 3500) == null, "3,500 MiB and 3,300 on the way back: within the gap, above half the floor");
 
-        // "still falling" starts when the last stop has ended, not when it was made
-        MemoryEviction ev2 = new MemoryEviction(7168, 11264, 2, 60_000, 30 * 60_000L, 1, false,
-            avail::get, c -> clock.addAndGet(5_000), clock::get);   // a stop that takes 5 s
-        MemoryEviction.Run a = ev2.begin("a", 0);
-        MemoryEviction.attach("ca", () -> 800.0);
-        MemoryEviction.Run b = ev2.begin("b", 0);
-        MemoryEviction.attach("cb", () -> 900.0);
-        MemoryEviction.Run c = ev2.begin("c", 0);
-        MemoryEviction.attach("cc", () -> 300.0);
+        // Docker's answer is not what counts, the memory is
+        s.held[7].set(0);
+        s.held[6].set(0);
+        check(s.ev.stopsUnderWay() == 2, "both processes are gone, docker kill has not returned: it waits until the file system is written out");
+        check(s.after(9, 6900) == s.run[5], "6,900 MiB, and nothing comes back any more: case5 is stopped, though Docker still hangs");
+        check(s.ev.longestFreeMs() == 30_000, "case7 had given its memory back after 30 s: " + s.ev.longestFreeMs());
+        s.end();
+        check(s.ev.stopsEnded() == 3 && s.ev.stopsUnderWay() == 0 && s.ev.slowStops() == 2 && s.ev.longestStopMs() == 30_000,
+            "Docker answers: three stops, two of them slow, the longest " + s.ev.longestStopMs() + " ms");
+        check(s.ev.longestCheckGapMs() == 9_000, "the longest time between two checks: " + s.ev.longestCheckGapMs() + " ms");
+
+        // a process that does not die (it waits for the disk)
+        s = new Stuck(true, 1000, 2000, 6000);
+        check(s.after(0, 1500) == s.run[2], "1,500 MiB: case2 (6,000 MiB) is stopped");
+        check(s.after(1, 1400) == null && s.after(1, 1400) == null, "for 3 s it may give its memory back");
+        check(s.after(1, 1400) == s.run[1], "under a quarter of the floor nobody waits for it any longer: case1 is stopped");
+        s.end();
+        s = new Stuck(true, 1000, 2000, 6000);
+        check(s.after(0, 7000) == s.run[2] && s.after(29, 6000) == null, "case2 holds 6,000 MiB for 29 s: they still count");
+        check(s.after(2, 6000) == s.run[1], "after " + MemoryEviction.STOP_PENDING_MAX_MS / 1000 + " s they do not");
+        s.end();
+
+        // what a case holds is not known: its last figure counts for the few seconds a stop needs
+        s = new Stuck(false, 1000, 1100, 1700);
+        check(s.after(0, 7000) == s.run[2] && s.after(4, 5500) == null, "not known: 1,700 MiB count for 5 s");
+        check(s.after(2, 5500) == s.run[1], "and no longer, whether Docker has answered or not");
+        s.end();
+
+        // pages that wait for a slow disk
+        s = new Stuck(true, 1000, 2000);
+        s.unwritten.set(4000);
+        check(s.after(0, 8000) == null, "8,000 MiB available, 4,000 of them not yet written: enough");
+        s.unwritten.set(4500);
+        check(s.after(1, 8000) == s.run[1], "4,500 of them not yet written: 3,500 are less than half the floor, case1 is stopped");
+        for (int i = 0; i < 1000 && s.lines.isEmpty(); i++) Thread.sleep(5);
+        check(s.lines.get(0).startsWith("[MemoryEviction] MemAvailable 8000 MiB, of it 4500 MiB not yet written to the disk, floor 7168 MiB, 2 cases running: stopping case1 "),
+            "the log says why: " + s.lines);
+        s.end();
+        check(MemoryEviction.systemUnwrittenMb() >= 0, "the host says how much is not yet written: " + MemoryEviction.systemUnwrittenMb() + " MiB");
+
+        // the monitor's thread itself, against a clock and a killer that are real
+        AtomicLong avail = new AtomicLong(9000);
+        java.util.concurrent.CountDownLatch never = new java.util.concurrent.CountDownLatch(1);
+        MemoryEviction real = new MemoryEviction(7168, 11264, 2, 0, 1, 1, false, avail::get, c -> {
+            try { never.await(); } catch (InterruptedException e) { }
+        }, System::currentTimeMillis, MemoryEviction.ownThread("memory-eviction-stop"));
+        List<MemoryEviction.Run> runs = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            runs.add(real.begin("r" + i, 0));
+            MemoryEviction.attach("r" + i, () -> 500.0, () -> 0.0);
+        }
+        Thread monitor = real.startMonitor(20);
         avail.set(7000);
-        check(ev2.check() == b, "b is stopped; its stop takes 5 s");
-        clock.addAndGet(1_000);
-        avail.set(6900);
-        check(ev2.check() == null, "1 s after the stop ended (6 s after it was made), lower than at the stop: within the gap, not yet 'still falling'");
-        clock.addAndGet(2_000);
-        check(ev2.check() == a, "3 s after the stop ended, still lower: 'still falling' lifts the gap");
-        for (MemoryEviction.Run x : r) ev.end(x);
-        ev2.end(a);
-        ev2.end(b);
-        ev2.end(c);
+        for (int i = 0; i < 500 && real.evictions() < 5; i++) Thread.sleep(10);
+        monitor.interrupt();
+        monitor.join(5000);
+        check(real.evictions() == 5 && real.stopsUnderWay() == 5, "five stops that all hang, one after the other, never the last case: " + real.evictions());
+        check(real.longestCheckGapMs() < 2000, "and no check waited for one of them: " + real.longestCheckGapMs() + " ms");
+        never.countDown();
+        for (MemoryEviction.Run r : runs) real.end(r);
+    }
+
+    /** What the kernel says a container holds. */
+    private static void cgroups() throws Exception {
+        java.nio.file.Path root = java.nio.file.Files.createTempDirectory("cgroup_test");
+        System.setProperty("bt.cgroup.root", root.toString());
+        try {
+            StringBuilder id = new StringBuilder();
+            while (id.length() < 64) id.append("0a1b2c3d");
+            CgroupMemory none = new CgroupMemory();
+            check(none.heldMb() < 0 && !none.hasId(), "no id yet: not known");
+            none.id("Unable to find image\n");
+            none.id(null);
+            check(!none.hasId(), "only a container's id is one");
+            String[] groups = {"memory/docker/" + id, "memory/system.slice/docker-" + id + ".scope", "docker/" + id, "system.slice/docker-" + id + ".scope"};
+            for (int i = 0; i < groups.length; i++) {
+                CgroupMemory m = new CgroupMemory();
+                m.id(id + "\n");
+                check(m.heldMb() < 0, "no such group: not known");
+                java.nio.file.Path dir = java.nio.file.Files.createDirectories(root.resolve(groups[i]));
+                String v1 = "cache 1\nrss 2\ntotal_cache 1168257024\ntotal_rss 1088421888\ntotal_shmem 1048576\ntotal_inactive_file 29462528\nhierarchical_memory_limit 9223372036854771712\n";
+                String v2 = "anon 1088421888\nfile 1168257024\nshmem 1048576\ninactive_file 29462528\n";
+                java.nio.file.Files.write(dir.resolve("memory.stat"), (i < 2 ? v1 : v2).getBytes("US-ASCII"));
+                check(Math.abs(m.heldMb() - 1039) < 0.01, groups[i].replace(id, "ID") + ": anonymous and shared memory, no file cache: " + m.heldMb());
+                java.nio.file.Files.delete(dir.resolve("memory.stat"));
+                java.nio.file.Files.delete(dir);
+                check(m.heldMb() == 0, "the group is gone: 0");
+            }
+        } finally {
+            System.clearProperty("bt.cgroup.root");
+            com.navercorp.cubridqa.builder.tester.SafeIo.deleteDirectory(root.toFile());
+        }
     }
 
     private static void check(boolean ok, String what) {

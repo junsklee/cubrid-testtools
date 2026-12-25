@@ -115,6 +115,7 @@ public class TestOrchestrator {
             System::currentTimeMillis,
             com.navercorp.cubridqa.builder.exec.MemoryEviction.ownThread("memory-eviction-stop"));
         eviction.setRestartFirstAfterMs(config.getShellEvictRestartFirstAfterSeconds() * 1000L);
+        eviction.setUnwrittenMb(com.navercorp.cubridqa.builder.exec.MemoryEviction::systemUnwrittenMb);
         com.navercorp.cubridqa.builder.exec.MemoryEviction.install(eviction);
         eviction.startMonitor(1000);
         log.info(String.format(
@@ -132,10 +133,10 @@ public class TestOrchestrator {
     /**
      * A stopped case (on the eviction's stop thread): its processes are killed at once, which frees
      * their memory; its container is removed afterwards on another thread, since on busy storage
-     * removing its files took up to 115 s. The case's own executor removes it as well when its
-     * client ends (both may try: "already in progress" and "No such container" count as done).
+     * that took up to 115 s. The case's own executor removes it as well when its client ends, and
+     * Docker by itself (--rm): "already in progress" and "No such container" count as done.
      */
-    static void stopEvicted(String container, Logger log) {
+    public static void stopEvicted(String container, Logger log) {
         boolean killed = com.navercorp.cubridqa.builder.exec.DockerCtl.kill(EVICT_KILL_SECONDS, container, log);
         Runnable remove = () -> com.navercorp.cubridqa.builder.exec.DockerCtl.remove(EVICT_REMOVE_SECONDS, container, log);
         if (killed) {
@@ -840,6 +841,10 @@ public class TestOrchestrator {
             } finally {
                 evicted = eviction.end(run);
             }
+            if (evicted && outcome != null && cameToItsEnd(outcome.response)) {
+                testLogger.info("Stopped under memory pressure when it was over already, or had found a crash: its result counts");
+                evicted = false;
+            }
             if (!evicted) {
                 if (stops.length() > 0 && outcome != null && outcome.response != null) {
                     outcome.response.put("memoryEvictions", stops.length());
@@ -867,6 +872,15 @@ public class TestOrchestrator {
             }
             testLogger.info("Running " + testKey + " again after memory eviction " + stops.length() + " (" + reason + ")");
         }
+    }
+
+    /**
+     * Whether a stopped regression case has an answer all the same: the stop came after its last check, or the case had
+     * found a crash before. To run it again would hide that crash: a case with a core never runs twice.
+     */
+    public static boolean cameToItsEnd(JSONObject response) {
+        JSONObject answer = response == null ? null : response.optJSONObject(RegressionOptions.FIELD);
+        return answer != null && answer.optBoolean("caseRan") && answer.optString("fault").isEmpty();
     }
 
     /** The tester's observed memory peak of a test (MiB), or -1 (for memory eviction). */
