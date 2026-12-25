@@ -669,6 +669,7 @@ work on func45 (`docs/perf/PLAN.md`):
   pattern when it starts and when it stops.
 - The account QAHome logs in to, with CTP, `JAVA_HOME`, `dos2unix`, and an `ERROR_BACKUP` the tester's user can
   write to. A nightly cleanup of the directories (`AUTO_*`) that the analysis unpacked: they belong to that account.
+- A nightly `logrotate` for builder-tester's own logs (`qahome/conf/logrotate.conf`), which nothing else cuts.
 - The tester's user in the group `docker`.
 - Only on a new tester: huge pages on request only (a server takes 590 MB instead of 765 to 855), and the
   firewall rule for the Builder.

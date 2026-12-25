@@ -11,12 +11,13 @@
 #   --new-tester         a machine only for the regression: also huge pages on request only, and the firewall
 #   --builder ADDRESS    with --new-tester: the address that may use the tester's port (default 192.168.2.154)
 #   --port PORT          the tester's port (default 8090)
+#   --dir DIRECTORY      where builder_tester lies on this machine, for the size of its logs (default: where this file is)
 #
 # Core files: with kernel.core_pattern=core every process of this host that dies leaves its core file in its working
 # directory, in containers too. That is what CTP's check after a case looks for. Developers' shell runs on the same
 # tester then find cores as well.
 set -u
-account=shell; tester=; new=; builder=192.168.2.154; port=8090
+account=shell; tester=; new=; builder=192.168.2.154; port=8090; dir=$(cd "$(dirname "$0")/../.." && pwd); dir_opt=
 mode=${1:-}; shift || true
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -25,21 +26,24 @@ while [ $# -gt 0 ]; do
         --new-tester) new=1; shift ;;
         --builder) builder=$2; shift 2 ;;
         --port) port=$2; shift 2 ;;
+        --dir) dir=${2%/} dir_opt=" --dir $2"; shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
 tester=${tester:-$account}
-case "$mode" in check|apply|undo) ;; *) sed -n '2,20s/^# \{0,1\}//p' "$0"; exit 2 ;; esac
+case "$mode" in check|apply|undo) ;; *) sed -n '2,21s/^# \{0,1\}//p' "$0"; exit 2 ;; esac
 [ "$mode" = check ] || [ "$(id -u)" = 0 ] || { echo "$mode needs root" >&2; exit 2; }
 for u in "$account" "$tester"; do
     [[ "$u" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "not a user name: $u" >&2; exit 2; }
 done
+[[ "$dir/" =~ ^/[a-zA-Z0-9_./-]*$ ]] || { echo "not a plain absolute path: $dir" >&2; exit 2; }     # it goes into a line of cron
 
 saved=/root/qahome-regression-setup
 sysctl_file=/etc/sysctl.d/99-zz-qahome-regression.conf
 thp_file=/etc/tmpfiles.d/qahome-regression.conf
 thp=${QDR_THP:-/sys/kernel/mm/transparent_hugepage/enabled}   # QDR_THP: for the test
 cron_file=/etc/cron.d/qahome-regression
+logs_file=/etc/cron.d/qahome-regression-logs
 missing=0
 
 ok() { echo "  ok       $*"; }
@@ -62,7 +66,7 @@ home_of() { getent passwd "$1" | cut -d: -f6; }
 # ---------------------------------------------------------------- undo
 if [ "$mode" = undo ]; then
     [ -d "$saved" ] || { echo "nothing to undo: $saved is not there"; exit 0; }
-    for f in "$sysctl_file" "$thp_file" "$cron_file"; do put_back "$f"; done
+    for f in "$sysctl_file" "$thp_file" "$cron_file" "$logs_file"; do put_back "$f"; done
     touch "$saved"/{sysctl,firewall}
     while read -r key value; do
         if sysctl -q -w "$key=$value"; then did "$key=$value"; else fail "$key=$value"; fi
@@ -199,6 +203,18 @@ else
     fi
 fi
 
+# ---------------------------------------------------------------- builder-tester's own logs
+echo "The logs of builder-tester"
+line="25 5 * * * $tester cd $dir && /usr/sbin/logrotate -s log/logrotate.state qahome/conf/logrotate.conf"
+if [ -z "$dir_opt" ] && [ ! -f "$dir/qahome/conf/logrotate.conf" ]; then note "builder_tester is not in $dir: without --dir DIRECTORY its logs grow without a limit"
+elif [ ! -x /usr/sbin/logrotate ]; then miss "logrotate"
+elif grep -qxF "$line" "$logs_file" 2>/dev/null; then ok "$logs_file starts them anew above 500 MB and keeps two old ones"
+elif [ "$mode" = check ]; then miss "$logs_file: nothing else cuts the logs in $dir"
+else
+    keep "$logs_file"
+    printf '# QAHome shell regression: the logs of builder-tester, which it never cuts itself\n%s\n' "$line" > "$logs_file" && did "$logs_file" || fail "$logs_file"
+fi
+
 # ---------------------------------------------------------------- the machine
 echo "The machine"
 swap=$(awk '/^SwapTotal/ {print int($2 / 1048576 + 0.5)}' /proc/meminfo)
@@ -221,5 +237,5 @@ if [ -n "$new" ]; then
     else fail "firewall rule for $builder, port $port"; fi
 fi
 
-if [ "$missing" -eq 0 ]; then echo "Nothing is missing."; else echo "$missing thing(s) missing.$([ "$mode" = check ] && echo " As root: $0 apply --account $account --tester-user $tester${new:+ --new-tester --builder $builder} --port $port")"; fi
+if [ "$missing" -eq 0 ]; then echo "Nothing is missing."; else echo "$missing thing(s) missing.$([ "$mode" = check ] && echo " As root: $0 apply --account $account --tester-user $tester${new:+ --new-tester --builder $builder} --port $port$dir_opt")"; fi
 exit $((missing > 0))

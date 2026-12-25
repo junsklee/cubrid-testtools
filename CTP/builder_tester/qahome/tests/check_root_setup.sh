@@ -6,6 +6,16 @@ here=$(cd "$(dirname "$0")" && pwd)
 image=${1:-cubridci/cubridci:test_rl8.10}
 if [ "$1" != inside ]; then
     docker image inspect "$image" > /dev/null || exit 2
+    if [ -x /usr/sbin/logrotate ]; then       # the image has none: conf/logrotate.conf for real, in a directory of its own, with a smaller limit
+        t=$(mktemp -d) && cd "$t" && mkdir -p bin log/system && sed 's/500M/500k/' "$here/../conf/logrotate.conf" > l.conf
+        (for i in $(seq 200); do echo "$i $(printf '%04000d' 0)"; [ "$i" != 180 ] || { : > half; sleep 2; }; done) >> bin/tester_output.log & echo small > log/system/tester.log
+        until [ -e half ]; do sleep 0.1; done; sleep 0.3
+        /usr/sbin/logrotate -s state l.conf; wait
+        got="$(zcat bin/tester_output.log.1.gz | awk '{print $1}' | paste -sd' ') $(awk '{print $1}' bin/tester_output.log | paste -sd' ') $(cat log/system/tester.log) $(ls log/system)"
+        cd /; rm -r "$t"
+        [ "$got" = "$(seq -s' ' 200) small tester.log" ] || { echo "WRONG: the logs after logrotate: ${got:0:300}"; exit 1; }
+        echo "ok: a large log starts anew, no line is lost, a small one stays"
+    fi
     exec timeout 300 docker run --rm --network none -v "$here/..:/q:ro" --entrypoint bash "$image" /q/tests/check_root_setup.sh inside
 fi
 
@@ -30,16 +40,24 @@ command -v java > /dev/null || { mkdir -p /opt/jdk/bin; printf '#!/bin/bash\n' >
 getent group docker > /dev/null || groupadd docker
 useradd -m jun2 2>/dev/null; : > /s/abrt; : > /s/firewalld
 s=/q/bin/tester_root_setup.sh
+bt=/home/jun2/bt; mkdir -p $bt/qahome/conf $bt/log; cp /q/conf/logrotate.conf $bt/qahome/conf/; chown -R jun2 $bt
+printf '#!/bin/bash\necho "$(id -un) $PWD $*" > log/seen\n' > /usr/sbin/logrotate; chmod 755 /usr/sbin/logrotate
 
 out=$($s check --tester-user jun2 2>&1); rc=$?
 is "check: something is missing" $rc 1
 want "check: the core setting" "MISSING  kernel.core_pattern=core .*abrt-hook-ccpp"
 want "check: abrt-ccpp" "MISSING  abrt-ccpp off"
 want "check: the account" "MISSING  user shell"
-want "check: the command to run" "As root: .* apply --account shell --tester-user jun2 --port 8090"
+want "check: the command to run" "As root: .* apply --account shell --tester-user jun2 --port 8090$"
+want "check: builder_tester is elsewhere" "note     builder_tester is not in /: "
+out=$($s check --tester-user jun2 --dir $bt 2>&1)
+want "check: the logs" "MISSING  /etc/cron.d/qahome-regression-logs"
+want "check: the command names the directory" "As root: .* --port 8090 --dir $bt$"
+is "a directory that cron would misread" "$($s check --dir '/home/50%' 2>&1; echo $?)" "not a plain absolute path: /home/50%
+2"
 is "check changes nothing" "$(cat /s/sysctl.log 2>/dev/null; ls -d /etc/sysctl.d/99-zz* /etc/cron.d/qahome* /home/shell 2>/dev/null)" ""
 
-out=$($s apply --tester-user jun2 < /dev/null 2>&1); rc=$?
+out=$($s apply --tester-user jun2 --dir $bt < /dev/null 2>&1); rc=$?
 want "apply: the core setting" "done     kernel.core_pattern=core \(was '\|/usr/lib"
 is "the core setting" "$(cat /s/kernel.core_pattern)" core
 want "apply: abrt-ccpp" "done     abrt-ccpp stopped"
@@ -50,14 +68,16 @@ want "apply: the password is for a person" "MISSING  a password for shell: run '
 is "nothing for a new tester" "$(cat /s/thp /s/rules)" "[always] madvise never"
 echo shell:secret | chpasswd
 usermod -aG docker jun2
-out=$($s apply --tester-user jun2 < /dev/null 2>&1); rc=$?
+out=$($s apply --tester-user jun2 --dir $bt < /dev/null 2>&1); rc=$?
 is "applied twice: nothing more to do" "$(grep -c 'done ' <<< "$out")" 0
-out=$($s check --tester-user jun2 2>&1)
+out=$($s check --tester-user jun2 --dir $bt 2>&1)
 is "check: only what this container cannot have" "$(grep MISSING <<< "$out" | grep -v 'GB free\|of swap')" ""
 
 mkdir -p /home/shell/ERROR_BACKUP/AUTO_old; chown shell /home/shell/ERROR_BACKUP/AUTO_old; touch -d '20 days ago' /home/shell/ERROR_BACKUP/AUTO_old; su shell -c 'mkdir /home/shell/ERROR_BACKUP/AUTO_new'
 su shell -c 'mkdir -m 755 ~shell/ERROR_BACKUP/.regression && touch -d "20 days ago" ~shell/ERROR_BACKUP/.regression'
 su shell -c "$(sed -n 's/^15 5 \* \* \* shell //p' /etc/cron.d/qahome-regression)"
+su jun2 -c "$(sed -n 's/^25 5 \* \* \* jun2 //p' /etc/cron.d/qahome-regression-logs)"
+is "the nightly job for the logs" "$(cat $bt/log/seen)" "jun2 $bt -s log/logrotate.state qahome/conf/logrotate.conf"
 is "the nightly clean-up takes old unpacked archives only" "$(ls -A /home/shell/ERROR_BACKUP | LC_ALL=C sort | tr '\n' ' ')" ".regression AUTO_new "
 
 out=$($s apply --new-tester --builder 10.1.2.3 --port 8091 < /dev/null 2>&1)

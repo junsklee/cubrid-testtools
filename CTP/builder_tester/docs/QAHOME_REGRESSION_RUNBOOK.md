@@ -406,6 +406,7 @@ bash $S check --account shell --tester-user jun2          # once more: does ever
   `abrt-ccpp`, which would change that back, is switched off.
 - The account `shell` for QAHome's logins, with CTP, and `/home/shell/ERROR_BACKUP`, which `jun2` can write to.
 - A nightly job that deletes what the analysis unpacked, after 15 days.
+- A nightly job that starts builder-tester's own logs anew when they are larger than 500 MB, and keeps two old ones.
 
 Good: every line of the last `check` starts with `ok` or `note`, and it ends with `Nothing is missing.` It cannot repair
 three things, which stay `MISSING`: too little free disk (200 GB), too little swap (4 GB), a clock that is not
@@ -432,7 +433,7 @@ dd if=/dev/zero of=/home/dd.test bs=16M count=2560 oflag=direct conv=fdatasync; 
 
 ```
 scp jun2@192.168.2.154:cubrid-testtools/CTP/builder_tester/qahome/bin/tester_root_setup.sh /root/
-bash /root/tester_root_setup.sh apply --account shell --new-tester --builder 192.168.2.154
+bash /root/tester_root_setup.sh apply --account shell --new-tester --builder 192.168.2.154 --dir /home/shell/builder-tester/CTP/builder_tester
 ```
 
 Good: as in 3.2, step 5. With `--new-tester` it also sets huge pages to `madvise` and opens port 8090 for the Builder in
@@ -1322,12 +1323,12 @@ Only the reruns change: they now run on the VMs again, also those of builds that
 | `~/CTP/result/shell_docker/<message id>/` | Controller | One run, also one that did not start: `runner.log`, `report.txt`, `run.jsonl` (everything the runner knows; do not edit), `message.env` | 14 days |
 | `~/CTP/result/rerun/batch_<number>/` | Controller | One batch of reruns | The newest 20 |
 | `~/CTP/common/sched/status/`, `.../result/consumerMsg.info` | Controller | The message that is worked on | Until it is done |
-| `~/cubrid-testtools/CTP/builder_tester/bin/builder_output.log` | func45 | The Builder | Grows |
+| `~/cubrid-testtools/CTP/builder_tester/bin/builder_output.log`, `.../log/system/builder.log` | func45 | The Builder | About 12 MB more with each suite. Starts anew above 500 MB, two old ones stay (`.1.gz`, `.2.gz`) |
 | `.../builder_tester/log/requests/<request>/` | func45 | One request, with the logs of its cases | The Builder's own rules |
 | `.../builder_tester/log/regression/` | func45 | The results of each request (`<request>.jsonl`) and the names already used (`keys/`) | 14 days, compressed after 3 |
-| `bin/tester_output.log` | Tester | The tester | Grows |
+| `bin/tester_output.log` | Tester | The tester | As the Builder's |
 | `ERROR_BACKUP/AUTO_<build>_<time>.tar.gz` | Tester, account `shell` | Crash archives | 15 days, less when the disk gets full |
-| `/etc/sysctl.d/99-zz-qahome-regression.conf`, `/etc/cron.d/qahome-regression` | Tester, root | What `tester_root_setup.sh` made. The old values are in `/root/qahome-regression-setup` | |
+| `/etc/sysctl.d/99-zz-qahome-regression.conf`, `/etc/cron.d/qahome-regression`, `/etc/cron.d/qahome-regression-logs` | Tester, root | What `tester_root_setup.sh` made. The old values are in `/root/qahome-regression-setup` | |
 
 ---
 
