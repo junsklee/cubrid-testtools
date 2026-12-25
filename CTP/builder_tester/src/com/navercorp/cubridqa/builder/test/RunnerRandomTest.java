@@ -31,7 +31,8 @@ import java.util.logging.Logger;
 /**
  * The runner in random trouble, with the fakes of {@link QahomeRunnerTest}. A run has a few cases. Its first starts die
  * before some event, lose answers, and have the Builder, the testers, the database or QAHome come and go; then it is
- * started without new trouble, and in the end nothing may be lost, doubled or wrong. Three kinds:
+ * started without new trouble, and in the end nothing may be lost, doubled or wrong. In every third run the testers' disks
+ * are slow now and then, to the end. Three kinds:
  * hasty: limits of a second and system faults without end, so cases are given up, but none silently;
  * patient: limits that no trouble reaches, so every case has the row of a healthy run;
  * rerun: failed cases once more for QAHome's button, with one right verdict each.
@@ -194,8 +195,21 @@ public class RunnerRandomTest {
                 spoiled = new double[] {0, 0.1, 0.3, 0.7}[rnd.nextInt(4)];
             }
             if (!killer && !builder.aloneHangs) timing.stuckMs = 400;
+            Random disks = random("disks");
+            boolean slow = disks.nextInt(3) == 0;
+            if (slow) {
+                int spell = 1 + disks.nextInt(8);
+                timing.slowDiskWaitMs = 50 + disks.nextInt(700);
+                builder.disks = n -> new JSONObject[] {disk(1, n / spell), disk(2, n / spell)};
+            }
             story.append("plan ").append(builder.plan).append(", ").append(repeats).append(" repeats").append(aloneTimeouts ? ", also of timeouts" : "").append(", limit ").append(timing.infraWaitMs).append(" ms, for runs alone ").append(timing.aloneBudgetMs)
-                .append(builder.aloneHangs ? " ms, and they hang" : " ms").append(builder.coresHidden ? ", cores hidden" : "");
+                .append(builder.aloneHangs ? " ms, and they hang" : " ms").append(builder.coresHidden ? ", cores hidden" : "")
+                .append(slow ? ", slow disks, waited for " + timing.slowDiskWaitMs + " ms" : "");
+        }
+
+        private JSONObject disk(int tester, int spell) {
+            int r = random("disk" + tester + "/" + spell).nextInt(4);
+            return r == 0 ? QahomeRunnerTest.disk(false, 9, "") : r == 1 ? QahomeRunnerTest.disk(true, 12_000, "") : QahomeRunnerTest.slowForAlone(840);
         }
 
         /** Only a hasty run may give a case up: in the others a case gets no more than two spoiled results. */
@@ -249,10 +263,13 @@ public class RunnerRandomTest {
                 builder.oddPages.set(n);
                 builder.resultsBody = new String[] {"<html>502 Bad Gateway</html>", "{}", "", "{\"state\":\"running\",\"entries\":[{\"te"}[rnd.nextInt(4)];
             });
-            // longer than packageWaitMs; and as it comes back, it says once that it has nothing
+            // longer than packageWaitMs; and as it comes back, it says once that it has nothing. Two seconds at most: on a busy
+            // machine the looks come slowly, and it would still be away in the starts without trouble
             maybe(4, "package store away for looks", 30, n -> {
                 AtomicInteger looks = new AtomicInteger();
-                builder.packageCodes = () -> looks.incrementAndGet() <= n ? 503 : looks.get() == n + 1 ? 404 : 200;
+                AtomicBoolean empty = new AtomicBoolean(true);
+                long back = System.nanoTime() + 2_000_000_000L;
+                builder.packageCodes = () -> looks.incrementAndGet() <= n && System.nanoTime() < back ? 503 : empty.getAndSet(false) ? 404 : 200;
             });
             Map<String, Consumer<Boolean>> things = new TreeMap<>();
             things.put("the Builder", away -> builder.down = away);

@@ -948,7 +948,7 @@ public class QahomeRunnerTest {
     }
 
     /** Too slow for a run alone, but not for a suite. */
-    private static JSONObject slowForAlone(long ms) {
+    static JSONObject slowForAlone(long ms) {
         return disk(false, ms, "").put("slowForAlone", true);
     }
 
@@ -964,7 +964,8 @@ public class QahomeRunnerTest {
                 check("[\"10.0.0.2:8090\"]".equals(b.getJSONArray("workerIps").toString()), "one slow disk: alone runs on the other tester: " + b.getJSONArray("workerIps"));
             }
             check(r.report().contains("Disk of 10.0.0.1:8090: slow at 1 of 1 looks; a synced 4 KB write took at most 900 ms")
-                && r.report().contains("Disk of 10.0.0.2:8090: slow at 0 of 1 looks; a synced 4 KB write took at most 9 ms (median of 2 min)\n"),
+                && r.report().contains("Disk of 10.0.0.2:8090: slow at 0 of 1 looks; a synced 4 KB write took at most 9 ms (median of 2 min)\n")
+                && !r.report().contains("the disk stood still"),   // the answers of an older tester say nothing of that
                 "one slow disk: the report: " + r.report());
         } finally {
             r.stop();
@@ -1033,6 +1034,26 @@ public class QahomeRunnerTest {
             r.builder.disks = n -> new JSONObject[] {disk(true, 900, ""), disk(true, 700, "")};
             check(r.go() == QahomeRunner.Outcome.IMPORTED && r.builder.bodies.size() == 2 && r.builder.bodies.get(1).getJSONArray("tests").length() == 2
                 && !r.log().contains("the disk of every tester is slow"), "slow, cases that have not run yet: the suite goes on: " + r.log());
+        } finally {
+            r.stop();
+        }
+
+        // three system faults have cost three quarters of the patience: the last try does not wait until the case is given up
+        r = new Run("msg-slowdisk-last", new Properties());
+        try {
+            FakeBuilder b = r.builder;
+            b.plan.clear();
+            b.plan.add("pass");
+            b.caseMs = 1_050;
+            b.entries = e -> {
+                if (b.bodies.size() < 4) e.getJSONObject("result").getJSONObject("regression").put("fault", "free disk space fell to 3 MB");
+                return e;
+            };
+            r.timing.infraWaitMs = 4_000;
+            r.timing.testerCheckMs = 50;
+            b.disks = n -> new JSONObject[] {disk(b.bodies.size() > 2, 900, ""), disk(b.bodies.size() > 2, 700, "")};
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && "OK/0/N/N".equals(r.items().get("pass")) && b.bodies.size() == 4
+                && r.log().contains("too slow for a run alone") && !r.log().contains("the disk of every tester is slow"), "slow, the last try: at once: " + r.items() + "\n" + r.log());
         } finally {
             r.stop();
         }
