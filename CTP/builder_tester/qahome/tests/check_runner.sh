@@ -69,6 +69,7 @@ scheduling_node_poll_interval_seconds=1
 use_docker=false
 max_concurrent_requests=4
 CONF
+[ -z "$QDR_BUILDER_MORE" ] || tr ";" "\n" <<< "$QDR_BUILDER_MORE" >> builder.conf    # e.g. regression_scheduling=fleet;regression_profile_file=/tmp/p.gz
 S=$bt/../common/sched/lib
 cp="$bt/lib/json.jar:$bt/lib/jsch-0.1.55.jar:$S/activemq-client-5.8.0.jar:$S/geronimo-jms_1.1_spec-1.1.1.jar"
 find "$bt/src" -name '*.java' ! -path '*/builder/test/*' > sources.txt

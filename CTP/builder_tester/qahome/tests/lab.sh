@@ -192,6 +192,7 @@ regression_tester_silent_seconds=40
 regression_tester_rest_seconds=10
 smart_scheduling_stall_timeout_minutes=1
 CONF
+    [ -z "$QDR_BUILDER_MORE" ] || tr ";" "\n" <<< "$QDR_BUILDER_MORE" >> "$lab/builder/builder.conf"    # e.g. regression_scheduling=fleet;regression_profile_file=/tmp/p.gz
     lab_java tables
     echo "lab in $lab"
 }
