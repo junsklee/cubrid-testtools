@@ -1,7 +1,13 @@
 package com.navercorp.cubridqa.builder.test;
 
 import com.navercorp.cubridqa.builder.regression.TesterWatch;
+import com.sun.net.httpserver.HttpServer;
+import org.json.JSONObject;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -21,7 +27,7 @@ public class TesterWatchTest {
         TesterWatch w = new TesterWatch(node -> {
             asked.add(node);
             return health.get(node);
-        }, 60_000, () -> now);
+        }, 60_000, 600_000, () -> now);
         w.look();
         check(asked.isEmpty(), "no case out, nobody is asked");
 
@@ -113,10 +119,40 @@ public class TesterWatchTest {
         later(w, 15);
         check(asked.isEmpty(), "all cases are back: nobody is asked");
 
+        // e takes connections and gives no answer: it stands still, as while its disk does, and goes on with its cases
+        health.put("e:1", "12:00");
+        TesterWatch.Sent e1 = w.sent("e:1", () -> closed.add("e1"));
+        health.put("e:1", TesterWatch.SILENT);
+        later(w, 60, 60, 60, 60, 60);
+        health.put("e:1", "12:00");
+        later(w, 15);
+        check(e1.lost() == null, "five minutes of silence, then the same process: its case is still there: " + e1.lost());
+        health.put("e:1", TesterWatch.SILENT);
+        later(w, 300);
+        TesterWatch.Sent e2 = w.sent("e:1", () -> closed.add("e2"));
+        health.remove("e:1");   // the system's queue of connections for the process is full
+        later(w, 285);
+        check(e1.lost() == null, "that it takes no more connections after a time of silence does not make it a host that is gone: " + e1.lost());
+        later(w, 15);
+        check(e1.lost() != null && e1.lost().equals("tester e:1 takes connections, but has not answered for 600 s") && e2.lost() == null && closed().contains("e1"),
+            "ten minutes of silence: its case is lost, not the one sent five minutes ago: " + e1.lost());
+        health.put("e:1", "12:30");
+        later(w, 15);
+        check(e2.lost() != null && e2.lost().contains("another process"), "started again: the other one is lost at once: " + e2.lost());
+        e1.close();
+        e2.close();
+        health.put("e:1", "12:30");
+        TesterWatch.Sent e3 = w.sent("e:1", () -> closed.add("e3"));
+        health.remove("e:1");
+        later(w, 60);
+        check(e3.lost() != null && e3.lost().equals("tester e:1 has not answered for 60 s"), "no connection right after an answer: gone, after the short time: " + e3.lost());
+        e3.close();
+        question();
+
         // its thread
         now = 0;
         health.clear();
-        TesterWatch t = new TesterWatch(health::get, 400).start("test");
+        TesterWatch t = new TesterWatch(health::get, 400, 60_000).start("test");
         TesterWatch.Sent d = t.sent("d:1", () -> closed.add("d"));
         for (int i = 0; i < 200 && !closed().contains("d"); i++) {
             Thread.sleep(50);
@@ -131,6 +167,45 @@ public class TesterWatchTest {
         check(!alive, "and ends with the request");
         System.out.println(failures == 0 ? "PASSED" : "FAILED: " + failures);
         System.exit(failures == 0 ? 0 : 1);
+    }
+
+    /** What a tester that answers, an older one, one that stands still and one that is not there say. */
+    private static void question() throws Exception {
+        InetAddress local = InetAddress.getLoopbackAddress();
+        String[] pages = new String[2];
+        HttpServer server = HttpServer.create(new InetSocketAddress(local, 0), 0);
+        for (String path : new String[] {"/alive", "/health"}) {
+            server.createContext(path, ex -> {
+                String page = pages[path.equals("/alive") ? 0 : 1];
+                byte[] b = page == null ? new byte[0] : page.getBytes(StandardCharsets.UTF_8);
+                ex.sendResponseHeaders(page == null ? 404 : page.isEmpty() ? 500 : 200, b.length == 0 ? -1 : b.length);
+                ex.getResponseBody().write(b);
+                ex.close();
+            });
+        }
+        server.start();
+        String node = "127.0.0.1:" + server.getAddress().getPort();
+        pages[0] = new JSONObject().put("startedAt", "10:00").toString();
+        pages[1] = new JSONObject().put("code", new JSONObject().put("startedAt", "from /health")).toString();
+        check("10:00".equals(ask(node)), "/alive says since when the process runs: " + ask(node));
+        pages[0] = null;
+        check("from /health".equals(ask(node)), "an older tester has it in /health: " + ask(node));
+        pages[1] = "{}";
+        check("unknown".equals(ask(node)), "and a still older one not at all: " + ask(node));
+        pages[0] = "";
+        check(TesterWatch.SILENT.equals(ask(node)), "an answer nobody can use is as good as none, but the tester is there");
+        server.stop(0);
+        check(ask(node) == null, "refused: no connection");
+        // The system takes the connections of a process that does not
+        try (ServerSocket still = new ServerSocket(0, 50, local)) {
+            long before = System.nanoTime();
+            check(TesterWatch.SILENT.equals(ask("127.0.0.1:" + still.getLocalPort())) && System.nanoTime() - before < 30_000_000_000L,
+                "connected, but no answer: silent");
+        }
+    }
+
+    private static String ask(String node) {
+        return TesterWatch.startedAt(node, 2_000, 500);
     }
 
     /** The connections that were closed, once the threads that close them are through. */

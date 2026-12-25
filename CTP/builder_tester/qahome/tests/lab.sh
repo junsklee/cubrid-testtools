@@ -20,7 +20,7 @@
 #   lab.sh tester start N [KEY=VALUE ...]   a real tester on port 1819N: conf/tester_8core_16gb.conf, made small for this
 #                                    machine (one case at a time), then the lines given
 #   lab.sh tester stop|kill N        kill: SIGKILL, its containers go on running
-#   lab.sh tester freeze|thaw N      the process stands still, its connections stay open: as a host that lost its power
+#   lab.sh tester freeze|thaw N      the process stands still: the system takes connections for it, nobody answers
 #                                    testerN/docker.fail: the tester's "docker run" fails as often as the number in it says
 #   lab.sh slowio on|off             a Builder and testers started after "on" have a disk that a check can stop: whatever they do
 #                                    with a file of the lab, and Docker for them, waits until the time in run/slowio.ctl (lab/slowio.c)
@@ -188,6 +188,7 @@ use_docker=false
 max_concurrent_requests=4
 ctp_sql_repo=file://$lab/git/cubrid-testtools.git
 regression_tester_lost_seconds=20
+regression_tester_silent_seconds=40
 regression_tester_rest_seconds=10
 smart_scheduling_stall_timeout_minutes=1
 CONF

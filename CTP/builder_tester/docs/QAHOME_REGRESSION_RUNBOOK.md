@@ -866,7 +866,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `the case did not start: ...`, `Docker is not available on this tester` | Mostly Docker's own text follows. `systemctl status docker` on the tester |
 | `this tester does not run regression cases (no Docker, or VM mode)` | Take it out of `testers=` (6.5) |
 | `the container ended while the case ran` | Somebody removed the container, or Docker was restarted |
-| `no answer from the tester (...)` | In the brackets: `Connection refused`: the tester was stopped and not back after 5 minutes, 7.2. `... has not answered for N s`: its machine is down, stands still or has no network, 7.2. `... is another process than the one that took the case ...`: it was started again, nothing to do |
+| `no answer from the tester (...)` | In the brackets: `Connection refused`: the tester was stopped and not back after 5 minutes, 7.2. `... has not answered for N s`: its machine is down, stands still or has no network, 7.2. `... takes connections, but has not answered for N s`: its process stood still for half an hour, most likely on its disk: tell the storage's owner. `... is another process than the one that took the case ...`: it was started again, nothing to do |
 | `no image of the build: ...` | The package, Docker Hub or the disk; the text says which. On all testers: 7.6 |
 | `testcase checkout failed: ...`, `no CTP for the case: ...` | The tester cannot get code from GitHub: 7.7 |
 | `the container's set-up took over 20 minutes` | The tester is overloaded or its disk is slow |
@@ -929,7 +929,7 @@ Builder, `bin/builder_output.log` and the request's own log:
 |---|---|
 | `Nobody asked for the results for 1800 s; the request is cancelled` | The runner is gone. The next runner sends the rest again |
 | `N system faults in a row on ...; no new case there for 300 s` | That tester is broken. Look at it (7.2) |
-| `tester ... has not answered for 300 s; N case(s) there are lost`, `tester ... is another process than the one that took the case (started ...); N case(s) there are lost` | The tester is gone, or was started again. Its cases run again |
+| `tester ... has not answered for N s; N case(s) there are lost` (also `takes connections, but has not ...`), `tester ... is another process than the one that took the case (started ...); N case(s) there are lost` | The tester is gone, or was started again. Its cases run again |
 | `Cannot close the connection to ...` | Nothing to do |
 | `Cannot write the result of ... to the journal: ...` | The Builder's disk is full (6.9) |
 | `The Builder restarted while this request was running; it did not finish. Send it again.` | The runner does that by itself |

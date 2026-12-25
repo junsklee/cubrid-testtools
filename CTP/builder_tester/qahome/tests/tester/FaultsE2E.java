@@ -159,7 +159,7 @@ public class FaultsE2E extends LabClient {
         waitFor("the dead tester's case directory is gone", 30, () -> caseDirs().isEmpty());
     }
 
-    /** The host of tester 1 stands still without closing a connection, as after a power loss; later it is back. */
+    /** The process of tester 1 stands still for longer than the Builder waits: it takes connections and gives no answer. Later it goes on. */
     static void frozen() throws Exception {
         Run r = begin("shell");
         String c = napAt(1);
@@ -171,7 +171,7 @@ public class FaultsE2E extends LabClient {
             sh("docker", "unpause", c);
             lab("tester", "thaw", "1");
         }
-        check(r.line("System fault").startsWith("System fault, 1x: no answer from the tester (error: tester " + T1 + " has not answered for 20 s"),
+        check(r.line("System fault").startsWith("System fault, 1x: no answer from the tester (error: tester " + T1 + " takes connections, but has not answered for 40 s"),
             "the Builder noticed, and gave that tester no other case: " + r.line("System fault"));
         // it wakes up and answers for a case that was given to somebody else long ago
         waitFor("the end of the old container", 60, () -> containers(1).isEmpty());

@@ -4,7 +4,7 @@
 # case must end with the verdict it has on a healthy system, once, and the run with one import. About a minute each:
 #
 #   container dockerrun tester host frozen     a case's container is killed; "docker run" fails; a tester's process dies and
-#                                              comes back; its host is gone for good; its host stands still without a word
+#                                              comes back; its host is gone for good; it stands still without a word
 #   builder runner consumer cancel power       each part killed in mid-run; QAHome's cancel; everything at once
 #   disk slowdisk memory slowdocker            a case fills a tester's disk; its disk is slow; its memory is short, and Docker slow
 #   slowio                                     the disk of Builder and testers stands still again and again (ten minutes; needs gcc)

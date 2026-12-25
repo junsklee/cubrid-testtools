@@ -1,7 +1,19 @@
 package com.navercorp.cubridqa.builder.regression;
 
+import com.navercorp.cubridqa.builder.BuildStamp;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -16,17 +28,22 @@ import java.util.logging.Logger;
  * comes: the Builder would wait for the case's answer until the read timeout, which is hours, and the runner
  * would give the case up before that.
  *
- * <p>So while a case is at a tester, the tester's /health is asked. The case is lost when no answer came for
- * lostAfterMs, or when another process answers than the one that took the case. Its connection is then
- * closed, and it is a system fault like any other.
+ * <p>So while a case is at a tester, the tester is asked since when it runs. The case is lost when another process
+ * answers than the one that took it, or when the tester takes no connection for lostAfterMs. A tester that takes the
+ * connection and gives no answer is there, but stands still, as while its disk does: later it goes on with its cases,
+ * and their results are good. They are lost only after silentAfterMs. The connection of a lost case is closed, and it
+ * is a system fault like any other.
  */
 public final class TesterWatch implements AutoCloseable {
     private static final Logger LOG = Logger.getLogger(TesterWatch.class.getName());
     private static final long LOOK_MS = TimeUnit.SECONDS.toMillis(15);
 
-    /** A tester's /health. */
+    /** What {@link Health} says of a tester that takes the connection and gives no answer. */
+    public static final String SILENT = "";
+
+    /** Asks a tester for a sign of life. */
     public interface Health {
-        /** When its process started, in its own words; null when it does not answer. */
+        /** When its process started, in its own words; {@link #SILENT}; null when it takes no connection. */
         String startedAt(String node);
     }
 
@@ -63,20 +80,25 @@ public final class TesterWatch implements AutoCloseable {
 
     private final Health health;
     private final long lostAfterMs;
+    private final long silentAfterMs;
     private final LongSupplier clock;
     private final List<Sent> sent = new ArrayList<>();
     private final Map<String, Long> answered = new HashMap<>();
     private final Map<String, String> processes = new HashMap<>();
+    // Testers that took a connection after their last answer. They stay here until they answer: a process that stands
+    // still does not empty its queue of connections, and once that is full it looks like a host that is gone
+    private final Set<String> silent = new HashSet<>();
     private Thread thread;
 
-    public TesterWatch(Health health, long lostAfterMs) {
-        this(health, lostAfterMs, () -> System.nanoTime() / 1_000_000L);
+    public TesterWatch(Health health, long lostAfterMs, long silentAfterMs) {
+        this(health, lostAfterMs, silentAfterMs, () -> System.nanoTime() / 1_000_000L);
     }
 
     /** @param clock milliseconds that only go forward */
-    public TesterWatch(Health health, long lostAfterMs, LongSupplier clock) {
+    public TesterWatch(Health health, long lostAfterMs, long silentAfterMs, LongSupplier clock) {
         this.health = health;
         this.lostAfterMs = lostAfterMs;
+        this.silentAfterMs = silentAfterMs;
         this.clock = clock;
     }
 
@@ -85,15 +107,70 @@ public final class TesterWatch implements AutoCloseable {
      * from another thread. The tester is asked each time: it may have been restarted since the last look.
      */
     public Sent sent(String node, Runnable disconnect) {
-        String process = health.startedAt(node);
+        String said = health.startedAt(node);
         synchronized (this) {
-            if (process != null) {
-                processes.put(node, process);
-            }
+            process(node, said);
             Sent s = new Sent(node, processes.get(node), clock.getAsLong(), disconnect);
             sent.add(s);
             return s;
         }
+    }
+
+    /** The answer of the tester at node ("host:port"), for {@link Health}. */
+    public static String startedAt(String node, int connectMs, int answerMs) {
+        try (Socket s = new Socket()) {
+            // apart from the question: Java may ask on a connection from earlier, and a host that is gone leaves those open
+            URL url = new URL("http://" + node);
+            s.connect(new InetSocketAddress(url.getHost(), url.getPort()), connectMs);
+        } catch (IOException | RuntimeException noConnection) {
+            return null;
+        }
+        try {
+            JSONObject said = get("http://" + node + "/alive", connectMs, answerMs);
+            if (said == null) {   // an older tester
+                JSONObject health = get("http://" + node + "/health", connectMs, answerMs);
+                said = health == null ? null : health.optJSONObject("code");
+            }
+            return said == null ? BuildStamp.UNKNOWN : said.optString("startedAt", BuildStamp.UNKNOWN);
+        } catch (IOException | RuntimeException noAnswer) {
+            return SILENT;
+        }
+    }
+
+    /** null: there is no such page. */
+    private static JSONObject get(String url, int connectMs, int answerMs) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(answerMs);
+            int code = conn.getResponseCode();
+            if (code == 404) return null;
+            if (code != 200) throw new IOException("HTTP " + code);
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            try (InputStream in = conn.getInputStream()) {
+                byte[] buffer = new byte[8192];
+                int n;
+                while ((n = in.read(buffer)) != -1) {
+                    body.write(buffer, 0, n);
+                }
+            }
+            return new JSONObject(new String(body.toByteArray(), StandardCharsets.UTF_8));
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    /** Keeps what a tester said; the process that answered, or null. */
+    private String process(String node, String said) {
+        if (SILENT.equals(said)) {
+            silent.add(node);
+            return null;
+        }
+        if (said != null) {
+            silent.remove(node);
+            processes.put(node, said);
+        }
+        return said;
     }
 
     /** Asks every tester that has a case, and closes the connections of the lost ones. {@link #start} does it all the time. */
@@ -105,14 +182,16 @@ public final class TesterWatch implements AutoCloseable {
             }
         }
         for (String node : nodes) {
-            String process = health.startedAt(node);
+            String said = health.startedAt(node);
             List<Sent> lost = new ArrayList<>();
             synchronized (this) {
                 long now = clock.getAsLong();
+                String process = process(node, said);
                 if (process != null) {
                     answered.put(node, now);
-                    processes.put(node, process);
                 }
+                boolean there = silent.contains(node);
+                long limit = there ? silentAfterMs : lostAfterMs;
                 for (Sent s : sent) {
                     if (!s.node.equals(node) || s.lost != null) {
                         continue;
@@ -123,8 +202,8 @@ public final class TesterWatch implements AutoCloseable {
                         } else if (!s.process.equals(process)) {
                             s.lost = "tester " + node + " is another process than the one that took the case (started " + process + ")";
                         }
-                    } else if (now - Math.max(s.since, answered.getOrDefault(node, s.since)) >= lostAfterMs) {
-                        s.lost = "tester " + node + " has not answered for " + lostAfterMs / 1000 + " s";
+                    } else if (now - Math.max(s.since, answered.getOrDefault(node, s.since)) >= limit) {
+                        s.lost = "tester " + node + (there ? " takes connections, but" : "") + " has not answered for " + limit / 1000 + " s";
                     }
                     if (s.lost != null) {
                         lost.add(s);
@@ -160,7 +239,7 @@ public final class TesterWatch implements AutoCloseable {
         thread = new Thread(() -> {
             try {
                 while (true) {
-                    Thread.sleep(Math.min(LOOK_MS, Math.max(100, lostAfterMs / 4)));
+                    Thread.sleep(Math.min(LOOK_MS, Math.max(100, Math.min(lostAfterMs, silentAfterMs) / 4)));
                     try {
                         look();
                     } catch (RuntimeException e) {

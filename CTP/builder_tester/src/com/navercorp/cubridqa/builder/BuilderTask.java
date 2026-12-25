@@ -169,35 +169,6 @@ public class BuilderTask {
         this.regression = regression;
     }
 
-    /** For {@link TesterWatch}: since when the tester's process runs; null when it does not answer. */
-    private String testerStartedAt(String node) {
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL("http://" + node + "/health").openConnection();
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(10_000);
-            if (conn.getResponseCode() != 200) {
-                return null;
-            }
-            ByteArrayOutputStream body = new ByteArrayOutputStream();
-            try (InputStream in = conn.getInputStream()) {
-                byte[] buffer = new byte[8192];
-                int n;
-                while ((n = in.read(buffer)) != -1) {
-                    body.write(buffer, 0, n);
-                }
-            }
-            JSONObject code = new JSONObject(new String(body.toByteArray(), java.nio.charset.StandardCharsets.UTF_8)).optJSONObject("code");
-            return code == null ? BuildStamp.UNKNOWN : code.optString("startedAt", BuildStamp.UNKNOWN);
-        } catch (IOException | RuntimeException noAnswer) {
-            return null;
-        } finally {
-            if (conn != null) {
-                conn.disconnect();
-            }
-        }
-    }
-
     /** Why the request failed as a whole, or null. */
     String getFailure() {
         return failure;
@@ -531,8 +502,9 @@ public class BuilderTask {
             } else if (config.isSmartSchedulingEnabled() || regression != null) {
                 taskLogger.info("Using SMART SCHEDULING for test distribution");
                 if (regression != null) {
-                    testerWatch = new TesterWatch(this::testerStartedAt,
-                        TimeUnit.SECONDS.toMillis(config.getRegressionTesterLostSeconds())).start(requestKey());
+                    testerWatch = new TesterWatch(node -> TesterWatch.startedAt(node, 5_000, 10_000),
+                        TimeUnit.SECONDS.toMillis(config.getRegressionTesterLostSeconds()),
+                        TimeUnit.SECONDS.toMillis(config.getRegressionTesterSilentSeconds())).start(requestKey());
                 }
                 try {
                     distributeTestsWithSmartScheduling(
