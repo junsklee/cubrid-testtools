@@ -90,6 +90,8 @@ public final class Judge {
         int failedRuns;
         /** Where the ledger has the last of them; -1: there is none. */
         long lastFailureAt = -1;
+        /** How long that one took. */
+        long lastFailureMs;
 
         public CaseState(String test) {
             this.test = test;
@@ -202,6 +204,7 @@ public final class Judge {
         s.phase = Phase.ALONE;
         s.failedRuns++;
         s.lastFailureAt = at;
+        s.lastFailureMs = seen.optLong("elapseMs");
         s.faults = 0;   // the next run gets the same number of tries
         s.faultNodes.clear();
         s.diskNodes.clear();

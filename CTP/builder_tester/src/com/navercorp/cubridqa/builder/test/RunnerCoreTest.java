@@ -520,6 +520,15 @@ public class RunnerCoreTest {
             "the run alone starts with a clean sheet");
         check(s.nextBatch(suite, two, QUICK).size() == 1 && s.nextBatch(Judge.Phase.NOT_TESTED, two, QUICK).isEmpty(), "nothing open: no request");
 
+        // failed cases: the longest first, whatever their place in the plan; after a restart, too, for the ledger has the times
+        s = new RunState(JUDGE);
+        apply(s, new JSONObject().put("e", "plan").put("tcCommit", "abc").put("rules", new JSONObject().put("repeats", 2).put("aloneTimeouts", false)).put("run", new JSONArray(Arrays.asList(T, b, c, d))));
+        run(s, suite, "r1", "done", took(7_000, T), took(900_000, b), took(7_000, c), took(60_000, d));
+        check(s.nextBatch(Judge.Phase.ALONE, two, QUICK).equals(Arrays.asList(b, d, T, c)), "the longest failed run first, equal ones as in the plan: "
+            + s.nextBatch(Judge.Phase.ALONE, two, QUICK));
+        run(s, Judge.Phase.ALONE, "r2", "done", took(1_000, b), fault("t1:1", "disk").put("test", d));
+        check(s.nextBatch(Judge.Phase.ALONE, two, QUICK).equals(Arrays.asList(T, c, b)), "the last run counts: " + s.nextBatch(Judge.Phase.ALONE, two, QUICK));
+
         // d fits nowhere: its requests end without a result. The cases with a fault do not wait behind it for ever
         s = new RunState(JUDGE);
         apply(s, new JSONObject().put("e", "plan").put("tcCommit", "abc").put("run", new JSONArray(Arrays.asList(T, b, d))));
@@ -534,6 +543,12 @@ public class RunnerCoreTest {
         }
         check(batches.contains(Arrays.asList(T)) && batches.contains(Arrays.asList(b)) && batches.contains(Arrays.asList(d)),
             "requests in vain: every group gets its turn: " + batches);
+    }
+
+    private static JSONObject took(long ms, String test) {
+        JSONObject e = ran("x : NOK\n", false).put("test", test);
+        e.getJSONObject("result").getJSONObject("regression").put("elapseMs", ms);
+        return e;
     }
 
     /** A tester whose disk spoiled a case once takes it again when its disk is quick, and those of the others are slow. */

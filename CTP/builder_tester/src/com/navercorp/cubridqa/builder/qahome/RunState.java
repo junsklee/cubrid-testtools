@@ -5,6 +5,7 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -220,6 +221,8 @@ public final class RunState {
      * The cases of the next request of this phase. A case that met a system fault goes to a tester where it has not
      * met one, so the cases with the same testers left make a request. First the ones that all testers can run; but
      * cases that two requests brought nothing for (a case that no tester takes, say) let the others go first.
+     * Failed cases stand with the longest first: beside the suite's last cases only a few get a place, and a long one
+     * that starts after all the others is what the run waits for in the end.
      */
     public List<String> nextBatch(Judge.Phase phase, List<String> usable, Set<String> slow) {
         return nextBatch(phase, usable, slow, false);
@@ -245,6 +248,7 @@ public final class RunState {
                 bestTesters = testers;
             }
         }
+        if (phase == Judge.Phase.ALONE) best.sort(Comparator.comparingLong(t -> -cases.get(t).lastFailureMs));
         return best;
     }
 
