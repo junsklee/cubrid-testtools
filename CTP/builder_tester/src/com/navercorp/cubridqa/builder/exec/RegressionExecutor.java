@@ -743,6 +743,7 @@ public final class RegressionExecutor {
         a.diskFreeMinMb = health.diskFreeMinMb();
         a.diskFreeMinPath = health.diskFreeMinPath();
         a.diskSyncMaxMs = health.diskSyncMaxMs();
+        a.diskSlowPercent = health.diskSlowPercent();
         a.diskAloneStallMs = opts.optBoolean("alone") ? config.getRegressionDiskAloneStallMs() : 0;
         a.refusedWrites = scratch == null ? 0 : Math.max(0, ShellScratch.refusedWrites(scratchRoot) - Math.max(0, refusedBefore));
         // The host's count includes kills in the container's memory cgroup

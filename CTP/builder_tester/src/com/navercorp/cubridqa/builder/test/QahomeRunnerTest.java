@@ -57,6 +57,7 @@ public class QahomeRunnerTest {
             onlyFaults();
             noTester();
             slowDisks();
+            slowTimeouts();
             neverPlaced();
             lostAnswers();
             requestsFail();
@@ -974,6 +975,36 @@ public class QahomeRunnerTest {
             }
             check(r.report().contains("Left out 10.0.0.1:8090: its disk hangs: a synced 4 KB write to /work has been waiting for 20 s"),
                 "a disk hangs: the report: " + r.report());
+        } finally {
+            r.stop();
+        }
+    }
+
+    /** The answer of a tester for a case that reached its time limit while the disk was slow. */
+    static JSONObject slowTimeout(JSONObject entry) {
+        entry.getJSONObject("result").getJSONObject("regression").put("timedOut", true).put("result", "").put("diskFault", true)
+            .put("fault", "the disk was slow in 83% of the time (a synced 4 KB write took up to 42 s), and the case timed out");
+        return entry;
+    }
+
+    /** A disk that is slow for an hour excuses one timeout of a case, not two: the second is its result, and no system fault. */
+    static void slowTimeouts() throws Exception {
+        Run r = new Run("msg-slowtimeouts", new Properties());
+        try {
+            r.builder.plan.clear();
+            r.builder.plan.addAll(Arrays.asList("pass", "once", "hangs"));
+            Set<String> seen = ConcurrentHashMap.newKeySet();
+            r.builder.entries = e -> {
+                String n = name(e.getString("test"));
+                return n.equals("hangs") || n.equals("once") && seen.add(n) ? slowTimeout(e) : e;
+            };
+            check(r.go() == QahomeRunner.Outcome.IMPORTED, "timeouts on a slow disk: imported");
+            Map<String, String> expected = new TreeMap<>();
+            expected.put("pass", "OK/0/N/N");
+            expected.put("once", "OK/0/N/N");
+            expected.put("hangs", "NOK/0/Y/N");
+            check(r.items().equals(withSkipped(expected)) && r.builder.executions.get() == 5, "timeouts on a slow disk: " + r.items() + " after " + r.builder.executions.get());
+            check(r.report().contains("\nSystem fault, 2x: the disk was slow in 83% of the time"), "timeouts on a slow disk: the report: " + r.report());
         } finally {
             r.stop();
         }

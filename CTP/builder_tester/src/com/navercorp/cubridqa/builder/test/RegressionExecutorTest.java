@@ -639,6 +639,11 @@ public class RegressionExecutorTest {
             check(seen.getString("fault").startsWith("the disk hung while the case ran alone (") == Boolean.parseBoolean(alone)
                 && seen.getString("fault").isEmpty() != Boolean.parseBoolean(alone), "alone " + alone + ": " + seen.getString("fault"));
         }
+        write(dir.resolve("limit"), "");
+        check(run("diskhangs", dir) == 0, "the answer");
+        JSONObject seen = new JSONObject(text(dir.resolve("answer"))).getJSONObject("regression");
+        check(seen.getBoolean("timedOut") && seen.getBoolean("diskFault") && seen.getString("fault").matches("the disk was slow in \\d+% of the time .*, and the case timed out"),
+            "it reached its time limit: " + seen);
     }
 
     /** A result that cannot be read is no blank one. */
@@ -846,11 +851,13 @@ public class RegressionExecutorTest {
                     try { Thread.sleep(600_000); } catch (InterruptedException x) { throw new IOException(x); }
                 }, "/work", 10_000, 10_000, 60_000, 4, 500, 0, System::nanoTime);
                 hangs.start();
+                for (int i = 0; i < 1000 && hangs.slowTotalMs() == 0; i++) Thread.sleep(10);
                 java.lang.reflect.Field disk = RegressionExecutor.class.getDeclaredField("disk");
                 disk.setAccessible(true);
                 disk.set(e, hangs);
                 JSONObject r = request();
                 r.getJSONObject("regression").put("alone", Boolean.parseBoolean(text(dir.resolve("alone"))));
+                if (Files.exists(dir.resolve("limit"))) r.getJSONObject("regression").put("caseTimeoutMinutes", 0);
                 TestResult answer = e.execute(new TestRequest(r), Files.createTempDirectory(dir.resolve("work"), "test_"), LOG);
                 write(dir.resolve("answer"), TestOrchestrator.convertToJSONObject(answer).toString());
                 break;

@@ -161,6 +161,7 @@ runner applies one table.
 | The same in the third run | Failed | `NOK` row, `retry_count` 2 |
 | Passed when run alone | Passed | `OK` row, `retry_count` 1 or 2 |
 | Case timeout, in the suite or alone | Failed, `is_timeout=Y` | `NOK` row at once, as with CTP. With `alone_timeouts=yes` a timeout in the suite runs once more alone |
+| Case timeout while the disk hung, or was slow in half of the time | System fault, but only the first of a case | Run again. The second timeout of a case is its result, whatever the disk did |
 | Core file or fatal error, healthy host | Crash | `NOK` row, `has_core=Y`. Never run again |
 | Anything while the host was not healthy | System fault | Run again; a crash archive is kept and named in the report |
 | No result: container killed, `docker run` failed, tester or Builder gone, image or checkout failed | System fault | Run again, on a tester where the case met no fault yet |
@@ -171,8 +172,8 @@ and so does a blank result. Nothing else does, a line like `x-1 : FAIL` neither.
 passes, although nothing was tested; the report names these cases.
 
 **How often a failure runs again is CTP's rule too** (`Dispatch.complete`), with the value of the daily runs on the VMs, 2:
-of their 187 runs from September to December 2026, 436 cases passed only in the third run. A crash or a timeout never
-runs again. The time limit of a case is the VMs' as well, 60 minutes.
+of their 187 runs from September to December 2026, 436 cases passed only in the third run. A crash or a timeout on a healthy
+host never runs again. The time limit of a case is the VMs' as well, 60 minutes.
 
 **Host health** is measured on the tester while the case runs, every half second:
 
@@ -181,7 +182,10 @@ runs again. The time limit of a case is the VMs' as well, 60 minutes.
 - the container hit its process limit;
 - the disk hung: a synced 4 KB write waited `regression_disk_stall_ms` (60 s) or longer. This one excuses only a
   failure or timeout without a crash; a pass stays a pass. For a case that failed while it ran alone,
-  `regression_disk_alone_stall_ms` (10 s) is enough: that failure would be final.
+  `regression_disk_alone_stall_ms` (10 s) is enough: that failure would be final;
+- the disk was slow in half of the time or more (`regression_disk_alone_slow_ms`, 0.5 s, section 6), and the case timed out.
+  Many waits of some seconds take the hour as well as a long one. But a case that really hangs would cost an hour at
+  every try, so the disk excuses only the first timeout of a case.
 
 **A crash on an unhealthy host** is run again, although cases with cores are otherwise never re-run: a
 full disk makes the server abort, and that is not a product failure. The archive is kept and the run's
@@ -388,10 +392,10 @@ The answer, in the field `regression` of the tester's result:
 | `result` | The case's `.result` after the check (CTP's verdict text). One over 4 MB keeps its first and last 2 MB, and a line between them says how much is left out and which failure words are in it. One that cannot be read is a fault |
 | `console`, `consoleBytes`, `consoleBytesLeftOut`, `consoleCharsLeftOut` | The case's console, as CTP reads it. With the last one the row of a failed case names the length of all of it, as CTP does (`THE CONTENT LENGTH IS`) |
 | `timedOut`, `elapseMs`, `exitCode` | The timeout; the case's own duration, start marker to end marker |
-| `health` | `diskFreeMinMb`, `diskFreeMinPath`, `diskSyncMaxMs`, `oomKills`, `pidsLimitHits` |
+| `health` | `diskFreeMinMb`, `diskFreeMinPath`, `diskSyncMaxMs`, `diskSlowPercent`, `oomKills`, `pidsLimitHits` |
 | `coresFound`, `crashes` | Core files at the case's end; per crash its archive, what is kept and why, and the SUMMARY of each core (section 8) |
 | `address`, `tester` | The account QAHome's links name (`host`, `port`, `user`); the tester instance |
-| `fault` | Empty, or why the result says nothing about the product |
+| `fault`, `diskFault` | Empty, or why the result says nothing about the product; whether the disk is the only reason |
 | `capture` | Re-runs only: the files the capture kept (`tgz`), or why they are missing (`problem`) |
 | `finalCheck`, `afterText`, `container` | For the report when something went wrong |
 

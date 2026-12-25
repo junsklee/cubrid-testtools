@@ -235,6 +235,16 @@ public class RegressionTesterTest {
         probe.probe();
         later.stop();
         check(later.diskSyncMaxMs() < 200, "the next case did not see it: " + later.diskSyncMaxMs());
+        // in how much of the time the disk was slow; the write of this one waits for ever
+        check(later.diskSlowPercent() == 0, "a fast disk: " + later.diskSlowPercent());
+        DiskProbe hangs = new DiskProbe(n -> sleep(600_000), "/work", 1, 10_000, 60_000, 4, 1, 0, System::nanoTime);
+        hangs.start();
+        for (int i = 0; i < 1000 && hangs.slowTotalMs() == 0; i++) sleep(10);
+        RegressionHealth slow = new RegressionHealth(Collections.emptyList(), 20, () -> -1, hangs);
+        slow.start();
+        sleep(200);
+        slow.stop();
+        check(slow.diskSlowPercent() >= 50 && slow.diskSlowPercent() <= 100, "slow all the time: " + slow.diskSlowPercent());
 
         // The host setting that decides whether a crash leaves a core file CTP's check finds
         check(com.navercorp.cubridqa.builder.exec.RegressionExecutor.coreSettingProblem("core") == null, "core");
@@ -338,6 +348,25 @@ public class RegressionTesterTest {
             "a lower limit for all cases holds alone too: " + stalled.fault());
         stalled.diskStallMs = stalled.diskAloneStallMs = 0;
         check(stalled.fault() == null, "no probe, no such fault");
+
+        // a timeout beside many shorter waits: when the disk was slow in half of the time
+        RegressionAnswer slow = ran("");
+        slow.timedOut = true;
+        slow.diskStallMs = 60_000;
+        slow.diskSyncMaxMs = 42_000;
+        slow.diskSlowPercent = 49;
+        check(slow.fault() == null && !slow.toJson().getBoolean("diskFault"), "slow in 49% of the time: a timeout: " + slow.fault());
+        slow.diskSlowPercent = 50;
+        check("the disk was slow in 50% of the time (a synced 4 KB write took up to 42 s), and the case timed out".equals(slow.fault()), "in 50%: " + slow.fault());
+        check(slow.toJson().getBoolean("diskFault") && slow.toJson().getJSONObject("health").getInt("diskSlowPercent") == 50, "the answer says whose fault it is");
+        slow.oomKills = 1;
+        check(slow.fault().contains("memory") && !slow.toJson().getBoolean("diskFault"), "not the disk's alone when memory was short, too");
+        slow.oomKills = 0;
+        slow.coresFound = 1;
+        check(slow.fault() == null && !slow.toJson().getBoolean("diskFault"), "a crash counts");
+        slow.coresFound = 0;
+        slow.timedOut = false;
+        check(slow.fault() == null, "a failure in the suite runs again anyway");
 
         RegressionAnswer noStart = new RegressionAnswer();
         noStart.console = read("ERROR: CUBRID verification failed\n", 1 << 20);

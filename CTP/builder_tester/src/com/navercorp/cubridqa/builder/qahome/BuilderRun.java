@@ -383,7 +383,8 @@ abstract class BuilderRun {
             if (!entry.has("at")) entry.put("at", System.currentTimeMillis());
             entry.getLong("at");
             JSONObject result = entry.optJSONObject("result");
-            if (Judge.fault(result, result == null ? null : result.optJSONObject("regression")) == null) Judge.row(entry, 0);
+            JSONObject seen = result == null ? null : result.optJSONObject("regression");
+            if (Judge.fault(result, seen) == null || seen != null && seen.optBoolean("diskFault")) Judge.row(entry, 0);
             new CrashReport().add(entry, true);
             new RunNumbers().add(Judge.Phase.SUITE, entry, null);
             return entry;
@@ -594,8 +595,9 @@ abstract class BuilderRun {
         }
         aloneUsedMs = Math.max(aloneUsedMs, e.optLong("aloneMs"));
         mostTesters = Math.max(mostTesters, e.optInt("testers"));
-        for (Judge.Decision d : state.apply(e, at)) decided(d, false);
-        note(e);
+        List<Judge.Decision> decisions = state.apply(e, at);
+        for (Judge.Decision d : decisions) decided(d, false);
+        note(e, at, decisions);
     }
 
     /** Appends to the ledger first, then applies and acts. */
@@ -603,15 +605,16 @@ abstract class BuilderRun {
         long at = append(event);
         List<Judge.Decision> decisions = state.apply(event, at);
         for (Judge.Decision d : decisions) decided(d, true);
-        note(event);
+        note(event, at, decisions);
         return decisions;
     }
 
-    private void note(JSONObject event) {
+    private void note(JSONObject event, long at, List<Judge.Decision> decisions) {
         if ("entry".equals(event.optString("e"))) {
             JSONObject entry = event.getJSONObject("entry");
             JSONObject result = entry.optJSONObject("result");
-            String fault = Judge.fault(result, result == null ? null : result.optJSONObject("regression"));
+            boolean counts = decisions.get(0).at == at;   // the judge may count what the tester took for a fault
+            String fault = counts ? null : Judge.fault(result, result == null ? null : result.optJSONObject("regression"));
             crashes.add(entry, fault == null);
             numbers.add(state.phaseOfRequest(event.optString("taskId")), entry, fault);
         }

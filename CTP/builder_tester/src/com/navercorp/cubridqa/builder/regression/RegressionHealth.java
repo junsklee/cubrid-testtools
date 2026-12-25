@@ -16,7 +16,8 @@ import java.util.regex.Pattern;
 /**
  * What a tester saw of its own health while a regression case ran (docs/QAHOME_REGRESSION.md,
  * section 4): the least free space of the filesystems the case writes to, processes the kernel
- * killed for memory on the host, and the longest wait for a small synced write (DiskProbe). Sampled every {@code intervalMs} by a daemon thread from
+ * killed for memory on the host, the longest wait for a small synced write and how much of the time the disk was slow
+ * (DiskProbe). Sampled every {@code intervalMs} by a daemon thread from
  * {@link #start()} to {@link #stop()}. The container's own counters come from the script.
  */
 public final class RegressionHealth {
@@ -36,7 +37,9 @@ public final class RegressionHealth {
     private final long oomAtStart;
     private final DiskProbe disk;
     private final long startNanos = System.nanoTime();
+    private final long slowAtStart;
     private volatile long diskSyncMaxMs;
+    private volatile int diskSlowPercent;
     private volatile long minFreeMb = Long.MAX_VALUE;
     private volatile long oomAtEnd = -1;
     private volatile String minFreePath;
@@ -49,6 +52,7 @@ public final class RegressionHealth {
 
     public RegressionHealth(List<Path> paths, long intervalMs, LongSupplier hostOomKills, DiskProbe disk) {
         this.disk = disk;
+        this.slowAtStart = disk == null ? 0 : disk.slowTotalMs();
         for (Path p : paths) {
             try {
                 if (p != null) stores.put(p, Files.getFileStore(p));
@@ -101,6 +105,10 @@ public final class RegressionHealth {
             thread.interrupt();
         }
         sample();
+        if (disk != null) {
+            long ms = Math.max(1, (System.nanoTime() - startNanos) / 1_000_000L);
+            diskSlowPercent = (int) Math.min(100, 100 * (disk.slowTotalMs() - slowAtStart) / ms);
+        }
         oomAtEnd = hostOomKills.getAsLong();
     }
 
@@ -134,6 +142,11 @@ public final class RegressionHealth {
     /** The longest wait for a synced 4 KB write while the case ran, in ms. */
     public long diskSyncMaxMs() {
         return diskSyncMaxMs;
+    }
+
+    /** In how much of the time the disk was too slow for a run alone (DiskProbe.slowTotalMs); known after the end. */
+    public int diskSlowPercent() {
+        return diskSlowPercent;
     }
 
     /** Processes the host's kernel killed for memory while the case ran; 0 when unknown. */

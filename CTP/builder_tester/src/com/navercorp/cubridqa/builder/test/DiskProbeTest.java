@@ -107,6 +107,22 @@ public class DiskProbeTest {
         check(!two.holds(28, "t", false) && two.health().getLong("pausedMs") == paused, "2 s: over for a suite: " + two.health());
         check(two.holds(0, "a", true) && two.health().getLong("pauses") == 4, "a case that runs alone waits on: " + two.health());
 
+        // for how long it was too slow for a run alone: while a write waits longer than the limit, and all the time while the median is above it
+        DiskProbe hour = new DiskProbe(write, "/work", 10_000, 10_000, 60_000, 4, 500, 30 * 60_000L, () -> now);
+        probes(hour, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100);
+        check(hour.slowTotalMs() == 0, "100 ms: " + hour.slowTotalMs());
+        probes(hour, 40_000);
+        check(hour.slowTotalMs() == 39_500, "one write of 40 s: " + hour.slowTotalMs());
+        probes(hour, 800, 800, 800, 800, 800);
+        check(hour.slowTotalMs() == 39_500 + 5 * 300 + 10_000, "five of 800 ms, and the median is slow since the last: " + hour.slowTotalMs());
+        probes(hour, 800, 100, 100, 100, 100, 100, 100, 100);
+        long slow = 39_500 + 5 * 300 + 10_800 + 7 * 10_100;
+        check(hour.slowTotalMs() == slow, "until seven of the last twelve are fast: " + hour.slowTotalMs());
+        during = () -> check(hour.slowTotalMs() == slow + 29_500, "a write that waits still: " + hour.slowTotalMs());
+        probes(hour, 30_000);
+        during = null;
+        check(hour.slowTotalMs() == slow + 29_500, "the same when it is through: " + hour.slowTotalMs());
+
         Path dir = Files.createTempDirectory("disk_probe_test");
         try {
             Path file = dir.resolve(".disk_probe_1");

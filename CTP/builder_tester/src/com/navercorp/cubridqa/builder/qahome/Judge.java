@@ -14,7 +14,7 @@ import java.util.Set;
  * <p>The tester reports facts; only here are they judged. Pass or fail is CTP's rule on the text
  * (ResultText). A system fault never becomes a failure: the case runs again, and after too many faults
  * it is "not tested" (section 5), never NOK. Only a case that had failed on a healthy tester before is then
- * recorded from that run.
+ * recorded from that run. And a slow disk excuses one timeout of a case, not the second.
  */
 public final class Judge {
     /** The repository directory CTP puts in front of every case_file. */
@@ -46,11 +46,18 @@ public final class Judge {
         public final int repeats;
         /** Whether a timeout in the suite runs once more alone. CTP never repeats one (D8, alone_timeouts). */
         public final boolean aloneTimeouts;
+        /** Whether a slow disk excuses only the first timeout of a case: one that really hangs would cost an hour at every try. */
+        final boolean secondTimeoutFinal;
 
         public Rules(int infraMaxTries, int repeats, boolean aloneTimeouts) {
+            this(infraMaxTries, repeats, aloneTimeouts, true);
+        }
+
+        private Rules(int infraMaxTries, int repeats, boolean aloneTimeouts, boolean secondTimeoutFinal) {
             this.infraMaxTries = Math.max(1, infraMaxTries);
             this.repeats = Math.max(0, repeats);
             this.aloneTimeouts = aloneTimeouts;
+            this.secondTimeoutFinal = secondTimeoutFinal;
         }
 
         /** The first result of a case counts, whatever it is. */
@@ -60,7 +67,7 @@ public final class Judge {
 
         /** What the plan of a run keeps: which rows a run has must not change with the settings between two starts. */
         public JSONObject toJson() {
-            return new JSONObject().put("repeats", repeats).put("aloneTimeouts", aloneTimeouts);
+            return new JSONObject().put("repeats", repeats).put("aloneTimeouts", aloneTimeouts).put("secondTimeoutFinal", secondTimeoutFinal);
         }
     }
 
@@ -75,6 +82,8 @@ public final class Judge {
         int inVain;
         final Set<String> faultNodes = new LinkedHashSet<>();
         String lastFault;
+        /** Runs that reached the time limit, and nothing but the case or the disk was the reason. */
+        int timeouts;
         /** Failed runs of the case that went to shell_retry_log: the retry_count of its next run. */
         int failedRuns;
         /** Where the ledger has the last of them; -1: there is none. */
@@ -131,10 +140,11 @@ public final class Judge {
     /**
      * The judge of a run whose plan has these rules. Runs begun before a plan had any repeated a failure once at most, and
      * a timeout too: one that went to shell_retry_log then must not count as the last run now. A re-run repeats nothing.
+     * Where the plan does not name the second timeout, the disk excused every one.
      */
     Judge forPlan(JSONObject kept) {
-        return new Judge(kept == null ? new Rules(rules.infraMaxTries, Math.min(1, rules.repeats), rules.aloneTimeouts || rules.repeats > 0)
-            : new Rules(rules.infraMaxTries, kept.getInt("repeats"), kept.getBoolean("aloneTimeouts")));
+        return new Judge(kept == null ? new Rules(rules.infraMaxTries, Math.min(1, rules.repeats), rules.aloneTimeouts || rules.repeats > 0, false)
+            : new Rules(rules.infraMaxTries, kept.getInt("repeats"), kept.getBoolean("aloneTimeouts"), kept.optBoolean("secondTimeoutFinal")));
     }
 
     /**
@@ -152,6 +162,11 @@ public final class Judge {
         JSONObject seen = result == null ? null : result.optJSONObject("regression");
         String node = entry.optString("node", "");
         String fault = fault(result, seen);
+        boolean secondTimeout = false;
+        if (rules.secondTimeoutFinal && seen != null && timedOut(seen) && (fault == null || seen.optBoolean("diskFault"))) {
+            secondTimeout = ++s.timeouts > 1;
+            if (secondTimeout) fault = null;
+        }
         if (fault != null) {
             s.faults++;
             s.faultNodes.add(node);
@@ -176,9 +191,10 @@ public final class Judge {
             s.phase = Phase.DONE;
             return new Decision(Action.RECORD, s.test, at, retry, "crash");
         }
-        if (!(timedOut ? rules.aloneTimeouts && !alone : retry < rules.repeats)) {
+        if (!(timedOut ? rules.aloneTimeouts && !alone && !secondTimeout : retry < rules.repeats)) {
             s.phase = Phase.DONE;
-            return new Decision(Action.RECORD, s.test, at, retry, (timedOut ? "timed out" : "failed") + (alone ? " alone too" : ""));
+            return new Decision(Action.RECORD, s.test, at, retry, (timedOut ? "timed out" : "failed") + (alone ? " alone too" : "")
+                + (secondTimeout ? ", the second time" : ""));
         }
         s.phase = Phase.ALONE;
         s.failedRuns++;

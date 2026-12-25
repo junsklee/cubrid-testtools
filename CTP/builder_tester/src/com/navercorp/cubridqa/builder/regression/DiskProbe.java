@@ -13,7 +13,7 @@ import java.util.logging.Logger;
 
 /**
  * How fast the disk under the cases answers (docs/QAHOME_REGRESSION.md, section 6). Every few seconds a thread writes
- * 4 KB to a file in the tester's work directory and waits until the disk has it. The times are used in three ways:
+ * 4 KB to a file in the tester's work directory and waits until the disk has it. The times are used in four ways:
  *
  * <ul>
  * <li>{@link #problem}: a write that fails, or waits for {@code stallMs} or longer. The tester is not usable then.
@@ -22,6 +22,7 @@ import java.util.logging.Logger;
  *     case that runs once more, alone, {@code aloneSlowMs} is too slow already, for its next failure is recorded: it
  *     waits until the disk is fast again, but not longer than {@code aloneWaitMs} after it turned slow.
  * <li>{@link #maxMsSince}: the longest wait while a case ran. A failure during a stall says nothing about the product.
+ * <li>{@link #slowTotalMs}: for how long the disk was too slow for a run alone, which may be why a case took too long.
  * </ul>
  */
 public final class DiskProbe {
@@ -49,6 +50,9 @@ public final class DiskProbe {
     private final Deque<long[]> times = new ArrayDeque<>();
     private boolean writing;
     private long writingSince;
+    /** The end of the last write, and how long the disk had been too slow for a run alone by then. */
+    private long lastEnd;
+    private long slowNanos;
     private String failure;
     private int count;
     /** A period in which cases had to wait: from the first that did until the disk is fast again. */
@@ -121,6 +125,8 @@ public final class DiskProbe {
         }
         synchronized (this) {
             long end = nanos.getAsLong();
+            slowNanos += slowSinceLastEnd(end);
+            lastEnd = end;
             writing = false;
             failure = wrong;
             if (wrong == null) {
@@ -144,13 +150,30 @@ public final class DiskProbe {
 
     /** The median of the last times in ms; -1 before the third. A write that waits longer than it counts as one of them. */
     public synchronized long medianMs() {
+        long median = medianOfTimes();
+        return median >= 0 && waitingMs() > stallMs ? Math.max(median, waitingMs()) : median;
+    }
+
+    private long medianOfTimes() {
         long[] ms = new long[times.size()];
         int i = 0;
         for (long[] t : times) ms[i++] = t[1];
         if (ms.length < 3) return -1;
         Arrays.sort(ms);
-        long median = ms[ms.length / 2];
-        return waitingMs() > stallMs ? Math.max(median, waitingMs()) : median;
+        return ms[ms.length / 2];
+    }
+
+    /**
+     * For how many ms since the tester started the disk was too slow for a run alone: by the median, or because a write
+     * had been waiting that long already.
+     */
+    public synchronized long slowTotalMs() {
+        return (slowNanos + slowSinceLastEnd(nanos.getAsLong())) / 1_000_000L;
+    }
+
+    private long slowSinceLastEnd(long now) {
+        if (medianOfTimes() >= aloneSlowMs) return now - lastEnd;
+        return writing ? Math.max(0, now - writingSince - aloneSlowMs * 1_000_000L) : 0;
     }
 
     /** The longest write since then (System.nanoTime), one that waits now included; 0 when none ended or waits. */

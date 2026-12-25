@@ -29,6 +29,7 @@ public class RunnerCoreTest {
     public static void main(String[] args) throws Exception {
         table();
         faults();
+        slowTimeouts();
         patience();
         anotherTester();
         Path dir = Files.createTempDirectory("runner_core_test");
@@ -204,6 +205,72 @@ public class RunnerCoreTest {
             "never placed alone: recorded from the first run " + d);
     }
 
+    /** A timeout that the tester does not count, because its disk was slow. */
+    static JSONObject slowTimeout() {
+        JSONObject e = ran("", true);
+        e.getJSONObject("result").getJSONObject("regression").put("diskFault", true)
+            .put("fault", "the disk was slow in 83% of the time (a synced 4 KB write took up to 42 s), and the case timed out");
+        return e;
+    }
+
+    /** A slow disk excuses the first timeout of a case. The second one counts, or a case that hangs would take an hour at every try. */
+    static void slowTimeouts() {
+        Judge judge = new Judge(new Judge.Rules(4, 2, false));
+        for (JSONObject second : new JSONObject[] {slowTimeout(), ran("", true)}) {
+            Judge.CaseState s = new Judge.CaseState(T);
+            check(judge(judge, s, slowTimeout(), 2).action == Judge.Action.AGAIN && s.phase() == Judge.Phase.SUITE && s.lastFault().contains("slow in 83%"),
+                "the first timeout on a slow disk: again in the suite");
+            Judge.Decision d = judge(judge, s, second, 2);
+            check(d.action == Judge.Action.RECORD && d.at == LEDGER.size() - 1 && row(d).timedOut() && !row(d).passed() && row(d).retryCount() == 0
+                && s.phase() == Judge.Phase.DONE, "the second counts, whatever the disk did: " + d);
+        }
+        Judge.CaseState s = new Judge.CaseState(T);
+        judge(judge, s, slowTimeout(), 2);
+        Judge.Decision d = judge(judge, s, ran("x : OK\n", false), 2);
+        check(d.action == Judge.Action.RECORD && row(d).passed() && row(d).retryCount() == 0, "a pass after the first: passed");
+
+        // it failed in the suite, and alone it reaches the limit twice
+        s = new Judge.CaseState(T);
+        judge(judge, s, ran("x : NOK\n", false), 2);
+        check(judge(judge, s, slowTimeout(), 2).action == Judge.Action.AGAIN && s.phase() == Judge.Phase.ALONE, "alone: again alone");
+        d = judge(judge, s, slowTimeout(), 2);
+        check(d.action == Judge.Action.RECORD && row(d).timedOut() && row(d).retryCount() == 1, "alone: the second counts " + d);
+
+        // alone_timeouts=yes does not give it a third hour
+        s = new Judge.CaseState(T);
+        judge(s, slowTimeout(), 2);
+        check(judge(s, ran("", true), 2).action == Judge.Action.RECORD, "a timeout in the suite after one on a slow disk: final");
+        s = new Judge.CaseState(T);
+        check(judge(s, ran("", true), 2).action == Judge.Action.FAILED_RUN && judge(s, slowTimeout(), 2).action == Judge.Action.RECORD,
+            "one on a slow disk after a timeout in the suite: final");
+
+        // a tester that was short of memory, or could not end the case, has not seen a timeout
+        JSONObject killed = fault("a:8090", "the kernel killed 1 process(es) for memory while the case ran");
+        killed.getJSONObject("result").getJSONObject("regression").put("timedOut", true).put("diskFault", false);
+        s = new Judge.CaseState(T);
+        check(judge(judge, s, slowTimeout(), 2).action == Judge.Action.AGAIN && judge(judge, s, killed, 2).action == Judge.Action.AGAIN
+            && judge(judge, s, slowTimeout(), 2).action == Judge.Action.RECORD, "other faults stay faults");
+
+        Judge once = new Judge(Judge.Rules.once(4));
+        s = new Judge.CaseState(T);
+        check(judge(once, s, slowTimeout(), 2).action == Judge.Action.AGAIN && judge(once, s, slowTimeout(), 2).action == Judge.Action.RECORD,
+            "a re-run: the same");
+
+        // the ledger of a run that began before: every timeout on a slow disk was a system fault, up to the fourth
+        JSONObject before = new JSONObject().put("repeats", 2).put("aloneTimeouts", false);
+        for (Object[] c : new Object[][] {{new Judge.Rules(4, 2, false), null, 4}, {new Judge.Rules(4, 2, false), before, 4}, {Judge.Rules.once(4), null, 4},
+                {new Judge.Rules(4, 2, false), new Judge.Rules(4, 2, false).toJson(), 2}, {Judge.Rules.once(4), Judge.Rules.once(4).toJson(), 2}}) {
+            RunState st = new RunState(new Judge((Judge.Rules) c[0]));
+            st.apply(new JSONObject().put("e", "plan").put("tcCommit", "abc").put("run", new JSONArray(Arrays.asList(T))).put("rules", c[1]), 0);
+            int n = 0;
+            Judge.Decision last = null;
+            while (!st.finished()) {
+                last = st.apply(new JSONObject().put("e", "entry").put("taskId", "r").put("n", ++n).put("testers", 1).put("entry", slowTimeout()), n).get(0);
+            }
+            check(n == (int) c[2] && last.action == (n == 2 ? Judge.Action.RECORD : Judge.Action.NOT_TESTED), "timeouts with the plan " + c[1] + ": " + n + " " + last);
+        }
+    }
+
     /** Opens the ledger and returns its events with their positions as "at". */
     static List<JSONObject> events(Path f) throws Exception {
         List<JSONObject> out = new ArrayList<>();
@@ -292,7 +359,8 @@ public class RunnerCoreTest {
                     for (String t : batch) {
                         if (r.nextInt(10) == 0) continue;   // no result: the request ends first
                         int k = r.nextInt(10);
-                        JSONObject entry = k < 2 ? fault("n" + r.nextInt(2), "f") : ran(k < 6 ? "x : OK\n" : k < 9 ? "x : NOK\n"
+                        JSONObject entry = k == 0 ? slowTimeout().put("node", "n" + r.nextInt(2)) : k < 2 ? fault("n" + r.nextInt(2), "f")
+                            : ran(k < 6 ? "x : OK\n" : k < 9 ? "x : NOK\n"
                             : "x : OK\n: NOK found core file on host h(/x)\n", r.nextInt(8) == 0);
                         entry.put("test", t);
                         JSONObject ev = new JSONObject().put("e", "entry").put("taskId", id).put("n", ++n).put("testers", 2).put("entry", entry);

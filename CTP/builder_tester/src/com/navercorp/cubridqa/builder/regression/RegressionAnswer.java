@@ -22,6 +22,8 @@ import java.util.regex.Pattern;
 public final class RegressionAnswer {
     /** What CTP's crash functions write into a result, and crash_check.sh while they are not done. */
     private static final Pattern CRASH = Pattern.compile(": NOK found (core file|fatal error|[A-Z-]+ error) ");
+    /** A case that timed out while the disk was slow in this much of the time may have been held up by it. */
+    private static final int SLOW_PERCENT = 50;
     /** The most of a .result an answer carries. */
     private static final int MAX_RESULT = 4 * 1024 * 1024;
     /** What in a .result decides about the case (ResultText). */
@@ -49,6 +51,8 @@ public final class RegressionAnswer {
     public long diskStallMs;
     /** The case ran alone: a wait this long excuses its failure already, which would be recorded. Else 0. */
     public long diskAloneStallMs;
+    /** In how much of the time the disk was too slow for a run alone. */
+    public int diskSlowPercent;
     /** The case had its files on the tester's shell_scratch_dir, and how many writes the RAM device under it refused meanwhile. */
     public boolean scratch;
     public long refusedWrites;
@@ -138,15 +142,23 @@ public final class RegressionAnswer {
             unhealthy = RegressionHealth.diskFullFault(diskFreeMinMb, console.diskFullLine(), RegressionHealth.diskFullLine(result),
                 crashInResult() ? null : RegressionHealth.diskFullLine(finalCheck));
         }
-        // A pass is a pass on a slow disk too, and a crash is a crash; a failure or a timeout may come from the wait
+        return unhealthy != null ? unhealthy : diskFault();
+    }
+
+    /** Why a failure or a timeout may come from the disk, or null. A pass is a pass on a slow disk too, and a crash is a crash. */
+    private String diskFault() {
+        if (passed || crashes != null || coresFound > 0 || crashInResult()) {
+            return null;
+        }
         boolean alone = !timedOut && diskAloneStallMs > 0 && diskAloneStallMs < diskStallMs;
         long stallMs = alone ? diskAloneStallMs : diskStallMs;
-        if (unhealthy == null && stallMs > 0 && diskSyncMaxMs >= stallMs && !passed && crashes == null && coresFound <= 0
-                && !crashInResult()) {
-            unhealthy = "the disk hung while the case ran" + (alone ? " alone" : "") + " (a synced 4 KB write took "
+        if (stallMs > 0 && diskSyncMaxMs >= stallMs) {
+            return "the disk hung while the case ran" + (alone ? " alone" : "") + " (a synced 4 KB write took "
                 + diskSyncMaxMs / 1000 + " s)" + (timedOut ? ", and it timed out" : ", and it failed");
         }
-        return unhealthy;
+        // Many waits of some seconds can take the hour as well as one long one
+        return timedOut && diskSlowPercent >= SLOW_PERCENT ? "the disk was slow in " + diskSlowPercent
+            + "% of the time (a synced 4 KB write took up to " + diskSyncMaxMs / 1000 + " s), and the case timed out" : null;
     }
 
     private static String tail(String output) {
@@ -165,6 +177,7 @@ public final class RegressionAnswer {
 
     public JSONObject toJson() {
         String why = fault();
+        String disk = diskFault();
         JSONObject o = new JSONObject()
             .put("caseRan", caseRan())
             .put("result", result == null ? "" : result)
@@ -178,6 +191,7 @@ public final class RegressionAnswer {
                 .put("diskFreeMinMb", diskFreeMinMb)
                 .put("diskFreeMinPath", diskFreeMinPath == null ? "" : diskFreeMinPath)
                 .put("diskSyncMaxMs", diskSyncMaxMs)
+                .put("diskSlowPercent", diskSlowPercent)
                 .put("scratch", scratch)
                 .put("refusedWrites", refusedWrites)
                 .put("oomKills", oomKills)
@@ -187,7 +201,8 @@ public final class RegressionAnswer {
                 .put("port", sshPort)
                 .put("user", sshUser == null ? "" : sshUser))
             .put("tester", tester == null ? "" : tester)
-            .put(RegressionRequest.FAULT, why == null ? "" : why);
+            .put(RegressionRequest.FAULT, why == null ? "" : why)
+            .put("diskFault", why != null && why.equals(disk));
         if (console != null && console.exitCode() != null) {
             o.put("exitCode", console.exitCode());
         }

@@ -120,7 +120,7 @@ public final class QahomeRerun extends BuilderRun {
             return why[0];
         }
         apply(new JSONObject().put("e", "plan").put("tcCommit", cfg.tcCommit).put("ctpCommit", plan.optString("ctpCommit"))
-            .put("run", asked(plan.getJSONArray("run")))
+            .put("rules", rules().toJson()).put("run", asked(plan.getJSONArray("run")))
             .put("macro", asked(plan.optJSONArray("skippedByMacro"))));
         log(cases.size() + " cases asked for, " + state.plannedCount() + " to run");
         return null;

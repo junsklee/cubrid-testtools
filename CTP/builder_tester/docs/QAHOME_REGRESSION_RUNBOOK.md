@@ -215,7 +215,8 @@ A test rate under 100% **and** no failure page: the run is still going on, or it
 ### 1.11 Many more failures than usual
 
 A failure is only recorded when the machine was healthy while the case ran, and when the case failed twice more,
-alone. (Crashes and timeouts are recorded at once, as on the VMs.) So first think of the build.
+alone. (Crashes and timeouts are recorded at once, as on the VMs; a timeout beside a slow disk the second time.) So first
+think of the build.
 
 1. Compare with the other category and the build before. Do the same cases fail? Do they fail with the same text? Until
    a case has passed once in Docker, **Show Pass Log** shows its last pass on a VM. Other paths there
@@ -863,6 +864,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `the kernel killed N process(es) for memory while the case ran` | The machine ran out of memory. This counts every container on it, not only ours. Fewer cases at once (6.6), and look who else runs there |
 | `the container hit its process limit N time(s)` | Always the same case: tell its author |
 | `the disk hung while the case ran (a synced 4 KB write took N s), and it failed` (or `timed out`) | The storage stood still for a minute or longer (`ran alone`: 10 s or longer): tell its owner |
+| `the disk was slow in N% of the time (...), and the case timed out` | The storage was busy for most of an hour. The case runs again, once: its second timeout counts |
 | `the case did not start: ...`, `Docker is not available on this tester` | Mostly Docker's own text follows. `systemctl status docker` on the tester |
 | `this tester does not run regression cases (no Docker, or VM mode)` | Take it out of `testers=` (6.5) |
 | `the container ended while the case ran` | Somebody removed the container, or Docker was restarted |

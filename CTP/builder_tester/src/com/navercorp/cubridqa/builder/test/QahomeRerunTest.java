@@ -270,6 +270,15 @@ public class QahomeRerunTest {
         } finally {
             r.stop();
         }
+        r = new Rerun("rerun_9_slowdisk", Arrays.asList("pass"));
+        try {
+            r.builder.entries = QahomeRunnerTest::slowTimeout;
+            check(r.go() == QahomeRunner.Outcome.DONE && r.verdicts().get("pass").equals("FAIL timeout") && r.builder.executions.get() == 2,
+                "a slow disk excuses one timeout: " + r.verdicts() + " after " + r.builder.executions.get());
+            check(r.result("pass", "facts.txt").startsWith("system fault, run again: the disk was slow in 83% of the time"), "and its log says so: " + r.result("pass", "facts.txt"));
+        } finally {
+            r.stop();
+        }
         r = new Rerun("rerun_9_notester", Arrays.asList("pass"));
         try {
             r.builder.testers = "error";
