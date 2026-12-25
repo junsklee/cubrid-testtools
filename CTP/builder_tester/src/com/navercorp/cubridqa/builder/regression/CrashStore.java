@@ -26,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
@@ -150,14 +151,17 @@ public final class CrashStore {
     private final Map<String, Kept> archives = new LinkedHashMap<>();
     /** run|key -> names of the full archives being written now */
     private final Map<String, List<String>> writing = new HashMap<>();
-    private final Map<String, Long> lastSeen = new HashMap<>();
+    /** Without the store's lock: every case says when it starts that its run goes on, and must not wait for a disk. */
+    private final Map<String, Long> lastSeen = new ConcurrentHashMap<>();
+    /** Who deletes archives holds this and not the store's lock, for on a busy disk it takes minutes. */
+    private final Object deleting = new Object();
     private final long started;
     private boolean saidTooLittle;
     private long reservedBytes;
-    private boolean opened;
+    private volatile boolean opened;
     private boolean indexRead;
     private String problem;
-    private int notDeleted;
+    private volatile int notDeleted;
 
     /** @param instance tells the testers of one host apart (its port): each keeps an index of its own archives */
     public CrashStore(Path errorBackup, String instance, int keepDays, long floorBytes, Logger log) {
@@ -310,9 +314,11 @@ public final class CrashStore {
     }
 
     /** A case of the run runs here: its archives are not deleted for space. */
-    public synchronized void seen(String run) {
+    public void seen(String run) {
         if (!opened) {
-            open();
+            synchronized (this) {
+                if (!opened) open();
+            }
         }
         lastSeen.put(run, clock.getAsLong());
     }
@@ -328,27 +334,37 @@ public final class CrashStore {
      * @param work   where the container writes the archive
      * @param test   the case
      */
-    public synchronized Claim ask(String run, int max, String asked, long needKb, String result, Path work, String test) {
+    public Claim ask(String run, int max, String asked, long needKb, String result, Path work, String test) {
         seen(run);
         List<Crash> crashes = crashes(result, asked);
         Set<String> keys = keys(crashes, result, asked, test);
-        boolean wanted = false;
-        for (String k : keys) {
-            if (complete(run, k).size() + writing(run, k).size() < max) wanted = true;
+        long need = needKb * 1024;
+        long wanted;
+        synchronized (this) {
+            wanted = refused(run, max, keys) == null && noRoom(need, work) != null ? floorBytes + reservedBytes + need : 0;
         }
+        if (wanted > 0) freeSpace(wanted);
+        synchronized (this) {
+            String no = refused(run, max, keys);
+            if (no == null) no = noRoom(need, work);
+            String name = uniqueName(asked);
+            long reserve = no == null ? need : 0;
+            if (no == null) {
+                for (String k : keys) writing.computeIfAbsent(run + "|" + k, x -> new ArrayList<>()).add(name);
+                reservedBytes += reserve;
+            }
+            return new Claim(run, test, name, no == null, no == null ? "" : no, crashes, keys, reserve);
+        }
+    }
+
+    /** Why a crash keeps only its stacks however much room there is, or null. */
+    private String refused(String run, int max, Set<String> keys) {
         String no = problem();
-        if (no == null && wanted) {
-            no = noRoom(needKb * 1024, work);
-        } else if (no == null) {
-            no = "the first " + max + " crashes of this run with the same SUMMARY are kept in full";
+        if (no != null) return no;
+        for (String k : keys) {
+            if (complete(run, k).size() + writing(run, k).size() < max) return null;
         }
-        String name = uniqueName(asked);
-        long reserve = no == null ? needKb * 1024 : 0;
-        if (no == null) {
-            for (String k : keys) writing.computeIfAbsent(run + "|" + k, x -> new ArrayList<>()).add(name);
-            reservedBytes += reserve;
-        }
-        return new Claim(run, test, name, no == null, no == null ? "" : no, crashes, keys, reserve);
+        return "the first " + max + " crashes of this run with the same SUMMARY are kept in full";
     }
 
     private List<String> writing(String run, String key) {
@@ -394,17 +410,10 @@ public final class CrashStore {
     }
 
     private String noRoom(long need, Path work) {
-        for (int round = 0; round < 2; round++) {
-            long free = Math.min(known(space.free(work)), known(space.free(dir)));
-            if (free == Long.MAX_VALUE || free - reservedBytes - need >= floorBytes) return null;
-            if (round == 0) {
-                freeSpace(floorBytes + reservedBytes + need);
-            } else {
-                return "no room on the disk (" + mb(free) + " MB free, the archive needs up to " + mb(need) + " MB, "
-                    + mb(floorBytes) + " MB must stay free)";
-            }
-        }
-        return null;
+        long free = Math.min(known(space.free(work)), known(space.free(dir)));
+        return free == Long.MAX_VALUE || free - reservedBytes - need >= floorBytes ? null
+            : "no room on the disk (" + mb(free) + " MB free, the archive needs up to " + mb(need) + " MB, "
+                + mb(floorBytes) + " MB must stay free)";
     }
 
     private static long known(long free) {
@@ -459,7 +468,7 @@ public final class CrashStore {
         String failed = !Files.isRegularFile(file) ? "the container left no archive" + (c.reason.isEmpty() ? "" : "; " + c.reason)
             : problem();
         if (failed == null) {
-            // Without the lock: from another filesystem this copies, which takes minutes for a big one, and /health needs the lock
+            // Without the lock: from another filesystem this copies, which takes minutes for a big one
             try {
                 try {
                     Files.move(file, part, StandardCopyOption.ATOMIC_MOVE);
@@ -558,62 +567,70 @@ public final class CrashStore {
     // ------------------------------------------------------------------ retention
 
     /** Deletes what is older than keepDays, and the oldest when that brings the disk back above its floor. */
-    public synchronized void sweep() {
-        if (!opened || problem() != null) {
-            return;
-        }
-        notDeleted = 0;
-        long now = clock.getAsLong();
-        long old = now - keepDays * 24L * 60 * 60_000L;
-        boolean changed = false;
-        for (Kept k : new ArrayList<>(archives.values())) {
-            if (k.at < old && !going(k.run, k.at, now)) changed |= delete(k, "older than " + keepDays + " days");
-        }
-        try (DirectoryStream<Path> names = Files.newDirectoryStream(own.resolve("names"))) {
-            for (Path n : names) {
-                if (Files.getLastModifiedTime(n).toMillis() < old) Files.delete(n);
+    public void sweep() {
+        synchronized (deleting) {
+            if (!opened || problem() != null) {
+                return;
             }
-        } catch (IOException e) {
-            log.fine("Crash archives: old names: " + e);
+            notDeleted = 0;
+            long now = clock.getAsLong();
+            long old = now - keepDays * 24L * 60 * 60_000L;
+            boolean changed = false;
+            for (Kept k : kept()) {
+                if (k.at < old && !going(k.run, k.at, now)) changed |= delete(k, "older than " + keepDays + " days");
+            }
+            try (DirectoryStream<Path> names = Files.newDirectoryStream(own.resolve("names"))) {
+                for (Path n : names) {
+                    if (Files.getLastModifiedTime(n).toMillis() < old) Files.delete(n);
+                }
+            } catch (IOException e) {
+                log.fine("Crash archives: old names: " + e);
+            }
+            if (changed) writeIndex();
+            freeSpace(floorBytes);
+            lastSeen.values().removeIf(t -> now - t > 10 * RUN_IDLE_MS);
         }
-        if (changed) writeIndex();
-        freeSpace(floorBytes);
-        lastSeen.values().removeIf(t -> now - t > 10 * RUN_IDLE_MS);
+    }
+
+    private synchronized List<Kept> kept() {
+        return new ArrayList<>(archives.values());
     }
 
     /** Deletes the oldest archives of runs that are over until the disk has this much free space; none if all are too little. */
     private void freeSpace(long wanted) {
-        long now = clock.getAsLong();
-        long free = space.free(dir);
-        if (free < 0 || free >= wanted) {
-            saidTooLittle = false;
-            return;
-        }
-        List<Kept> over = new ArrayList<>();
-        long bytes = 0;
-        for (Kept k : archives.values()) {
-            // after a start nobody knows which runs are going
-            if (going(k.run, Math.max(k.at, started), now)) continue;
-            over.add(k);
-            bytes += k.bytes;
-        }
-        if (free + bytes < wanted) {
-            if (!saidTooLittle) {
-                log.warning("Free disk space is " + mb(free) + " MB, " + mb(wanted) + " MB are wanted; the " + over.size()
-                    + " crash archives of finished runs have only " + mb(bytes) + " MB and stay");
+        synchronized (deleting) {
+            long now = clock.getAsLong();
+            long free = space.free(dir);
+            if (free < 0 || free >= wanted) {
+                saidTooLittle = false;
+                return;
             }
-            saidTooLittle = true;
-            return;
+            List<Kept> over = new ArrayList<>();
+            long bytes = 0;
+            for (Kept k : kept()) {
+                // after a start nobody knows which runs are going
+                if (going(k.run, Math.max(k.at, started), now)) continue;
+                over.add(k);
+                bytes += k.bytes;
+            }
+            if (free + bytes < wanted) {
+                if (!saidTooLittle) {
+                    log.warning("Free disk space is " + mb(free) + " MB, " + mb(wanted) + " MB are wanted; the " + over.size()
+                        + " crash archives of finished runs have only " + mb(bytes) + " MB and stay");
+                }
+                saidTooLittle = true;
+                return;
+            }
+            saidTooLittle = false;
+            over.sort((a, b) -> Long.compare(a.at, b.at));
+            boolean changed = false;
+            for (Kept k : over) {
+                changed |= delete(k, "free disk space is " + mb(free) + " MB");
+                free = space.free(dir);
+                if (free < 0 || free >= wanted) break;
+            }
+            if (changed) writeIndex();
         }
-        saidTooLittle = false;
-        over.sort((a, b) -> Long.compare(a.at, b.at));
-        boolean changed = false;
-        for (Kept k : over) {
-            changed |= delete(k, "free disk space is " + mb(free) + " MB");
-            free = space.free(dir);
-            if (free < 0 || free >= wanted) break;
-        }
-        if (changed) writeIndex();
     }
 
     /** Whether the run may still be going: a case of it ran here lately. */
@@ -638,12 +655,14 @@ public final class CrashStore {
                 log.warning("The unpacked crash archive " + unpacked + " could not be deleted");
             }
         }
-        archives.remove(k.name);
+        synchronized (this) {
+            archives.remove(k.name);
+        }
         log.info("Crash archive " + k.name + " deleted: " + why);
         return true;
     }
 
-    private void writeIndex() {
+    private synchronized void writeIndex() {
         StringBuilder s = new StringBuilder();
         for (Kept k : archives.values()) s.append(k.toJson()).append('\n');
         try {

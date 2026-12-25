@@ -14,6 +14,8 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -58,6 +60,7 @@ public class CrashStoreTest {
             new CrashStoreTest(root).tooLittleToDelete();
             new CrashStoreTest(root).afterAStart();
             new CrashStoreTest(root).otherFileSystem();
+            new CrashStoreTest(root).slowDeletion();
             new CrashStoreTest(root).retention();
             new CrashStoreTest(root).restart();
             new CrashStoreTest(root).lostArchives();
@@ -364,6 +367,62 @@ public class CrashStoreTest {
         now.addAndGet(HOUR + 1);
         again.sweep();
         check(archives().isEmpty(), "then it does");
+    }
+
+    /** On a busy disk an archive takes minutes to go: no case that starts waits for it, nor /health, nor a crash that needs no room. */
+    private void slowDeletion() throws Exception {
+        Semaphore deleted = new Semaphore(0), goOn = new Semaphore(0);
+        Logger log = Logger.getAnonymousLogger();
+        log.setUseParentHandlers(false);
+        log.addHandler(new Handler() {
+            @Override public void publish(LogRecord r) {
+                if (!r.getMessage().contains(" deleted: ")) return;
+                deleted.release();
+                goOn.acquireUninterruptibly();
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        });
+        CrashStore s = new CrashStore(dir, "8090", 15, 20 * GB, p -> disk.get() - archives().size() * GB, now::get, log);
+        Case old = done(s, crash(s, "old", "/opt/cubrid/core.1", "f()"));
+        now.addAndGet(16 * DAY);
+        Case over = done(s, crash(s, "over", "/opt/cubrid/core.1", "f()"));
+        now.addAndGet(4 * HOUR);
+        Case more = done(s, crash(s, "over", "/opt/cubrid/core.1", "g()"));
+        now.addAndGet(4 * HOUR);
+        Case needs = new Case();
+        Object[][] deletions = {
+            {old, "too old", (Runnable) s::sweep, 100 * GB},
+            {over, "too little space", (Runnable) s::sweep, 21 * GB},
+            {more, "a crash needs its room", (Runnable) () -> crash(needs, s, "new", "/opt/cubrid/core.1", "k()"), 27 * GB}};
+        for (Object[] d : deletions) {
+            Case goes = (Case) d[0];
+            disk.set((Long) d[3]);
+            Thread deletes = new Thread((Runnable) d[2]);
+            deletes.setDaemon(true);
+            deletes.start();
+            check(deleted.tryAcquire(20, TimeUnit.SECONDS), d[1] + ": one goes");
+            disk.set(100 * GB);
+            Case crash = new Case();
+            Thread others = new Thread(() -> {
+                s.seen("another");
+                s.health();
+                try {
+                    done(s, crash(crash, s, "another", "/opt/cubrid/core.1", "f()"));
+                } catch (IOException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            others.setDaemon(true);
+            others.start();
+            others.join(20_000);
+            check(!others.isAlive() && crash.crash.getString("kept").equals("full"), d[1] + ": nobody waits");
+            goOn.release();
+            deletes.join();
+            check(!archives().contains(goes.name + ".tar.gz") && !s.names().contains(goes.name) && s.names().contains(crash.claim.name)
+                && store().names().equals(s.names()), d[1] + ": it is gone, and the index knows what is there: " + s.names());
+        }
+        check(needs.claim.full, "a crash that made room for itself has it");
     }
 
     /** From another filesystem an archive is copied; the tester's /health does not wait for that. */
