@@ -3,20 +3,30 @@ package com.navercorp.cubridqa.builder.test;
 import com.navercorp.cubridqa.builder.config.Config;
 import com.navercorp.cubridqa.builder.tester.ActualSampler;
 import com.navercorp.cubridqa.builder.tester.HealthHandler;
+import com.navercorp.cubridqa.builder.tester.TestHandler;
 import com.navercorp.cubridqa.builder.tester.NodeCapacity;
 import com.navercorp.cubridqa.builder.tester.TestOrchestrator;
 import com.navercorp.cubridqa.builder.tester.HttpResponseWriter;
 import com.navercorp.cubridqa.builder.tester.demand.PredictedDemand;
+import com.sun.net.httpserver.HttpServer;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.SocketTimeoutException;
+import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Scanner;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.logging.Handler;
@@ -135,8 +145,54 @@ public class HealthHandlerConcurrencyTest {
         look.setAccessible(true);
         look.invoke(new HealthHandler(config, new HttpResponseWriter(), capacity, broken, sampler));
 
+        everyCaseGetsAnAnswer(config, capacity, sampler);
         admissionWaitsForNoLog(tmpDir, cfg, capacity, sampler);
         System.out.println("HealthHandlerConcurrencyTest passed");
+    }
+
+    /** An Error while a case is handled, or while its answer is written: the Builder hears of it at once, not when its limit of hours is over. */
+    private static void everyCaseGetsAnAnswer(Config config, NodeCapacity capacity, ActualSampler sampler) throws Exception {
+        TestOrchestrator noMemory = new TestOrchestrator(config, null, null, null, false, null, null, null, null, capacity, sampler) {
+            @Override
+            public JSONObject runTestWithRetry(JSONObject request, Logger log) {
+                if (request.getString("testPath").equals("case")) throw new OutOfMemoryError("unable to create new native thread");
+                return new JSONObject() {
+                    @Override
+                    public String toString() {
+                        throw new OutOfMemoryError("Java heap space");
+                    }
+                };
+            }
+        };
+        Logger quiet = Logger.getLogger("everyCaseGetsAnAnswer");
+        quiet.setUseParentHandlers(false);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/test", new TestHandler(config, noMemory, quiet));
+        server.setExecutor(pool);
+        server.start();
+        try {
+            for (String where : new String[] {"case", "answer"}) {
+                HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:" + server.getAddress().getPort() + "/test").openConnection();
+                c.setReadTimeout(20_000);
+                c.setDoOutput(true);
+                String heard;
+                try {
+                    c.getOutputStream().write(new JSONObject().put("testPath", where).put("buildPackage", "b").toString().getBytes("UTF-8"));
+                    heard = c.getResponseCode() + " " + new Scanner(c.getErrorStream(), "UTF-8").useDelimiter("\\A").next();
+                } catch (SocketTimeoutException e) {
+                    heard = "nothing";
+                } catch (IOException e) {
+                    heard = "closed";
+                }
+                boolean right = where.equals("case") ? heard.startsWith("500 {") && heard.contains("\"status\":\"execution_error\"")
+                    && heard.contains("\"message\":\"unable to create new native thread\"") : heard.equals("closed");
+                if (!right) throw new IllegalStateException("An Error in the " + where + ": the Builder hears " + heard);
+            }
+        } finally {
+            server.stop(0);
+            pool.shutdownNow();
+        }
     }
 
     /** What an admission says about a tripped circuit breaker, it says while all other admissions wait for it. */

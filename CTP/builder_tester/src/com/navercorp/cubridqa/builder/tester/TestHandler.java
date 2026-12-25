@@ -99,12 +99,13 @@ public class TestHandler implements HttpHandler {
                 .put("status", "bad_request")
                 .put("message", e.getMessage());
             httpStatus = 400;
-        } catch (Exception e) {
-            // Only errors that occur before generating the result should reach here
+        } catch (Throwable e) {
+            // Only errors that occur before generating the result should reach here. An Error too, as "unable to create new
+            // native thread": the server would neither answer nor close the connection, and the Builder would wait for hours
             logger.log(Level.SEVERE, "Error processing test request (pre-response)", e);
             responsePayload = new JSONObject()
                 .put("status", "execution_error")
-                .put("message", e.getMessage());
+                .put("message", e.getMessage() == null ? e.toString() : e.getMessage());
             httpStatus = 500;
         }
 
@@ -126,6 +127,9 @@ public class TestHandler implements HttpHandler {
             } else {
                 logger.log(Level.SEVERE, "Failed to send response", ioe);
             }
+        } catch (Throwable e) {   // no memory for the answer: the Builder learns it from the closed connection
+            logger.log(Level.SEVERE, "Failed to send response", e);
+            exchange.close();
         } finally {
             RequestContext.clear();
         }
