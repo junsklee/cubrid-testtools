@@ -127,8 +127,13 @@ public class SharedCheckoutTest {
             p.getParent().toFile().setLastModified(System.currentTimeMillis() - (n - i) * 60_000L);
         }
         // a second request on the oldest checkout
+        File oldest = checkouts.get(0).getParent().toFile();
+        long before = oldest.lastModified();
+        sync.prepareSharedCheckout(LOG, "req_0", "develop", shas.get(0));
+        check(oldest.lastModified() == before, "a request's further cases write nothing to the disk");
         sync.prepareSharedCheckout(LOG, "req_other", "develop", shas.get(0));
-        checkouts.get(0).getParent().toFile().setLastModified(System.currentTimeMillis() - (n + 1) * 60_000L);
+        check(oldest.lastModified() > before, "another request's first case makes the checkout the last used");
+        oldest.setLastModified(System.currentTimeMillis() - (n + 1) * 60_000L);
 
         sync.cleanupRequestWorkspace(LOG, "req_0");
         check(Files.isDirectory(checkouts.get(0)), "a checkout another request still holds is kept");

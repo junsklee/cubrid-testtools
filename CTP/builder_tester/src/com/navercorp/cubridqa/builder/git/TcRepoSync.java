@@ -335,8 +335,8 @@ public class TcRepoSync {
             java.util.Set<String> leases = sharedLeases.computeIfAbsent(key, k -> ConcurrentHashMap.newKeySet());
             if (Files.isRegularFile(ready) && Files.isRegularFile(repoRoot.resolve(".git/HEAD"))
                     && Files.readAllLines(ready).equals(java.util.Collections.singletonList(commit))) {
-                leases.add(safeId);
-                touch(root);
+                // written once per request: all its cases come through here one after another, and on a busy disk it takes minutes
+                if (leases.add(safeId)) touch(root);
                 return repoRoot;
             }
             if (!leases.isEmpty()) throw new IOException("Cannot replace a leased checkout " + key);
