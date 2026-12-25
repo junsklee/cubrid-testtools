@@ -376,9 +376,7 @@ public class FleetQueueTest {
     private static void storage() {
         for (boolean budget : new boolean[] {true, false}) {
             World w = new World();
-            w.fleet.settings.storageBudget = budget;
-            w.fleet.settings.storageStart = 10;
-            w.fleet.settings.storageFloor = 5;
+            if (budget) w.fleet.settings.storageWork.put("disk", 10.0);
             w.tester("a", "K", 800, 1000000, 40, "disk");
             w.tester("b", "K", 800, 1000000, 40, "disk");
             w.tester("c", "K", 800, 1000000, 40, "");
@@ -388,14 +386,7 @@ public class FleetQueueTest {
             int shared = w.at("a").size() + w.at("b").size();
             check(shared == (budget ? 10 : 80), "cases that only wait for the storage, on two testers that share it: " + shared);
             check(w.at("c").size() == 40, "the third one has its own");
-            if (!budget) continue;
-            check(w.fleet.storageInUse("disk") == 10, "ten in use");
-            w.fleet.storageSlow("disk", true);
-            for (int i = 1; i < 100; i++) w.queue.next(i * 31, t -> true);
-            check(w.fleet.storageLimit("disk") == 5, "it is slow: the limit goes down to its floor");
-            w.fleet.storageSlow("disk", false);
-            w.queue.next(4000, t -> true);
-            check(w.fleet.storageLimit("disk") > 5, "it is quick and used up: the limit goes up");
+            check(w.fleet.storageInUse("disk") == shared, "the books: " + w.fleet.storageInUse("disk"));
         }
     }
 
@@ -495,7 +486,7 @@ public class FleetQueueTest {
 
     private static World randomWorld(Random r) {
         World w = new World();
-        w.fleet.settings.storageBudget = r.nextBoolean();
+        if (r.nextBoolean()) w.fleet.settings.storageWork.put("disk", 45.0);
         int kinds = 1 + r.nextInt(3), testers = 1 + r.nextInt(8), count = 20 + r.nextInt(180);
         double[] speed = new double[kinds];
         for (int k = 0; k < kinds; k++) speed[k] = k == 0 ? 1 : .7 + 2.5 * r.nextDouble();

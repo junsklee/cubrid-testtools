@@ -6,7 +6,6 @@ import com.navercorp.cubridqa.builder.scheduler.SchedulerService;
 import com.navercorp.cubridqa.builder.scheduler.TestInstance;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -48,7 +47,6 @@ public final class FleetScheduler extends SchedulerService {
     private final Testers testers;
     private final CaseTimes times;
     private final int maxPerTester;
-    private final long slowStorageMs;
     private final LongSupplier clock;
 
     private FleetQueue queue;
@@ -66,17 +64,15 @@ public final class FleetScheduler extends SchedulerService {
     /**
      * @param fleet         the books all requests of the Builder share
      * @param maxPerTester  at most this many of the request's cases on one tester; 0: as many as it takes
-     * @param slowStorageMs a storage is slow when a small synced write takes this long on half of its testers
      * @param clock         milliseconds
      */
-    public FleetScheduler(Fleet fleet, List<String> nodes, Testers testers, CaseTimes times, int maxPerTester, long slowStorageMs, LongSupplier clock) {
+    public FleetScheduler(Fleet fleet, List<String> nodes, Testers testers, CaseTimes times, int maxPerTester, LongSupplier clock) {
         super(null, null, null);
         this.fleet = fleet;
         this.nodes = new ArrayList<>(nodes);
         this.testers = testers;
         this.times = times;
         this.maxPerTester = maxPerTester;
-        this.slowStorageMs = slowStorageMs;
         this.clock = clock;
     }
 
@@ -270,7 +266,6 @@ public final class FleetScheduler extends SchedulerService {
     /** Takes over what the testers said last; which of them are healthy. */
     private Map<String, Boolean> refresh() {
         Map<String, Boolean> healthy = new HashMap<>();
-        Map<String, List<Long>> writes = new HashMap<>();
         for (String node : nodes) {
             NodeSnapshot s = testers.healthy(node);
             healthy.put(node, s != null);
@@ -282,15 +277,7 @@ public final class FleetScheduler extends SchedulerService {
             // what it does not say is no limit here; it refuses by itself what is too much
             fleet.tester(node, new Fleet.Machine(kind, cpus > 0 ? cpus : 4 * places, s.getMemMb() > 0 ? s.getMemMb() : Double.MAX_VALUE, places, s.getStorage()));
             fleet.placesNow(node, testers.limit(node));
-            if (!s.getStorage().isEmpty() && s.getDiskSyncMs() >= 0) writes.computeIfAbsent(s.getStorage(), k -> new ArrayList<>()).add(s.getDiskSyncMs());
         }
-        for (Map.Entry<String, List<Long>> e : writes.entrySet()) fleet.storageSlow(e.getKey(), slow(e.getValue()));
         return healthy;
-    }
-
-    private boolean slow(Collection<Long> writes) {
-        int slow = 0;
-        for (long ms : writes) if (ms >= slowStorageMs) slow++;
-        return slow * 2 >= writes.size();
     }
 }

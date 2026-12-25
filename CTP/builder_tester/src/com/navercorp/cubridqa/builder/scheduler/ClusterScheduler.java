@@ -104,7 +104,7 @@ public final class ClusterScheduler {
     public synchronized Fleet fleet() {
         if (fleet == null) {
             Fleet.Settings settings = new Fleet.Settings();
-            settings.storageBudget = config != null && config.isRegressionStorageBudget();
+            if (config != null) settings.storageWork.putAll(config.getRegressionStorageWork());
             fleet = new Fleet(settings);
         }
         return fleet;

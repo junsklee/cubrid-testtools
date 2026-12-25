@@ -79,7 +79,7 @@ public final class FleetRuleDriver {
                     break;
                 }
                 case "places": fleet.placesNow(w[1], d(w[2])); break;
-                case "slow": fleet.storageSlow(w[1], "1".equals(w[2])); break;
+                case "storage": fleet.settings.storageWork.put(w[1], d(w[2])); break;
                 case "away": away.add(w[1]); break;
                 case "here": away.remove(w[1]); break;
                 case "put": queue.started(Integer.parseInt(w[2]), w[3], d(w[1])); break;

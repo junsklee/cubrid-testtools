@@ -1147,19 +1147,25 @@ public class BuilderConfig {
     }
 
     /**
-     * regression_storage_budget (Builder, with regression_scheduling=fleet): on limits the work that all testers of one
-     * storage_name have there at once; the limit follows the storage's response time. true or false (default).
+     * regression_storage_work (Builder, with regression_scheduling=fleet): NAME:N[,NAME:N...], the work that all testers with this
+     * storage_name may have on their storage at once. N counts cases by the part of their time that waits for the storage; 45 is what
+     * a storage takes that serves about 40. A name that is not here has no limit. Empty by default; what is not NAME:N is left out.
      */
-    public boolean isRegressionStorageBudget() {
-        return Boolean.parseBoolean(properties.getProperty("regression_storage_budget", "false").trim());
-    }
-
-    /**
-     * regression_storage_slow_ms (Builder, with regression_storage_budget=true): a storage is slow while a small synced write takes
-     * this long, in ms, on half of its testers. 500 by default.
-     */
-    public int getRegressionStorageSlowMs() {
-        return intProperty("regression_storage_slow_ms", 500, 1, 3_600_000);
+    public Map<String, Double> getRegressionStorageWork() {
+        Map<String, Double> work = new HashMap<>();
+        for (String one : properties.getProperty("regression_storage_work", "").split(",")) {
+            int colon = one.lastIndexOf(':');
+            if (one.trim().isEmpty()) continue;
+            try {
+                double n = Double.parseDouble(one.substring(colon + 1).trim());
+                String name = colon < 0 ? "" : one.substring(0, colon).trim();
+                if (name.isEmpty() || !(n > 0)) throw new NumberFormatException(one);
+                work.put(name, n);
+            } catch (NumberFormatException e) {
+                java.util.logging.Logger.getLogger(BuilderConfig.class.getName()).warning("regression_storage_work: not NAME:NUMBER, left out: " + one.trim());
+            }
+        }
+        return work;
     }
 
     /**

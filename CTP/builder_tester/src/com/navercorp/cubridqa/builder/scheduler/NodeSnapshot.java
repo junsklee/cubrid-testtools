@@ -60,7 +60,6 @@ public class NodeSnapshot {
     private final String machineKind;
     private final int hostCpus;
     private final String storage;
-    private final long diskSyncMs;
 
     private NodeSnapshot(Builder builder) {
         this.nodeId = builder.nodeId;
@@ -95,7 +94,6 @@ public class NodeSnapshot {
         this.machineKind = builder.machineKind;
         this.hostCpus = builder.hostCpus;
         this.storage = builder.storage;
-        this.diskSyncMs = builder.diskSyncMs;
     }
 
     public static Builder builder() {
@@ -235,9 +233,6 @@ public class NodeSnapshot {
         if (disk != null && disk.optBoolean("slowForAlone", disk.optBoolean("slow"))) {   // an older tester has one limit
             builder.slowDisk(disk.optBoolean("holdsAlone") ? 1 : 2);
         }
-        if (disk != null) {
-            builder.diskSyncMs(disk.optLong("syncMs", -1));
-        }
         JSONObject host = json.optJSONObject("host");
         if (host != null) {
             builder.machine(host.optString("kind", ""), host.optInt("cpus", 0), host.optString("storage", ""));
@@ -277,11 +272,6 @@ public class NodeSnapshot {
     /** The storage the tester's work directory lies on (storage_name), when others use it too; else empty. */
     public String getStorage() {
         return storage;
-    }
-
-    /** How long a small synced write takes there now, in ms; negative: it does not say. */
-    public long getDiskSyncMs() {
-        return diskSyncMs;
     }
 
     public int getRunningTests() {
@@ -472,7 +462,6 @@ public class NodeSnapshot {
         private String machineKind = "";
         private int hostCpus = 0;
         private String storage = "";
-        private long diskSyncMs = -1;
 
         private Builder() {
         }
@@ -626,11 +615,6 @@ public class NodeSnapshot {
             this.machineKind = kind;
             this.hostCpus = cpus;
             this.storage = storage;
-            return this;
-        }
-
-        public Builder diskSyncMs(long val) {
-            this.diskSyncMs = val;
             return this;
         }
 

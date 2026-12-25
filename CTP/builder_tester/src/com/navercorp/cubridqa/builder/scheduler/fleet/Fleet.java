@@ -2,6 +2,7 @@ package com.navercorp.cubridqa.builder.scheduler.fleet;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,12 +35,12 @@ public final class Fleet {
         public int look = 1500;
         /** Seconds after its first case during which a tester of unknown speed gets no long ones on trust. */
         public double measureSeconds = 180;
-        /** Work of a storage at once at the start, at least, and the steps down (slow) and up (quick, and used up). */
-        public double storageStart = 45, storageFloor = 20, storageDown = 0.06, storageUp = 0.03;
+        /** By storage: the work it may have at once, as the sum of the parts of the running cases' time that wait for it. None: no limit. */
+        public final Map<String, Double> storageWork = new HashMap<>();
         /** Whether the suite's expected end also counts how long the CPUs need for all the computing. */
         public boolean cpuEnd = true;
-        /** The books of CPUs and memory, those of the storage, and the room kept for the case that decides the end: each can be left out. */
-        public boolean budgets = true, storageBudget = true, keepRoom = true;
+        /** All budgets, and the room kept for the case that decides the end: each can be left out. */
+        public boolean budgets = true, keepRoom = true;
     }
 
     /** What a tester is. Testers of one kind take the same time for a case. */
@@ -118,20 +119,8 @@ public final class Fleet {
         }
     }
 
-    /** What is known of a storage. */
-    static final class Storage {
-        double limit;
-        boolean slow;
-        double lastStep = Double.NEGATIVE_INFINITY;
-
-        Storage(double limit) {
-            this.limit = limit;
-        }
-    }
-
     public final Settings settings;
     final Map<String, Node> nodes = new LinkedHashMap<>();
-    final Map<String, Storage> storages = new LinkedHashMap<>();
     final List<FleetQueue> queues = new ArrayList<>();
 
     public Fleet(Settings settings) {
@@ -145,7 +134,6 @@ public final class Fleet {
         Node n = nodes.get(name);
         if (n == null) nodes.put(name, new Node(name, machine));
         else n.machine = machine;
-        if (!machine.storage.isEmpty()) storages.computeIfAbsent(machine.storage, k -> new Storage(settings.storageStart));
     }
 
     public Machine machine(String name) {
@@ -164,15 +152,8 @@ public final class Fleet {
         return n == null ? 0 : n.running.size();
     }
 
-    /** Whether the storage answers slowly now, as its testers measure it. */
-    public void storageSlow(String storage, boolean slow) {
-        Storage s = storages.get(storage);
-        if (s != null) s.slow = slow;
-    }
-
-    public double storageLimit(String storage) {
-        Storage s = storages.get(storage);
-        return s == null ? Double.POSITIVE_INFINITY : s.limit;
+    double storageLimit(String storage) {
+        return settings.storageWork.getOrDefault(storage, Double.POSITIVE_INFINITY);
     }
 
     /** The sum of the storage parts of what runs on it. */
@@ -182,17 +163,6 @@ public final class Fleet {
             if (n.machine.storage.equals(storage)) for (Running r : n.running) sum += r.storagePart;
         }
         return sum;
-    }
-
-    /** The limit follows the storage: down while it is slow; up while it is quick and the limit is what holds cases back. */
-    void stepStorages(double now) {
-        for (Map.Entry<String, Storage> e : storages.entrySet()) {
-            Storage s = e.getValue();
-            if (now - s.lastStep < 30) continue;
-            s.lastStep = now;
-            if (s.slow) s.limit = Math.max(settings.storageFloor, s.limit * (1 - settings.storageDown));
-            else if (storageInUse(e.getKey()) > .9 * s.limit) s.limit *= 1 + settings.storageUp;
-        }
     }
 
     // ------------------------------------------------------------------ memory

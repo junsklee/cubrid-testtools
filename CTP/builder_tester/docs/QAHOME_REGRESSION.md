@@ -331,9 +331,9 @@ that has no room for them while another one is idle.
   longest waiting case, and the running ones. A single tester gets the longest first, as far as its CPUs and its memory allow.
 - **How many at once.** Not a count but three budgets: the CPUs that the cases keep busy on average; the memory, as the sum of the
   averages and 1.5 times the root of the sum of the squares of what each may need above it (all of them never peak together);
-  and, with `regression_storage_budget=true`, the work of one storage, which several testers may share (`storage_name` in each
-  tester's configuration): its limit goes down while a small synced write takes `regression_storage_slow_ms` on half of its
-  testers, and up while it is quick. `maxPerTester` and the tester's slots stay upper limits. When the case that decides the end needs more
+  and, with `regression_storage_work=NAME:N`, the work of one storage, which several testers may share (`storage_name=NAME` in each
+  tester's configuration). N is a fixed number, a little above what the storage serves at once: 45 for one that serves about 40.
+  The time of a small synced write is no guide to it: over 16 full runs it did not go with how slow the cases were. `maxPerTester` and the tester's slots stay upper limits. When the case that decides the end needs more
   memory than any tester has free, one tester keeps the room for it.
 - **Start at once or refuse.** A case comes to the tester with `startWithinMs` (2,000). When it cannot start in that time, because
   the disk is busy or the memory guard holds new cases, the tester answers `rejected` with `noRoom`, what kept it. The case waits again and goes to

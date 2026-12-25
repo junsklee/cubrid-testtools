@@ -5211,7 +5211,7 @@ public class BuilderTask {
                     return testerLimits.quietLimit(node);
                 }
             }, caseProfile.view(CaseProfile.type(buildType), regression.options::knownMs), regression.options.maxPerTester,
-                config.getRegressionStorageSlowMs(), System::currentTimeMillis);
+                System::currentTimeMillis);
 
         cluster.useNodes(schedulerNodes);
         if (regression != null && regression.options.testerMaxTests > 0) {

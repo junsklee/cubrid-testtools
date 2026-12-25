@@ -1,5 +1,6 @@
 package com.navercorp.cubridqa.builder.test;
 
+import com.navercorp.cubridqa.builder.BuilderConfig;
 import com.navercorp.cubridqa.builder.scheduler.Assignment;
 import com.navercorp.cubridqa.builder.scheduler.NodeSnapshot;
 import com.navercorp.cubridqa.builder.scheduler.TestInstance;
@@ -8,6 +9,10 @@ import com.navercorp.cubridqa.builder.scheduler.fleet.Fleet;
 import com.navercorp.cubridqa.builder.scheduler.fleet.FleetCase;
 import com.navercorp.cubridqa.builder.scheduler.fleet.FleetScheduler;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -56,13 +61,14 @@ public class FleetSchedulerTest {
         }
     };
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws IOException {
         order();
         refused();
         lost();
         drained();
         testers();
         storage();
+        storageSetting();
         twoRequests();
         ruleFails();
         System.out.println("FleetSchedulerTest: " + checks + " checks passed");
@@ -165,7 +171,7 @@ public class FleetSchedulerTest {
         check(s.describeGroups().contains("a (not there)"), "the log says so: " + s.describeGroups());
         NOT_NOW.clear();
         check(s.assignNext().get().getTargetNodeId().equals("b") && s.assignNext().get().getTargetNodeId().equals("b") && !s.assignNext().isPresent(), "two places on the one that is there");
-        SAID.put("a", tester("a", "K", 2, "", -1));
+        SAID.put("a", tester("a", "K", 2, ""));
         check(s.assignNext().get().getTargetNodeId().equals("a"), "the other one is back");
         LIMIT.put("a", 1);
         check(!s.assignNext().isPresent(), "it is kept quiet: one at a time");
@@ -175,7 +181,7 @@ public class FleetSchedulerTest {
 
         // an older tester says less
         SAID.put("old", NodeSnapshot.builder().nodeId("old").status("healthy").maxConcurrentTests(1).cpuPct(800).memMb(16000).build());
-        s = new FleetScheduler(new Fleet(new Fleet.Settings()), Arrays.asList("old", "b"), TESTERS, TIMES, 0, 500, () -> ms);
+        s = new FleetScheduler(new Fleet(new Fleet.Settings()), Arrays.asList("old", "b"), TESTERS, TIMES, 0, () -> ms);
         s.offer(tests(90, 80));
         check(s.assignNext().isPresent() && s.describeGroups().contains("old (old, 1 places"), "it is one of its own kind: " + s.describeGroups());
         s.close();
@@ -194,7 +200,7 @@ public class FleetSchedulerTest {
                 return true;
             }
         };
-        s = new FleetScheduler(new Fleet(new Fleet.Settings()), Collections.singletonList("silent"), TESTERS, computing, 0, 500, () -> ms);
+        s = new FleetScheduler(new Fleet(new Fleet.Settings()), Collections.singletonList("silent"), TESTERS, computing, 0, () -> ms);
         s.offer(tests(90, 80, 70, 60));
         check(all(s) == 3, "all its places are used");
         s.close();
@@ -202,43 +208,52 @@ public class FleetSchedulerTest {
 
     private static void storage() {
         Fleet.Settings settings = new Fleet.Settings();
-        settings.storageStart = 10;
-        settings.storageFloor = 5;
+        settings.storageWork.put("disk", 10.0);
         Fleet fleet = new Fleet(settings);
-        for (String t : new String[] {"a", "b", "c"}) SAID.put(t, tester(t, "K", 100, "disk", 3));
-        FleetScheduler s = new FleetScheduler(fleet, Arrays.asList("a", "b", "c"), TESTERS, TIMES, 0, 500, () -> ms);
+        for (String t : new String[] {"a", "b", "c"}) SAID.put(t, tester(t, "K", 100, "disk"));
+        SAID.put("d", tester("d", "K", 7, "other"));
+        FleetScheduler s = new FleetScheduler(fleet, Arrays.asList("a", "b", "c", "d"), TESTERS, TIMES, 0, () -> ms);
         int[] long1 = new int[400];
         Arrays.fill(long1, 90);
         s.offer(tests(long1));
-        check(all(s) == 10, "ten at once on the storage of all three");
-        SAID.put("a", tester("a", "K", 100, "disk", 600));
-        ms += 31_000;
-        all(s);
-        check(fleet.storageLimit("disk") > 10, "slow on one of three: the storage is not slow: " + fleet.storageLimit("disk"));
-        SAID.put("b", tester("b", "K", 100, "disk", 600));
-        ms += 31_000;
-        double before = fleet.storageLimit("disk");
-        all(s);
-        check(fleet.storageLimit("disk") < before, "slow on two of three: fewer from now on: " + fleet.storageLimit("disk"));
-        SAID.put("b", tester("b", "K", 100, "disk", -1));
-        SAID.put("a", tester("a", "K", 100, "disk", -1));
+        check(all(s) == 17, "ten at once on the storage of three testers, and all places of the one whose storage has no limit");
         s.close();
-        check(fleet.running("a") + fleet.running("b") + fleet.running("c") == 0, "the request is over: nothing is left in the books");
+        check(fleet.running("a") + fleet.running("b") + fleet.running("c") + fleet.running("d") == 0, "the request is over: nothing is left in the books");
+    }
+
+    private static void storageSetting() throws IOException {
+        Map<String, Double> want = new HashMap<>();
+        check(storageSetting("").equals(want) && storageSetting("regression_storage_work=\n").equals(want), "no storage has a limit");
+        want.put("one", 45.0);
+        check(storageSetting("regression_storage_work=one:45\n").equals(want), "one storage");
+        want.put("the:second", 7.5);
+        check(storageSetting("regression_storage_work= one:45, the:second : 7.5 ,\n").equals(want), "two, the last colon counts");
+        check(storageSetting("regression_storage_work=one:45,the:second:7.5,three,four:,five:x,six:0,seven:-1,eight:NaN,:9, :9\n").equals(want), "what is no limit is left out");
+    }
+
+    private static Map<String, Double> storageSetting(String conf) throws IOException {
+        Path f = Files.createTempFile("fleet_scheduler_test", ".conf");
+        try {
+            Files.write(f, ("cubrid_src_dir=" + f + ".src\nshell_tc_dir=" + f.getParent() + "\n" + conf).getBytes(StandardCharsets.UTF_8));
+            return new BuilderConfig(f.toString()).getRegressionStorageWork();
+        } finally {
+            Files.delete(f);
+        }
     }
 
     private static void twoRequests() {
         Fleet fleet = new Fleet(new Fleet.Settings());
         SAID.clear();
-        SAID.put("a", tester("a", "K", 3, "", -1));
-        FleetScheduler suite = new FleetScheduler(fleet, Collections.singletonList("a"), TESTERS, TIMES, 0, 500, () -> ms);
-        FleetScheduler alone = new FleetScheduler(fleet, Collections.singletonList("a"), TESTERS, TIMES, 1, 500, () -> ms);
+        SAID.put("a", tester("a", "K", 3, ""));
+        FleetScheduler suite = new FleetScheduler(fleet, Collections.singletonList("a"), TESTERS, TIMES, 0, () -> ms);
+        FleetScheduler alone = new FleetScheduler(fleet, Collections.singletonList("a"), TESTERS, TIMES, 1, () -> ms);
         suite.offer(tests(90, 80, 70));
         alone.offer(tests(50, 40));
         suite.assignNext();
         suite.assignNext();
         check(alone.assignNext().isPresent(), "a repeat gets the place that is free");
         check(!suite.assignNext().isPresent(), "the suite none: the two share the tester's places");
-        SAID.put("a", tester("a", "K", 5, "", -1));
+        SAID.put("a", tester("a", "K", 5, ""));
         check(!alone.assignNext().isPresent(), "one repeat at a time there, though there is room");
         check(suite.assignNext().isPresent(), "for the suite");
         alone.close();
@@ -265,7 +280,7 @@ public class FleetSchedulerTest {
                     return true;
                 }
             };
-            FleetScheduler s = new FleetScheduler(new Fleet(new Fleet.Settings()), Arrays.asList("a", "b", "gone"), TESTERS, nonsense, 1, 500, () -> ms);
+            FleetScheduler s = new FleetScheduler(new Fleet(new Fleet.Settings()), Arrays.asList("a", "b", "gone"), TESTERS, nonsense, 1, () -> ms);
             s.offer(tests(90, 80, 70));
             if (!fails) {
                 check(!s.assignNext().isPresent(), "it keeps all back");
@@ -279,7 +294,7 @@ public class FleetSchedulerTest {
                 ms += 180_000;
             }
             if (fails) {
-                FleetScheduler many = new FleetScheduler(new Fleet(new Fleet.Settings()), Arrays.asList("a", "b"), TESTERS, nonsense, 0, 500, () -> ms);
+                FleetScheduler many = new FleetScheduler(new Fleet(new Fleet.Settings()), Arrays.asList("a", "b"), TESTERS, nonsense, 0, () -> ms);
                 many.offer(tests(9, 8, 7, 6));
                 Set<String> on = new HashSet<>();
                 for (int i = 0; i < 2; i++) on.add(many.assignNext().get().getTargetNodeId());
@@ -319,12 +334,12 @@ public class FleetSchedulerTest {
         SAID.clear();
         NOT_NOW.clear();
         LIMIT.clear();
-        for (String t : testers) SAID.put(t, tester(t, "K", 2, "", -1));
-        return new FleetScheduler(new Fleet(new Fleet.Settings()), Arrays.asList(testers), TESTERS, TIMES, maxPerTester, 500, () -> ms);
+        for (String t : testers) SAID.put(t, tester(t, "K", 2, ""));
+        return new FleetScheduler(new Fleet(new Fleet.Settings()), Arrays.asList(testers), TESTERS, TIMES, maxPerTester, () -> ms);
     }
 
-    private static NodeSnapshot tester(String name, String kind, int places, String storage, long syncMs) {
-        return NodeSnapshot.builder().nodeId(name).status("healthy").maxConcurrentTests(places).cpuPct(800).memMb(16000).machine(kind, 8, storage).diskSyncMs(syncMs).build();
+    private static NodeSnapshot tester(String name, String kind, int places, String storage) {
+        return NodeSnapshot.builder().nodeId(name).status("healthy").maxConcurrentTests(places).cpuPct(800).memMb(16000).machine(kind, 8, storage).build();
     }
 
     private static List<TestInstance> tests(int... seconds) {

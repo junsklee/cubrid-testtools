@@ -219,7 +219,6 @@ public final class FleetQueue {
         for (Fleet.Node n : there) oneKind &= n.machine.kind.equals(there.get(0).machine.kind);
         learn(there, now);
         order(there, now);
-        fleet.stepStorages(now);
 
         double end = suiteEnd(there, now);
         keepRoom(there, now, end);
@@ -238,9 +237,8 @@ public final class FleetQueue {
             freeSeen[a] = seen(n);
             inUse[a] = n.cpusInUse();
             known[a] = known(n, now);
-            boolean budget = set.budgets && set.storageBudget && !n.machine.storage.isEmpty();
-            limit[a] = budget ? fleet.storageLimit(n.machine.storage) : Double.POSITIVE_INFINITY;
-            used[a] = budget ? fleet.storageInUse(n.machine.storage) : 0;
+            limit[a] = fleet.storageLimit(n.machine.storage);
+            used[a] = limit[a] < Double.POSITIVE_INFINITY ? fleet.storageInUse(n.machine.storage) : 0;
         }
         List<Fleet.Node> full = new ArrayList<>(there);
         full.removeAll(free);
@@ -385,7 +383,7 @@ public final class FleetQueue {
         }
         double end = Math.max(Math.max(work / places, longest), runs);
         if (fleet.settings.budgets && fleet.settings.cpuEnd) end = Math.max(end, computing / cpus);
-        if (fleet.settings.budgets && fleet.settings.storageBudget) {
+        if (fleet.settings.budgets) {
             for (Map.Entry<String, Double> s : stored.entrySet()) {
                 end = Math.max(end, storageWork * s.getValue() / places / fleet.storageLimit(s.getKey()));
             }
