@@ -7,6 +7,7 @@ import com.navercorp.cubridqa.builder.scheduler.TestInstance;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -14,6 +15,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
@@ -25,6 +28,8 @@ public final class FleetScheduler extends SchedulerService {
     private static final Logger LOG = Logger.getLogger(FleetScheduler.class.getName());
     /** A tester that refused a case gets none for so long, unless one of its cases ends before. */
     static final long REFUSED_MS = 10_000;
+    /** Less than the time after which SmartDispatch gives cases up that nobody takes. */
+    static final long STUCK_MS = 180_000;
 
     /** What the Builder knows of the testers now. */
     public interface Testers {
@@ -53,6 +58,10 @@ public final class FleetScheduler extends SchedulerService {
     private final Map<Integer, String> where = new HashMap<>(), said = new HashMap<>();
     private final Map<String, Long> refusedUntil = new HashMap<>();
     private final Map<String, Integer> refusals = new TreeMap<>();
+    /** The rule failed once. */
+    private boolean plain;
+    /** Since when nothing of this request runs although a tester would take a case; negative: that is not so. */
+    private long idleSince = -1;
 
     /**
      * @param fleet         the books all requests of the Builder share
@@ -117,14 +126,53 @@ public final class FleetScheduler extends SchedulerService {
             if (queue == null || queue.waiting() == 0) return Optional.empty();
             Map<String, Boolean> healthy = refresh();
             long ms = clock.getAsLong();
-            FleetQueue.Choice c = queue.next(now(), t -> healthy.get(t) && refusedUntil.getOrDefault(t, 0L) <= ms && testers.takes(t));
+            Predicate<String> takes = t -> healthy.get(t) && refusedUntil.getOrDefault(t, 0L) <= ms && testers.takes(t);
+            FleetQueue.Choice c = null;
+            try {
+                if (!plain) c = queue.next(now(), takes);
+            } catch (RuntimeException e) {
+                LOG.log(Level.SEVERE, "The rule for who gets which case failed; the rest go to the testers one after the other", e);
+                plain = true;
+            }
+            if (c == null && !plain) stuck(takes, ms);
+            if (plain) c = plain(takes);
             if (c == null) return Optional.empty();
+            idleSince = -1;
             queue.started(c.id, c.tester, now());
             where.put(c.id, c.tester);
             Assignment a = new Assignment(cases.get(c.id), c.tester, c.seconds);
             a.setNote(String.format("expected %.0f s, the suite's end in %.1f min, %d wait", c.seconds, c.suiteEndsIn / 60, queue.waiting()));
             return Optional.of(a);
         }
+    }
+
+    /** The rule keeps every case back although a tester takes some and none of ours runs: it never does so for long. */
+    private void stuck(Predicate<String> takes, long ms) {
+        if (!where.isEmpty() || nodes.stream().noneMatch(takes)) {
+            idleSince = -1;
+        } else if (idleSince < 0) {
+            idleSince = ms;
+        } else if (ms - idleSince >= STUCK_MS) {
+            LOG.severe("The rule for who gets which case has started none for " + STUCK_MS / 1000 + " s; the rest go to the testers one after the other");
+            plain = true;
+        }
+    }
+
+    /** A mistake in the rule must not cost a run: the next case that waits, for the tester with the fewest of this request. */
+    private FleetQueue.Choice plain(Predicate<String> takes) {
+        String to = null;
+        for (String t : nodes) {
+            if (fleet.machine(t) == null || !takes.test(t) || maxPerTester > 0 && held(t) >= maxPerTester) continue;
+            if (to == null || held(t) < held(to)) to = t;
+        }
+        if (to == null) return null;
+        int id = 0;
+        while (!queue.waits(id)) id++;
+        return new FleetQueue.Choice(id, cases.get(id).getTestKey(), to, 0, 0);
+    }
+
+    private int held(String tester) {
+        return Collections.frequency(where.values(), tester);
     }
 
     @Override
@@ -231,7 +279,8 @@ public final class FleetScheduler extends SchedulerService {
             // an older tester does not say what it is: then it is one of its kind, and its CPUs are what it offers
             String kind = s.getMachineKind().isEmpty() ? node : s.getMachineKind();
             double cpus = s.getHostCpus() > 0 ? s.getHostCpus() : s.getCpuPct() / 100;
-            fleet.tester(node, new Fleet.Machine(kind, cpus, s.getMemMb(), places, s.getStorage()));
+            // what it does not say is no limit here; it refuses by itself what is too much
+            fleet.tester(node, new Fleet.Machine(kind, cpus > 0 ? cpus : 4 * places, s.getMemMb() > 0 ? s.getMemMb() : Double.MAX_VALUE, places, s.getStorage()));
             fleet.placesNow(node, testers.limit(node));
             if (!s.getStorage().isEmpty() && s.getDiskSyncMs() >= 0) writes.computeIfAbsent(s.getStorage(), k -> new ArrayList<>()).add(s.getDiskSyncMs());
         }

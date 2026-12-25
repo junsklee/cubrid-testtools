@@ -64,6 +64,7 @@ public class FleetSchedulerTest {
         testers();
         storage();
         twoRequests();
+        ruleFails();
         System.out.println("FleetSchedulerTest: " + checks + " checks passed");
     }
 
@@ -178,6 +179,13 @@ public class FleetSchedulerTest {
         s.offer(tests(90, 80));
         check(s.assignNext().isPresent() && s.describeGroups().contains("old (old, 1 places"), "it is one of its own kind: " + s.describeGroups());
         s.close();
+
+        // one that says neither CPUs nor memory refuses by itself what is too much
+        SAID.put("silent", NodeSnapshot.builder().nodeId("silent").status("healthy").maxConcurrentTests(3).build());
+        s = new FleetScheduler(new Fleet(new Fleet.Settings()), Collections.singletonList("silent"), TESTERS, TIMES, 0, 500, () -> ms);
+        s.offer(tests(90, 80, 70, 60));
+        check(all(s) == 3, "all its places are used");
+        s.close();
     }
 
     private static void storage() {
@@ -223,6 +231,59 @@ public class FleetSchedulerTest {
         check(suite.assignNext().isPresent(), "for the suite");
         alone.close();
         suite.close();
+    }
+
+    /** The rule fails, or keeps everything back: each case still goes to a tester once, and comes back when it is refused. */
+    private static void ruleFails() {
+        for (boolean fails : new boolean[] {true, false}) {
+            scheduler(0, "a", "b");
+            boolean[] now = new boolean[1];
+            CaseTimes nonsense = new CaseTimes() {
+                @Override
+                public FleetCase on(String kind, String test) {
+                    if (fails && !now[0]) {
+                        now[0] = true;
+                        throw new IllegalStateException("a mistake");
+                    }
+                    return new FleetCase(Double.NaN, .1, 100, 100, 0, true);
+                }
+
+                @Override
+                public boolean knows(String kind) {
+                    return true;
+                }
+            };
+            FleetScheduler s = new FleetScheduler(new Fleet(new Fleet.Settings()), Arrays.asList("a", "b", "gone"), TESTERS, nonsense, 1, 500, () -> ms);
+            s.offer(tests(90, 80, 70));
+            if (!fails) {
+                check(!s.assignNext().isPresent(), "it keeps all back");
+                ms += 179_000;
+                check(!s.assignNext().isPresent(), "for a while");
+                NOT_NOW.addAll(Arrays.asList("a", "b"));
+                ms += 60_000;
+                check(!s.assignNext().isPresent(), "and nobody takes one");
+                NOT_NOW.clear();
+                check(!s.assignNext().isPresent(), "that time does not count");
+                ms += 180_000;
+            }
+            Assignment one = s.assignNext().get(), two = s.assignNext().get();
+            check(!one.getTargetNodeId().equals(two.getTargetNodeId()) && !s.assignNext().isPresent(), "one on each, as the request asks");
+            s.refused(one.getTest(), "full");
+            s.finished(one.getTest());
+            check(!s.assignNext().isPresent(), "the tester that refused is left alone for a while");
+            s.over(two.getTest());
+            s.finished(two.getTest());
+            Set<String> went = new HashSet<>();
+            for (int i = 0; i < 2; i++) {
+                Assignment a = s.assignNext().get();
+                check(a.getTargetNodeId().equals(two.getTargetNodeId()), "the other one goes on");
+                went.add(a.getTestKey());
+                s.over(a.getTest());
+                s.finished(a.getTest());
+            }
+            check(!s.hasPending() && went.contains(one.getTestKey()) && went.size() == 2 && !went.contains(two.getTestKey()), "each has its run: " + went);
+            s.close();
+        }
     }
 
     // ------------------------------------------------------------------

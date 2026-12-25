@@ -343,6 +343,8 @@ that has no room for them while another one is idle.
 - **Learning.** During a run the Builder compares what cases took with what it expected, per tester, apart for cases that compute and cases that wait. A
   tester that is slower than its kind gets less from then on. One of a kind nobody has measured gets only cases it has time for even
   if it were four times slower, until it has run cases for three minutes; when nobody is known, all begin with the shortest cases.
+- **When the rule itself fails** (an error in it, or no case started for three minutes although a tester takes some and none of the request runs), the
+  request's other cases go to the testers one after the other, and the Builder's log has a `SEVERE` line that begins with "The rule for who gets which case".
 - **In the log:** `Assignment ...: expected 220 s, the suite's end in 31.5 min, 812 wait`, one line per refusal, and their number per tester at the end.
 
 **The profile** (`regression_profile_file`, one compressed JSON file of the Builder, about 0.4 MB) has for each build type, case and kind of
