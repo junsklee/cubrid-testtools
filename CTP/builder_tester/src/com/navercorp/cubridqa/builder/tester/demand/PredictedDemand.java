@@ -282,6 +282,24 @@ public class PredictedDemand {
                 confidenceMem, confidenceIo, confidenceNet, confidenceIops, less, hasExplicitPrediction);
     }
 
+    /**
+     * This demand with at most {@code millicores} of CPU, in the total and in every phase; the rest stays as it is. A case that
+     * gets less CPU than it could use is slower, nothing else: unlike memory it need not wait for all of it.
+     */
+    public PredictedDemand withCpuAtMost(int millicores) {
+        boolean less = cpuMillicores > millicores;
+        List<Phase> capped = new ArrayList<>();
+        for (Phase ph : phases) {
+            less |= ph.cpuMillicores > millicores;
+            capped.add(new Phase(ph.name, ph.durationMs, Math.min(ph.cpuMillicores, millicores), ph.memBytes,
+                    ph.ioBytesPerSec, ph.ioReadBytesPerSec, ph.ioWriteBytesPerSec, ph.iops, ph.netBytesPerSec));
+        }
+        if (!less) return this;
+        return new PredictedDemand(durationMs, Math.min(cpuMillicores, millicores), memBytes, ioBytesPerSec,
+                ioReadBytesPerSec, ioWriteBytesPerSec, iops, netBytesPerSec, confidence, confidenceCpu,
+                confidenceMem, confidenceIo, confidenceNet, confidenceIops, capped, hasExplicitPrediction);
+    }
+
     public long getDurationMs() {
         return durationMs;
     }

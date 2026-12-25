@@ -30,6 +30,12 @@ public final class RegressionHealth {
      * less than this between two samples, half a second apart. Not more: Docker's directory may lie on a small file system.
      */
     private static final long ROOM_MB = 10 * 1024;
+    /**
+     * CUBRID refuses a volume larger than the free space before it writes a byte, in these words; cases add volumes of
+     * 20 GB (bug_bts_9521_1, cbrd_25414). No case gets this refusal on purpose.
+     */
+    private static final String REFUSED = "due to insufficient space";
+    private static final long REFUSED_ROOM_MB = 40 * 1024;
 
     /** Looked up once: finding the filesystem of a path reads /proc/mounts, asking a known one is one statvfs. */
     private final Map<Path, FileStore> stores = new LinkedHashMap<>();
@@ -190,7 +196,7 @@ public final class RegressionHealth {
     /** Why a case that met a full disk says nothing about the product, or null; lines: what diskFullLine found, or null. */
     static String diskFullFault(long diskFreeMinMb, String... lines) {
         for (String line : lines) {
-            if (line != null && diskFreeMinMb >= 0 && diskFreeMinMb < ROOM_MB) {
+            if (line != null && diskFreeMinMb >= 0 && diskFreeMinMb < (line.contains(REFUSED) ? REFUSED_ROOM_MB : ROOM_MB)) {
                 return "the disk was full while the case ran: " + line + " (least free space seen " + diskFreeMinMb + " MB)";
             }
         }

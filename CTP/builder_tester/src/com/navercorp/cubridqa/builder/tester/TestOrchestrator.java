@@ -270,8 +270,10 @@ public class TestOrchestrator {
         boolean heavyTest = isHeavyTest(predictedDemand);   // classified on the prediction, as before
         final boolean regressionCase = request.has(RegressionOptions.FIELD);
         final boolean aloneCase = regressionCase && request.getJSONObject(RegressionOptions.FIELD).optBoolean("alone");
-        final PredictedDemand demand = admissionDemand(statsKey(request, testKey), predictedDemand, testLogger)
+        final PredictedDemand booked = admissionDemand(statsKey(request, testKey), predictedDemand, testLogger)
             .withCpuAndMemoryAt(bookedPercent(regressionCase, aloneCase, memoryEviction, config));
+        final PredictedDemand demand = !regressionCase || aloneCase || nodeCapacity == null ? booked
+            : booked.withCpuAtMost(AdmissionFit.suiteCpuShare(nodeCapacity.getCpuMillicores() * config.getSchedulingOvercommitCpu(), config.getMaxConcurrentTests()));
         
         // Use timeout from request if available, otherwise default to 24 hours
         long reqTimeoutSec = request.optLong("timeout", 0);

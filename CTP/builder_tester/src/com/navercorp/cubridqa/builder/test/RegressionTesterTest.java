@@ -1240,6 +1240,10 @@ public class RegressionTesterTest {
             RegressionAnswer a = ran("x-1 : NOK\n" + text + "\nx-2 : OK\n");
             a.diskFreeMinMb = 10_000;
             check(a.fault().equals("the disk was full while the case ran: " + text + " (least free space seen 10000 MB)"), a.fault());
+            a.diskFreeMinMb = 15 * 1024;   // room for what cases write, but not for a volume of 20 GB, which CUBRID then refuses
+            check(text.contains("due to") ? a.fault().endsWith("(least free space seen 15360 MB)") : a.fault() == null, text + ": " + a.fault());
+            a.diskFreeMinMb = 41 * 1024;
+            check(a.fault() == null, "room for everything: " + a.fault());
         }
         StringBuilder words = new StringBuilder();
         while (words.length() < 20_000) words.append("there is space left, and more ");

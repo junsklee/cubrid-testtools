@@ -55,8 +55,42 @@ public class BuildIdentityTest {
         check(!n1.equals(n2), "two builds of a commit cache to different files");
         check("cubrid_abc1234.tar.gz".equals(BuildCache.localFileName(new URL("http://h:8089/download/build/cubrid_abc1234.tar.gz"))),
             "legacy URL keeps its file name");
+        oldPackages();
 
         System.out.println("\n=== All BuildIdentityTest tests passed! ===");
+    }
+
+    /** The tester keeps the ten packages used last, whatever kind they are; nothing deleted the daily builds (74 of them, 23 GB, on one tester). */
+    private static void oldPackages() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("packages");
+        long hour = 3_600_000L, now = System.currentTimeMillis();
+        String[] names = new String[16];
+        for (int i = 0; i < names.length; i++) {
+            names[i] = i % 4 == 0 ? "CUBRID-11.5.0.37" + (10 + i) + "-61f306a-Linux.x86_64-debug.tar.gz" : i % 4 == 1 ? "CUBRID-10.2.19.90" + (10 + i) + "-0a1b2c3-Linux.x86_64.tar.gz"
+                : i % 4 == 2 ? "build_abc1234_17000000000" + (10 + i) + "__cubrid_abc1234.tar.gz" : "cubrid_abc12" + (10 + i) + ".tar.gz";
+            for (String name : new String[] {names[i], names[i] + ".meta.json"}) {
+                java.nio.file.Files.write(dir.resolve(name), new byte[] {1});
+                java.nio.file.Files.setLastModifiedTime(dir.resolve(name), java.nio.file.attribute.FileTime.fromMillis(now - (i + 1) * hour));
+            }
+        }
+        for (String other : new String[] {"CUBRID-notes.tar.gz", "tester.conf", "results.tar.gz"}) {
+            java.nio.file.Files.write(dir.resolve(other), new byte[] {1});
+            java.nio.file.Files.setLastModifiedTime(dir.resolve(other), java.nio.file.attribute.FileTime.fromMillis(now - 900 * hour));
+        }
+        new BuildCache(dir).cleanOld();
+        for (int i = 0; i < names.length; i++) {
+            boolean kept = java.nio.file.Files.exists(dir.resolve(names[i])), meta = java.nio.file.Files.exists(dir.resolve(names[i] + ".meta.json"));
+            if (kept != i < 10 || meta != kept) check(false, names[i] + ", used " + (i + 1) + " hours ago: " + kept + " " + meta);
+        }
+        for (String other : new String[] {"CUBRID-notes.tar.gz", "tester.conf", "results.tar.gz"}) check(java.nio.file.Files.exists(dir.resolve(other)), other + " is no package and stays");
+        for (int i = 0; i < names.length; i++) java.nio.file.Files.setLastModifiedTime(java.nio.file.Files.write(dir.resolve(names[i]), new byte[] {1}), java.nio.file.attribute.FileTime.fromMillis(now - i * 60_000L));
+        new BuildCache(dir).cleanOld();
+        for (String name : names) if (!java.nio.file.Files.exists(dir.resolve(name))) check(false, name + " was used less than two hours ago");
+        check(true, "the ten packages used last stay, and all of the last two hours");
+        try (java.util.stream.Stream<java.nio.file.Path> all = java.nio.file.Files.list(dir)) {
+            for (java.nio.file.Path f : (Iterable<java.nio.file.Path>) all::iterator) java.nio.file.Files.delete(f);
+        }
+        java.nio.file.Files.delete(dir);
     }
 
     private static void check(boolean condition, String label) {

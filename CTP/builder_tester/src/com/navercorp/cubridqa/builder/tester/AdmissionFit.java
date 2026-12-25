@@ -55,11 +55,23 @@ public final class AdmissionFit {
         return reqMemMb + Math.max(reqMemMb * (0.20 + 0.50 * (1.0 - conf)), 100.0);
     }
 
+    private static final double BASE_CPU = 0.10, UNSURE = 0.50;
+
+    /**
+     * The most CPU (millicores) that a case of a suite counts in the books: its part of the machine when all places are taken, less
+     * the largest margin that {@link #fits} asks for a newcomer. So the CPU books never hold such a case back while a place is free.
+     * The expected CPU comes from peaks on another machine: with 16 cores there, a case "needed" 6 to 15 of the 12 cores in the books
+     * of a tester with 8, and nine cases waited behind it while two ran.
+     */
+    public static int suiteCpuShare(double effectiveCpuMillicores, int places) {
+        return (int) (effectiveCpuMillicores / Math.max(1, places) / (1.0 + BASE_CPU + UNSURE));
+    }
+
     /** Whether a test of this demand fits the room (the bookkeeping only; no circuit breaker, no slots). */
     public static boolean fits(Room free, PredictedDemand pd) {
-        final double baseCpu = 0.10, baseIoRead = 0.35, baseIoWrite = 0.35;
+        final double baseCpu = BASE_CPU, baseIoRead = 0.35, baseIoWrite = 0.35;
         final double baseNet = 0.25, baseIops = 0.25;
-        final double k = 0.50; // Confidence factor
+        final double k = UNSURE; // Confidence factor
         double conf = Math.max(0.0, Math.min(1.0, pd.getConfidence()));
         double mCpu = baseCpu + k * (1.0 - conf);
         double mIoRead = baseIoRead + k * (1.0 - conf);

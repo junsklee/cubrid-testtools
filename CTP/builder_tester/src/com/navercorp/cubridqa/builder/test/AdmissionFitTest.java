@@ -22,6 +22,7 @@ public class AdmissionFitTest {
         sameAsBefore();
         countOnFunc45();
         suiteCases();
+        suiteCpu();
         System.out.println("=== All AdmissionFitTest tests passed! ===");
     }
 
@@ -129,6 +130,35 @@ public class AdmissionFitTest {
         assert TestOrchestrator.bookedPercent(true, false, null, config) == 100 && TestOrchestrator.bookedPercent(true, false, logs, config) == 100
             : "nothing would stop a case when memory gets short";
         System.out.println("  PASS");
+    }
+
+    /** 25 December 2026, 16:36: testers with 8 cores ran 2 of 12 cases; the CPU peaks come from func45's 16 cores (bug_bts_10238: 118% on average, 1040% at most). */
+    private static void suiteCpu() {
+        System.out.println("Test: the CPU books never hold back a case of a suite while a place is free");
+        double cpu = 8_000 * 1.5;
+        for (int places : new int[] {1, 8, 12, 16}) {
+            int share = AdmissionFit.suiteCpuShare(cpu, places);
+            for (double confidence : new double[] {0, 0.18, 1}) {
+                PredictedDemand peaky = demand(1034, 506, confidence).withCpuAndMemoryAt(75), booked = peaky.withCpuAtMost(share);
+                assert booked.getMemBytes() == peaky.getMemBytes() && booked.getDurationMs() == peaky.getDurationMs();
+                assert AdmissionFit.fits(cpuRoom(cpu - (places - 1) * share), booked) : places + " places, confidence " + confidence;
+            }
+        }
+        int share = AdmissionFit.suiteCpuShare(cpu, 12);
+        assert share == 625 : "" + share;
+        PredictedDemand peaky = demand(1034, 506, 0.18).withCpuAndMemoryAt(75);
+        assert !AdmissionFit.fits(cpuRoom(cpu - 11 * share), peaky) : "today: it waits for 5.7 free cores, and everything waits behind it";
+        PredictedDemand small = demand(400, 40, 0.18);
+        assert small.withCpuAtMost(share) == small : "a case that expects less counts what it expects";
+        PredictedDemand phases = PredictedDemand.fromRequest(new JSONObject().put("predicted", new JSONObject().put("cpuPct", 50)
+            .put("phases", new org.json.JSONArray().put(new JSONObject().put("name", "run").put("memBytes", 1000L).put("cpuMillicores", 9000)))), null)
+            .withCpuAtMost(share);
+        assert phases.getPhases().get(0).cpuMillicores == 625 && phases.getPhases().get(0).memBytes == 1000 && phases.getCpuMillicores() == 500;
+        System.out.println("  PASS");
+    }
+
+    private static AdmissionFit.Room cpuRoom(double freeCpu) {
+        return new AdmissionFit.Room(freeCpu, 100_000, 5000, 5000, 50_000, 1000, 750, 750);
     }
 
     private static AdmissionFit.Room room(PredictedDemand of, int tests, int percent) {

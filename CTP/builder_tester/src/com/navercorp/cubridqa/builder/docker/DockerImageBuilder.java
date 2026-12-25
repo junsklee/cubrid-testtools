@@ -389,6 +389,7 @@ public class DockerImageBuilder {
         script.append("cleanup_snapshots() {\n");
         script.append("  [[ -n \"${CONF_SNAPSHOT:-}\" && -d \"$CONF_SNAPSHOT\" ]] && rm -rf \"$CONF_SNAPSHOT\"\n");
         script.append("  [[ -n \"${DB_SNAPSHOT:-}\" && -d \"$DB_SNAPSHOT\" ]] && rm -rf \"$DB_SNAPSHOT\"\n");
+        script.append("  return 0\n");   // it is the EXIT trap: a package without "databases" (10.2, 11.0) has no DB_SNAPSHOT, and the test above would be the script's exit code
         script.append("}\n");
         script.append("ensure_sample_databases() {\n");
         script.append("  mkdir -p /opt/cubrid/databases\n");

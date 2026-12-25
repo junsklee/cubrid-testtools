@@ -472,7 +472,8 @@ public class BuildCache {
     private static final int KEEP_PACKAGES = 10;
     private static final long IN_USE_GRACE_MS = 2L * 60 * 60 * 1000;
     private static final java.util.regex.Pattern PACKAGE_NAME =
-        java.util.regex.Pattern.compile("(build_[A-Za-z0-9_.-]+__)?cubrid_[0-9a-f]+\\.tar\\.gz|build_[0-9]+\\.tar\\.gz");
+        java.util.regex.Pattern.compile("(build_[A-Za-z0-9_.-]+__)?cubrid_[0-9a-f]+\\.tar\\.gz|build_[0-9]+\\.tar\\.gz"
+            + "|CUBRID-[0-9][A-Za-z0-9_.-]*\\.tar\\.gz");   // the daily builds: two a night for the regression
 
     private static Path touch(Path pkg) {
         LAST_USED.put(pkg.toAbsolutePath().normalize(), System.currentTimeMillis());
@@ -485,7 +486,7 @@ public class BuildCache {
      * them, so they were never evicted), and a package used within the last 2 hours is never
      * deleted: a test that just received it may still be copying it or building an image.
      */
-    private synchronized void cleanOld() {
+    public synchronized void cleanOld() {
         List<Path> packages = new ArrayList<>();
         try (java.util.stream.Stream<Path> files = Files.list(workDir)) {
             files.filter(f -> PACKAGE_NAME.matcher(f.getFileName().toString()).matches()).forEach(packages::add);
