@@ -201,6 +201,9 @@ public class RunnerRandomTest {
             builder.tells = free.nextInt(2) == 0;
             builder.lastMs = 100L * free.nextInt(4);
             if (builder.tells && timing.stuckMs == 400) timing.stuckMs += builder.lastMs;
+            // every case says it took a second: so all failed ones go early, or none
+            timing.aloneEarlyMs = random("early").nextInt(2) == 0 ? 0 : 1_000;
+            builder.mayBeEarly = timing.aloneEarlyMs > 0;
             Random disks = random("disks");
             boolean slow = disks.nextInt(3) == 0;
             if (slow) {
@@ -209,7 +212,7 @@ public class RunnerRandomTest {
                 builder.disks = n -> new JSONObject[] {disk(1, n / spell), disk(2, n / spell)};
             }
             story.append("plan ").append(builder.plan).append(", ").append(repeats).append(" repeats").append(aloneTimeouts ? ", also of timeouts" : "").append(", limit ").append(timing.infraWaitMs).append(" ms, for runs alone ").append(timing.aloneBudgetMs)
-                .append(builder.aloneHangs ? " ms, and they hang" : " ms").append(builder.tells ? ", free testers known, the suite's last case " + builder.lastMs + " ms longer" : "").append(builder.coresHidden ? ", cores hidden" : "")
+                .append(builder.aloneHangs ? " ms, and they hang" : " ms").append(builder.tells ? ", free testers known, the suite's last case " + builder.lastMs + " ms longer" : "").append(builder.coresHidden ? ", cores hidden" : "").append(timing.aloneEarlyMs > 0 ? ", failed cases early" : "")
                 .append(slow ? ", slow disks, waited for " + timing.slowDiskWaitMs + " ms" : "");
         }
 

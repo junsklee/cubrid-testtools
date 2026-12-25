@@ -53,6 +53,8 @@ public class QahomeRunnerTest {
             repeats();
             besideTheSuite();
             besideAndKilled();
+            longOnesEarly();
+            longOnesEarlyAndKilled();
             images();
             nothingChecked();
             crashes();
@@ -149,6 +151,8 @@ public class QahomeRunnerTest {
         volatile long caseMs = 2;
         /** A case "killer..." takes this long and ends in a system fault, every time. */
         volatile long killerMs = 2;
+        /** A case that runs alone takes so much longer. */
+        volatile long aloneMs;
         /** An alone request goes on until it is cancelled. */
         volatile boolean aloneHangs;
         /** Every tester of a request runs one of its cases at a time, and /results says how many wait and what each tester has. */
@@ -161,6 +165,12 @@ public class QahomeRunnerTest {
         final Map<String, String> early = Collections.synchronizedMap(new java.util.LinkedHashMap<>());
         /** Cases that began beside another one on their tester although one of the two ran alone; not those of cancelled requests. */
         final List<String> notAlone = Collections.synchronizedList(new ArrayList<>());
+        /** With it: the cases of the requests to run alone that came while the suite still had cases for every tester, with their tester. */
+        final List<String> whileSuiteWaits = Collections.synchronizedList(new ArrayList<>());
+        /** The runner has aloneEarlyMs. */
+        volatile boolean mayBeEarly;
+        /** How long a case says it took, in ms, instead of 1000. */
+        final Map<String, Long> elapse = new ConcurrentHashMap<>();
         private final Map<String, List<Req>> onTester = new HashMap<>();
         /** The answer for a HEAD of the package, and a refusal of the plan (HTTP 400), or null. */
         volatile int packageCode = 200;
@@ -190,6 +200,8 @@ public class QahomeRunnerTest {
             String fails;
             boolean hangs;
             boolean capture;
+            /** It runs alone, but came while the suite was under way, and the runner may do that: a few cases of the suite run beside it. */
+            boolean early;
             private volatile boolean interrupted;
             private volatile boolean left;
             private int begun;
@@ -211,6 +223,10 @@ public class QahomeRunnerTest {
                 return tests.size() - sent + on;
             }
 
+            synchronized boolean waits() {
+                return "running".equals(state) && !cancel && sent < tests.size();
+            }
+
             /** The next case for a tester, or null. */
             private synchronized String next(String tester) {
                 while (begun < tests.size()) {
@@ -229,7 +245,7 @@ public class QahomeRunnerTest {
             private void begins(String t, String tester) {
                 synchronized (onTester) {
                     List<Req> there = onTester.computeIfAbsent(tester, k -> new ArrayList<>());
-                    for (Req o : there) if ((o.alone || alone) && !o.cancel && !cancel) notAlone.add(name(t) + " of " + id + " beside " + o.id + " on " + tester);
+                    for (Req o : there) if ((o.alone && !o.early || alone && !early || o.alone && alone) && !o.cancel && !cancel) notAlone.add(name(t) + " of " + id + " beside " + o.id + " on " + tester);
                     there.add(this);
                 }
             }
@@ -269,7 +285,7 @@ public class QahomeRunnerTest {
                     for (String t; !cancel && fails == null && !interrupted && (t = next(node)) != null; ) {
                         begins(t, node);
                         try {
-                            Thread.sleep(name(t).startsWith("killer") ? killerMs : caseMs);
+                            Thread.sleep((name(t).startsWith("killer") ? killerMs : caseMs) + (alone ? aloneMs : 0));
                             boolean last = tells && !alone && t.equals(tests.get(tests.size() - 1));
                             if (last) Thread.sleep(lastMs);
                             while (last && "req_1".equals(id) && !cancel && !lastEnds.getAsBoolean()) Thread.sleep(2);
@@ -365,6 +381,7 @@ public class QahomeRunnerTest {
                 case "late": r = alone ? "14:23:34----/home/shell/late/cases--- time=20\n" : n + "-1 : NOK\n"; break;
                 default: break;
             }
+            if (elapse.containsKey(n)) seen.put("elapseMs", elapse.get(n));
             return new JSONObject().put("status", "x").put("passWithoutOk", r.contains("--- time=") ? true : null).put("regression", seen.put("result", r));
         }
 
@@ -424,6 +441,13 @@ public class QahomeRunnerTest {
                         for (int i = 0; i < b.getJSONArray("tests").length(); i++) tests.add(b.getJSONArray("tests").getString(i));
                         id = "req_" + ids.incrementAndGet();
                         Req r = new Req(id, tests, o.optInt("maxPerTester", 0) == 1, b.getJSONArray("workerIps"), o.optBoolean("quickDiskFirst"));
+                        for (Req other : requests.values()) {
+                            if (!r.alone || other.alone || !"running".equals(other.state)) continue;
+                            r.early = mayBeEarly;
+                            if (!tells || !other.waits()) continue;
+                            for (String t : tests) whileSuiteWaits.add(name(t) + "@" + String.join(",", r.nodes));
+                            for (Req two : requests.values()) if (two.alone && two != r && "running".equals(two.state)) notAlone.add(id + " came while " + two.id + " ran, and the suite waited");
+                        }
                         for (Req other : requests.values()) {
                             if ("req_1".equals(other.id) && "running".equals(other.state) && other.open() > 0) {
                                 early.put(id, (r.alone ? "ALONE " : "SUITE ") + String.join(",", r.nodes));
@@ -881,6 +905,139 @@ public class QahomeRunnerTest {
                 check(r.retryLog().equals(Arrays.asList("fail", "fail", "flaky_01", "flaky_02")), what + ": the failed runs: " + r.retryLog());
                 early(r, -1, what);
                 check(r.builder.executions.get() == 9, what + ": no case runs again because of it: " + r.builder.executions);
+            } finally {
+                r.stop();
+            }
+        }
+    }
+
+    /** Two testers with a suite that keeps both busy for a second; two failed cases of it take minutes, one a second. */
+    private static Run longOnes(String msg, Properties p) throws Exception {
+        Run r = new Run(msg, p);
+        r.builder.tells = true;
+        r.builder.caseMs = 20;
+        r.builder.plan.clear();
+        r.builder.plan.addAll(Arrays.asList("flaky_01", "fail", "flaky_02", "slow"));
+        for (int i = 10; i < 80; i++) r.builder.plan.add("pass_" + i);
+        r.builder.elapse.put("flaky_01", 200_000L);
+        r.builder.elapse.put("fail", 900_000L);
+        r.builder.elapse.put("slow", 3_600_000L);
+        r.timing.aloneEarlyMs = r.cfg.aloneEarlyMinutes * 60_000L;
+        r.builder.mayBeEarly = true;
+        return r;
+    }
+
+    private static void longOnesDone(Run r, QahomeRunner.Outcome o, String what) throws Exception {
+        Map<String, String> rows = new TreeMap<>(r.items());
+        check(o == QahomeRunner.Outcome.IMPORTED && "NOK/2/N/N".equals(rows.remove("fail")) && "OK/1/N/N".equals(rows.remove("flaky_01"))
+            && "OK/1/N/N".equals(rows.remove("flaky_02")) && "NOK/0/Y/N".equals(rows.remove("slow")) && rows.size() == 72
+            && rows.entrySet().stream().allMatch(e -> !e.getKey().startsWith("pass") || e.getValue().equals("OK/0/N/N")), what + ": " + o + " " + rows + "\n" + r.log());
+        check(r.retryLog().equals(Arrays.asList("fail", "fail", "flaky_01", "flaky_02")), what + ": the failed runs: " + r.retryLog());
+        check(r.builder.notAlone.isEmpty(), what + ": two that run alone are never on one tester: " + r.builder.notAlone);
+    }
+
+    /** The long failed cases begin again while the suite has cases for every tester: one at a time, on one tester that takes few tests, and never for the last time. */
+    static void longOnesEarly() throws Exception {
+        Run r = longOnes("msg-early", new Properties());
+        r.builder.caseMs = 40;
+        r.builder.aloneMs = 300;   // longer than the runner waits for its result: it would have the time for a second one
+        try {
+            longOnesDone(r, r.go(), "early");
+            List<String> on = r.builder.whileSuiteWaits;
+            check(on.size() == 2 && on.toString().contains("fail@10.0.0.") && on.toString().contains("flaky_01@10.0.0.") && !on.toString().contains(","  + "10."),
+                "early: each long one once, on one tester: " + on + "\n" + r.log());
+            int runs = 0;
+            for (JSONObject b : r.builder.bodies) {
+                JSONObject g = b.getJSONObject("regression");
+                if (b.getJSONArray("tests").length() > 4) {
+                    check(!g.has("testerMaxTests"), "early: the suite's request keeps nobody else away: " + g);
+                } else {
+                    check(g.optInt("testerMaxTests") == 4 && g.optInt("maxPerTester") == 1, "early: a run alone as ever: " + g);
+                    runs += b.getJSONArray("tests").length();
+                }
+            }
+            check(runs == 4 && r.builder.executions.get() == 74 + 4, "early: four runs alone: " + runs + ", " + r.builder.executions);
+        } finally {
+            r.stop();
+        }
+        // it failed on this tester, so the other one gets it
+        Set<String> first = new java.util.HashSet<>();
+        for (int i = 0; i < 12 && first.size() < 2; i++) {
+            Run other = longOnes("msg-early-other" + i, new Properties());
+            Collections.swap(other.builder.plan, 0, i % 2);
+            try {
+                List<String> failedOn = Collections.synchronizedList(new ArrayList<>());
+                other.builder.entries = e -> {
+                    if (e.getString("test").equals(path("fail"))) failedOn.add(e.getString("node"));
+                    return e;
+                };
+                longOnesDone(other, other.go(), "early, other tester");
+                check(failedOn.size() == 3 && other.builder.whileSuiteWaits.contains("fail@" + failedOn.get(1)) && !failedOn.get(0).equals(failedOn.get(1)),
+                    "early, other tester: " + failedOn + " " + other.builder.whileSuiteWaits);
+                first.add(failedOn.get(0));
+            } finally {
+                other.stop();
+            }
+        }
+        check(first.size() == 2, "early, other tester: it failed on each once: " + first);
+        // the Builder's answers get lost, or the request itself: sent again under its key while the testers are as busy as before
+        for (boolean dropped : new boolean[] {true, false}) {
+            Run lost = longOnes("msg-early-lost-" + dropped, new Properties());
+            try {
+                lost.builder.onAccept = () -> {
+                    if (lost.builder.bodies.size() == 1) (dropped ? lost.builder.drop : lost.builder.loseAnswers).set(dropped ? 2 : 0);
+                    if (!dropped && lost.builder.bodies.size() == 2) lost.builder.loseAnswers.set(1);
+                };
+                longOnesDone(lost, lost.go(), "early, lost");
+                check(lost.builder.whileSuiteWaits.size() == 2 && lost.builder.executions.get() == 74 + 4, "early, lost: " + lost.builder.whileSuiteWaits
+                    + " " + lost.builder.executions + "\n" + lost.log());
+                check(lost.builder.bodies.size() > lost.builder.requests.size(), "early, lost: one was sent again: " + lost.builder.bodies.size());
+            } finally {
+                lost.stop();
+            }
+        }
+        // none: the setting says so; there is one tester; the disks are too slow for a run alone; a failure is repeated once only
+        for (String why : new String[] {"off", "one", "slow", "once", "never"}) {
+            Properties p = new Properties();
+            if (why.equals("off")) p.setProperty("alone_early_minutes", "0");
+            if (why.equals("one")) p.setProperty("testers", "10.0.0.1:8090");
+            if (why.equals("once")) p.setProperty("testcase_retry_num", "1");
+            if (why.equals("never")) p.setProperty("alone_budget_minutes", "0");
+            Run none = longOnes("msg-early-none-" + why, p);
+            try {
+                if (why.equals("slow")) {
+                    none.builder.disks = n -> new JSONObject[] {slowForAlone(840), slowForAlone(840)};
+                    none.timing.slowDiskWaitMs = 100;
+                }
+                QahomeRunner.Outcome o = none.go();
+                if (why.equals("once") || why.equals("never")) check(o == QahomeRunner.Outcome.IMPORTED && none.items().get("fail").startsWith("NOK/"), "early, none: " + none.items());
+                else longOnesDone(none, o, "early, " + why);
+                check(none.builder.whileSuiteWaits.isEmpty(), "early, " + why + ": all wait for the suite's end: " + none.builder.whileSuiteWaits);
+            } finally {
+                none.stop();
+            }
+        }
+    }
+
+    /** Killed before any event around the early runs and started again: the same rows, and no case runs once more because of it. */
+    static void longOnesEarlyAndKilled() throws Exception {
+        List<String> events = Files.readAllLines(new File(root, "state-msg-early/msg-early/run.jsonl").toPath());
+        int some = 0;
+        for (int n = 1; n <= events.size() + 1; n++) {
+            // each event but the results of the cases that pass, and some of those
+            if (n <= events.size() && events.get(n - 1).contains("/pass_") && events.get(n - 1).contains("\"entry\"") && some++ % 9 != 0) continue;
+            Run r = longOnes("msg-early-" + n, new Properties());
+            try {
+                r.timing.crashBeforeEvent = n;
+                try {
+                    r.go();
+                } catch (QahomeRunner.Crash c) {
+                    // the next start goes on
+                }
+                r.timing.crashBeforeEvent = 0;
+                String what = "early, killed before event " + n;
+                longOnesDone(r, r.go(), what);
+                check(r.builder.executions.get() == 74 + 4, what + ": no case runs again because of it: " + r.builder.executions);
             } finally {
                 r.stop();
             }

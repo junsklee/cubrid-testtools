@@ -40,7 +40,7 @@ public final class RunnerConfig {
         "runner_heap", "feedback_db_host", "feedback_db_port", "feedback_db_name", "feedback_db_user", "feedback_db_pwd",
         "feedback_notice_qahome_url", "owner_email", "qahome_os", "qahome_version", "exclude_macro", "exclude_file",
         "extra_excludes", "infra_max_tries", "testcase_retry_num", "alone_timeouts", "alone_budget_minutes", "infra_wait_minutes", "import_min_percent",
-        "tester_wait_minutes", "max_per_tester", "alone_max_per_tester", "alone_tester_max_tests", "rerun_max_per_tester",
+        "tester_wait_minutes", "max_per_tester", "alone_max_per_tester", "alone_tester_max_tests", "alone_early_minutes", "rerun_max_per_tester",
         "case_timeout_minutes", "case_timeout_factor", "scratch", "lease_minutes", "crash_full_archives", "core_exclude_file")));
 
     // ------------------------------------------------------------------ the message
@@ -73,6 +73,8 @@ public final class RunnerConfig {
     public final int aloneMaxPerTester;
     /** While failed cases run alone, tests at once on a tester, those of other requests included; 0: no limit. */
     public final int aloneTesterMaxTests;
+    /** A failed case that took at least so many minutes runs again while the suite still runs, unless that run would be its last; 0: none. */
+    public final int aloneEarlyMinutes;
     /** Re-runs from the failure page: cases at once on a tester, and never more than aloneTesterMaxTests. */
     public final int rerunMaxPerTester;
     /** How long the start waits for the testers that are not usable, when others are. */
@@ -139,6 +141,7 @@ public final class RunnerConfig {
         maxPerTester = num(p, "max_per_tester", 0, 0, 1000);
         aloneMaxPerTester = num(p, "alone_max_per_tester", 1, 1, 1000);
         aloneTesterMaxTests = num(p, "alone_tester_max_tests", 4, 0, 1000);
+        aloneEarlyMinutes = num(p, "alone_early_minutes", 2, 0, 24 * 60);
         rerunMaxPerTester = num(p, "rerun_max_per_tester", 4, 1, 1000);
         testerWaitMinutes = num(p, "tester_wait_minutes", 10, 0, 24 * 60);
         stateKeepDays = num(p, "state_keep_days", 14, 1, 3650);

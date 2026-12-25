@@ -252,6 +252,18 @@ public final class RunState {
         return best;
     }
 
+    /** Failed cases that took at least leastMs, the longest first. Only those that have another run after the next one, should that fail too. */
+    List<String> longFailed(long leastMs) {
+        List<String> out = toSubmit(Judge.Phase.ALONE);
+        out.removeIf(t -> !isLongFailed(t, leastMs));
+        out.sort(Comparator.comparingLong(t -> -cases.get(t).lastFailureMs));
+        return out;
+    }
+
+    boolean isLongFailed(String test, long leastMs) {
+        return cases.get(test).lastFailureMs >= leastMs && !judge.lastRunNext(cases.get(test));
+    }
+
     /**
      * The usable testers where none of these cases met a system fault. While the disks of all those are slow, the quick
      * ones too where the only fault was the disk's. All usable ones when that leaves none.

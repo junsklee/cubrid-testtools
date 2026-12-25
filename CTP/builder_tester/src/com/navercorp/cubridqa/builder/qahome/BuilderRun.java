@@ -18,6 +18,7 @@ import java.nio.file.StandardOpenOption;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -81,6 +82,8 @@ abstract class BuilderRun {
         public long infraWaitMs;
         /** The time for alone runs (alone_budget_minutes), while they run at the Builder. */
         public long aloneBudgetMs;
+        /** A failed case that took this long runs again while the suite does (alone_early_minutes); 0: none. */
+        public long aloneEarlyMs;
         /** How long, in all, cases that run again wait for a tester whose disk is not slow; then they run anyway. */
         public long slowDiskWaitMs = 30 * 60_000L;
         /** The first pause after a write that failed (it doubles up to a minute). */
@@ -102,6 +105,7 @@ abstract class BuilderRun {
             t.testerWaitMs = c.testerWaitMinutes * 60_000L;
             t.stuckMs = ((c.caseTimeoutFactor > 1 ? 2L : 1L) * c.caseTimeoutMinutes + 360) * 60_000L;   // RegressionOptions.readTimeoutMs and an hour
             t.aloneBudgetMs = c.aloneBudgetMinutes * 60_000L;
+            t.aloneEarlyMs = c.aloneEarlyMinutes * 60_000L;
             return t;
         }
     }
@@ -147,6 +151,8 @@ abstract class BuilderRun {
     private final Set<String> stuck = new HashSet<>();
     /** By open request: the testers that have a case of it or may still get one. None, or null: that can be any tester. */
     private final Map<String, Set<String>> taken = new HashMap<>();
+    /** How many cases of the suite's request each tester had at the last look. */
+    private final Map<String, Integer> suiteOn = new HashMap<>();
     /** Alone requests cancelled because the time for alone runs was up. */
     private final Set<String> overBudget = new HashSet<>();
     private long lastProgressLine;
@@ -373,6 +379,10 @@ abstract class BuilderRun {
             }
         }
         taken.put(task, testersOf(phase, p));
+        for (int i = 0; phase == Judge.Phase.SUITE && p.testers != null && i < p.testers.length(); i++) {
+            JSONObject t = p.testers.optJSONObject(i);
+            if (t != null) suiteOn.put(t.optString("node"), t.optInt("running"));
+        }
         if (p.over()) {
             taken.remove(task);
             asked.remove(task);
@@ -555,6 +565,36 @@ abstract class BuilderRun {
         return all.subList(0, Math.min(most, all.size()));
     }
 
+    /**
+     * A failed case that runs again while the suite still has cases for every tester; null: none. One that takes minutes would else
+     * begin when the suite is through, and at the end the run would wait for it alone: for 15 to 17 of 74 to 82 minutes on 25 December.
+     * Its tester takes only a few tests meanwhile, as in every run alone, and so there is one such request at a time. The run that can
+     * make the case a failure never comes this early: until the suite ends, its load is on the storage that the testers may share.
+     */
+    private String early() {
+        if (timing.aloneEarlyMs <= 0 || timing.aloneBudgetMs == 0 || state.budgetOver() || !suiteRuns() || patience.pausing(now(), Judge.Phase.ALONE)) return null;
+        for (String task : state.following().keySet()) {
+            if (state.phaseOfRequest(task) == Judge.Phase.ALONE) return null;
+        }
+        for (String t : state.longFailed(timing.aloneEarlyMs)) {
+            if (!quietTester(t).isEmpty()) return t;
+        }
+        return null;
+    }
+
+    /**
+     * The tester for such a case, or none: one whose disk is quick, rather not that where the case failed, and of those the one that is
+     * the first to have few tests. With one tester alone the whole suite would wait for the case.
+     */
+    private List<String> quietTester(String test) {
+        if (usable.size() < 2) return Collections.emptyList();
+        List<String> on = state.testersFor(Collections.singletonList(test), usable, slowDisks);
+        on.removeAll(slowDisks);
+        if (on.size() > 1) on.remove(state.state(test).lastFailureNode);
+        return on.stream().min(Comparator.comparingInt(n -> suiteOn.getOrDefault(n, places.getOrDefault(n, 0)))).map(Collections::singletonList)
+            .orElse(Collections.emptyList());
+    }
+
     private boolean aloneFirst() {
         return lost(Judge.Phase.ALONE, 2) && !slowDisks.containsAll(usable) || lost(Judge.Phase.ALONE, 3);
     }
@@ -608,7 +648,12 @@ abstract class BuilderRun {
                     phase = Judge.Phase.ALONE;
                     cases = beside(phase, free);
                 }
-                if (cases.isEmpty()) return;
+                if (cases.isEmpty()) {
+                    String t = early();
+                    if (t == null) return;
+                    cases = Collections.singletonList(t);
+                    free = quietTester(t);
+                }
             }
             waitIsOver();
             apply(new JSONObject().put("e", "submit").put("key", state.nextKey()).put("phase", phase.name()).put("cases", new JSONArray(cases)));
@@ -616,6 +661,7 @@ abstract class BuilderRun {
             // The Builder may not have it yet, and then only a tester without other cases will do. The one it was meant for is
             // free still: what is open gets nothing new. After a restart it takes a look at every request to know
             free = freeTesters();
+            if (free.isEmpty() && early(state.pending())) free = quietTester(state.pending().cases.get(0));
             if (free.isEmpty()) return;
         }
         RunState.Submission s = state.pending();
@@ -648,6 +694,11 @@ abstract class BuilderRun {
         asked.put(id, on);
         apply(new JSONObject().put("e", "request").put("key", s.key).put("taskId", id));
         log("request " + id + ": " + s.cases.size() + " cases " + (alone ? "alone" : "in the suite") + " on " + on);
+    }
+
+    /** Whether a submission without an answer may be one of {@link #early}: a tester that is not free will do for it. */
+    private boolean early(RunState.Submission s) {
+        return timing.aloneEarlyMs > 0 && s.phase == Judge.Phase.ALONE && s.cases.size() == 1 && state.isLongFailed(s.cases.get(0), timing.aloneEarlyMs);
     }
 
     /**

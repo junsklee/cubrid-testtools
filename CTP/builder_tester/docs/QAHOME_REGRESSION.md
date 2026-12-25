@@ -116,6 +116,11 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
   more. The Builder runs `max_concurrent_requests` of the regression's at once, and what is over that waits in its
   queue.
 - **The suite first.** On testers that are not free, failed cases run alone when no case of the suite is left.
+  One exception: a failed case that took `alone_early_minutes` (2) or longer runs again while the suite does, one such case
+  at a time, on the tester that is the first to drain to `alone_tester_max_tests`, and rather not where it failed. Else the run waits
+  for the longest one at its end (15 to 17 of 74 to 82 minutes in two runs of 25 December). Only a case with another run left goes
+  early: the run that can make it a failure waits for the suite's end, when nothing else loads a storage that the testers share.
+  Not with one tester, and not on a slow disk.
   Only when its rest cannot run (request after request brought nothing, until the pause between them is
   5 minutes), a few failed cases at a time go in between. When half of their patience is gone, they all go first: the suite's last case may take the
   only tester away for an hour at every try, and they would be given up although a tester was there in between.

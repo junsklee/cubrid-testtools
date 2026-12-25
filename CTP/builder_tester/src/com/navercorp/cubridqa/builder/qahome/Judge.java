@@ -90,8 +90,9 @@ public final class Judge {
         int failedRuns;
         /** Where the ledger has the last of them; -1: there is none. */
         long lastFailureAt = -1;
-        /** How long that one took. */
+        /** How long that one took, and on which tester it was. */
         long lastFailureMs;
+        String lastFailureNode = "";
 
         public CaseState(String test) {
             this.test = test;
@@ -205,12 +206,18 @@ public final class Judge {
         s.failedRuns++;
         s.lastFailureAt = at;
         s.lastFailureMs = seen.optLong("elapseMs");
+        s.lastFailureNode = node;
         s.faults = 0;   // the next run gets the same number of tries
         s.faultNodes.clear();
         s.diskNodes.clear();
         s.unplaced = 0;
         s.inVain = 0;
         return new Decision(Action.FAILED_RUN, s.test, at, retry, (timedOut ? "timed out " : "failed ") + (alone ? "alone" : "in the suite"));
+    }
+
+    /** Whether the next run of a failed case is its last, whatever comes of it; a timeout has one at most. */
+    boolean lastRunNext(CaseState s) {
+        return s.failedRuns >= rules.repeats || s.timeouts > 0;
     }
 
     /** "4 system faults on 2 testers": the same reason everywhere may well be the product (it takes all memory, say). */
