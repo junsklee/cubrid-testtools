@@ -4,29 +4,59 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * The results of a regression request, one JSON object per line. An entry is on the disk before
  * anything else happens with the result, so a Builder that stops loses none it was given, and a
  * runner that stops reads on where it was. The last entry says how the request ended.
  *
+ * <p>Results that come while others are being written wait and are then written together: a disk that takes
+ * seconds for a sync does so for all of them once. Readers never wait for the disk's writes.
+ *
  * <p>RandomAccessFile and not FileChannel: a cancelled request interrupts its threads, and an
  * interrupt closes a channel for everybody.
  */
 public final class ResultJournal implements AutoCloseable {
     private static final String END = "end";
+    /** What is written at once at most, one entry at least. */
+    private static final int WRITE_BYTES = 64 << 20;
 
     private final File file;
     private final RandomAccessFile out;
+    private final Disk disk;
     // starts[i]: where entry i + 1 begins; starts[count]: where the next one goes
     private long[] starts = new long[64];
     private int count;
     private JSONObject end;
+    private final ArrayDeque<Line> waiting = new ArrayDeque<>();
+    private boolean writing;
+
+    /** Puts lines into the file at a place, and returns when they are on the disk. */
+    public interface Disk {
+        void put(RandomAccessFile file, long at, byte[] lines) throws IOException;
+    }
+
+    /** An entry on its way to the disk: it gets its number there, or the reason why it is not. */
+    private static final class Line {
+        final byte[] bytes;
+        final JSONObject end;
+        int number;
+        IOException failed;
+
+        Line(JSONObject entry) {
+            bytes = (entry.toString() + "\n").getBytes(StandardCharsets.UTF_8);
+            end = entry.has(END) ? entry : null;
+        }
+    }
 
     /** What {@link #read} returns: entries after the one asked for, and the number of the last. */
     public static final class Page {
@@ -35,14 +65,24 @@ public final class ResultJournal implements AutoCloseable {
         public boolean more;
     }
 
-    private ResultJournal(File file) throws IOException {
+    private ResultJournal(File file, Disk disk) throws IOException {
         this.file = file;
+        this.disk = disk;
         this.out = new RandomAccessFile(file, "rw");
     }
 
     /** Opens the journal in file, or a new one. A last line cut short by a crash is dropped. */
     public static ResultJournal open(File file) throws IOException {
-        ResultJournal journal = new ResultJournal(file);
+        return open(file, (out, at, lines) -> {
+            out.seek(at);
+            out.write(lines);
+            out.getFD().sync();
+        });
+    }
+
+    /** With another way to the disk (tests: one that is slow and fails). */
+    public static ResultJournal open(File file, Disk disk) throws IOException {
+        ResultJournal journal = new ResultJournal(file, disk);
         try {
             journal.scan();
         } catch (IOException | RuntimeException e) {
@@ -82,37 +122,107 @@ public final class ResultJournal implements AutoCloseable {
     }
 
     /** Adds an entry and returns its number (the first is 1). When this fails, nothing was added. */
-    public synchronized int append(JSONObject entry) throws IOException {
+    public int append(JSONObject entry) throws IOException {
+        Line mine = new Line(entry);
+        synchronized (this) {
+            waiting.add(mine);
+        }
+        List<Line> lines;
+        while ((lines = toWrite(mine)) != null) {
+            write(lines);
+        }
+        if (mine.failed != null) {
+            throw new IOException(mine.failed.getMessage(), mine.failed);
+        }
+        return mine.number;
+    }
+
+    /** Waits while another thread writes. Null once mine is through; else what this thread has to write now. */
+    private synchronized List<Line> toWrite(Line mine) {
+        boolean interrupted = false;
+        while (writing && mine.number == 0 && mine.failed == null) {
+            try {
+                wait();
+            } catch (InterruptedException e) {
+                interrupted = true;  // a cancelled request's: its result is on its way all the same
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        if (mine.number > 0 || mine.failed != null) {
+            return null;
+        }
         if (end != null) {
+            waiting.remove(mine);
             throw new IllegalStateException("The request has ended: " + end);
         }
-        byte[] line = (entry.toString() + "\n").getBytes(StandardCharsets.UTF_8);
+        List<Line> lines = new ArrayList<>();
+        long bytes = 0;
+        Line next;
+        while ((next = waiting.peek()) != null && (lines.isEmpty() || bytes + next.bytes.length <= WRITE_BYTES)) {
+            lines.add(waiting.poll());
+            bytes += next.bytes.length;
+            if (next.end != null) {
+                break;  // whether anything may come after it shows when it is on the disk
+            }
+        }
+        writing = true;
+        return lines;
+    }
+
+    /** One thread at a time, and without the lock: only here do starts, count and end change. */
+    private void write(List<Line> lines) {
         long at = starts[count];
+        IOException failed = new IOException("The entry was not written");
         try {
-            out.seek(at);
-            out.write(line);
-            out.getFD().sync();
+            if (out.length() > at) {
+                out.setLength(at);  // what a failed write left and could not be cut then
+            }
+            ByteArrayOutputStream all = new ByteArrayOutputStream();
+            for (Line line : lines) {
+                all.write(line.bytes);
+            }
+            disk.put(out, at, all.toByteArray());
+            failed = null;
         } catch (IOException e) {
+            failed = e;
             try {
                 out.setLength(at);
             } catch (IOException again) {
                 e.addSuppressed(again);
             }
-            throw e;
+        } finally {
+            through(lines, failed);
         }
-        started(at + line.length);
-        if (entry.has(END)) {
-            end = entry;
+    }
+
+    private synchronized void through(List<Line> lines, IOException failed) {
+        for (Line line : lines) {
+            if (failed != null) {
+                line.failed = failed;
+                continue;
+            }
+            started(starts[count] + line.bytes.length);
+            line.number = count;
+            if (line.end != null) {
+                end = line.end;
+            }
         }
+        writing = false;
         notifyAll();
-        return count;
     }
 
     /** Writes how the request ended, once. */
-    public synchronized void end(String state, String message) throws IOException {
-        if (end == null) {
+    public void end(String state, String message) throws IOException {
+        if (endState() != null) {
+            return;
+        }
+        try {
             append(new JSONObject().put(END, state).put("message", message == null ? "" : message)
                 .put("at", System.currentTimeMillis()));
+        } catch (IllegalStateException e) {
+            // another thread's end came first
         }
     }
 
