@@ -785,6 +785,34 @@ public class QahomeRunnerTest {
         r.timing.aloneBudgetMs = 1;
         r.builder.aloneHangs = true;
         budget(r, true);
+        heldBack("msg-budget-held", 60_000, "OK/1/N/N");
+        heldBack("msg-budget-slow", 300, "NOK/0/N/N");   // the testers hold no case back for longer than that
+    }
+
+    /** The disks turn slow when the failed case is at the testers: they hold it back for five seconds, longer than the time for alone runs. */
+    private static void heldBack(String msg, long waitMs, String flaky) throws Exception {
+        Run r = new Run(msg, new Properties());
+        try {
+            r.builder.plan.clear();
+            r.builder.plan.addAll(Arrays.asList("pass", "flaky"));
+            r.timing.testerCheckMs = 100;
+            r.timing.aloneBudgetMs = 3_000;
+            r.timing.slowDiskWaitMs = waitMs;
+            r.builder.aloneHangs = true;
+            java.util.concurrent.atomic.AtomicLong sent = new java.util.concurrent.atomic.AtomicLong();
+            r.builder.onAccept = () -> {
+                if (r.builder.bodies.size() == 2) sent.set(System.nanoTime());
+            };
+            r.builder.disks = n -> {
+                boolean slow = sent.get() != 0 && System.nanoTime() - sent.get() < 5_000_000_000L;
+                if (sent.get() != 0 && !slow) r.builder.aloneHangs = false;
+                return new JSONObject[] {slowForAlone(840).put("slowForAlone", slow), slowForAlone(700).put("slowForAlone", slow)};
+            };
+            check(r.go() == QahomeRunner.Outcome.IMPORTED && flaky.equals(r.items().get("flaky")), "held back for a slow disk, at most " + waitMs + " ms: "
+                + r.items() + "\n" + r.log());
+        } finally {
+            r.stop();
+        }
     }
 
     static void budget(Run r, boolean cancelled) throws Exception {

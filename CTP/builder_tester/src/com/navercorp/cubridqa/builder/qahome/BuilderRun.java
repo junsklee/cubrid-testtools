@@ -111,7 +111,7 @@ abstract class BuilderRun {
 
     RunLedger ledger;
     RunState state;
-    /** How long requests of failed cases have been running. The ledger has it with every result of theirs. */
+    /** How long requests of failed cases have been running, their testers' disks willing. The ledger has it with every result of theirs. */
     private long aloneUsedMs;
     /** Why the run ended as it did, for the report; null when there is nothing to say. */
     String why;
@@ -128,8 +128,9 @@ abstract class BuilderRun {
     private final Set<String> seenUsable = new HashSet<>();
     private int mostTesters = 1;
     private long lastTesters;
-    /** Testers whose disk is too slow for a run alone. */
+    /** Testers whose disk is too slow for a run alone, and since when that has been true of all of them; 0: it is not. */
     private final Set<String> slowDisks = new HashSet<>();
+    private long allSlowSince;
     private long waitingForDisk;
     private long waitedForDisk;
     private String trouble;
@@ -335,7 +336,7 @@ abstract class BuilderRun {
         Patience.Builder doing = "queued".equals(p.state) ? Patience.Builder.QUEUED
             : stuck.contains(task) ? Patience.Builder.IDLE : Patience.Builder.RUNNING;
         long ms = patience.passed(now(), doing);
-        if (phase == Judge.Phase.ALONE && doing == Patience.Builder.RUNNING) aloneUsedMs += ms;
+        if (phase == Judge.Phase.ALONE && doing == Patience.Builder.RUNNING && !heldBack()) aloneUsedMs += ms;
         if (doing == Patience.Builder.QUEUED) trouble = IN_QUEUE;
         else if (IN_QUEUE.equals(trouble)) trouble = null;
         for (int i = 0; i < p.entries.size(); i++) {
@@ -367,6 +368,14 @@ abstract class BuilderRun {
             if (cancel(task)) stuck.add(task);
         }
         return true;
+    }
+
+    /**
+     * Whether the testers hold failed cases back, for their disks are too slow. They do so for some time only: then the cases run
+     * all the same (DiskProbe.holds), and a night with a slow disk must not take the limit off the failures of a broken build.
+     */
+    private boolean heldBack() {
+        return allSlowSince != 0 && now() - allSlowSince < timing.slowDiskWaitMs;
     }
 
     /** The time that failed cases have used so far goes with the events of their requests, for a restart. */
@@ -792,6 +801,8 @@ abstract class BuilderRun {
         }
         usable = ok;
         seenUsable.addAll(ok);
+        boolean allSlow = !slowDisks.isEmpty() && slowDisks.containsAll(ok);
+        allSlowSince = !allSlow ? 0 : allSlowSince == 0 ? now() : allSlowSince;
         warnings.putAll(warned);
         excluded.clear();
         excluded.putAll(bad);
