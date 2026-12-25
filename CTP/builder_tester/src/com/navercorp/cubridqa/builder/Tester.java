@@ -99,6 +99,7 @@ public class Tester {
     // Statistics store
     private final TestStatsStore testStatsStore;
     private final WALSegmentWriter walWriter;
+    private final TestObservationWriter observationWriter;
 
     public Tester(Config config) throws IOException {
         this.config = config;
@@ -170,7 +171,7 @@ public class Tester {
         
         Path profilesDir = Paths.get(config.getWorkDir()).resolve("profiles");
         Path observationWalPath = profilesDir.resolve("test_stats.jl.gz");
-        TestObservationWriter observationWriter = new TestObservationWriter(
+        this.observationWriter = new TestObservationWriter(
             observationWalPath, logger, config.isWalCollectionEnabled());
 
         // Initialize WAL components for robust crash-safe persistence
@@ -359,6 +360,7 @@ public class Tester {
                 // Stop WAL writer (releases lock, closes segment)
                 walWriter.stop();
                 logger.info("WALSegmentWriter stopped");
+                observationWriter.flush(5);
             } else {
                 logger.info("WAL collection disabled (wal_collection_enabled=false); skipping WALSegmentWriter shutdown");
             }

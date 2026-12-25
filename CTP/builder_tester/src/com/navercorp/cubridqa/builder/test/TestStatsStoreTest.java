@@ -8,9 +8,12 @@ import com.navercorp.cubridqa.builder.tester.stats.WALManifest;
 import com.navercorp.cubridqa.builder.tester.stats.WALSegmentWriter;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.RandomAccessFile;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -37,6 +40,7 @@ public class TestStatsStoreTest {
         testWalReplayWithoutSnapshot();
         testWalReplaySkipsOldEntries();
         testLatestJsonCarriesPeaks();
+        testNobodyWaitsForTheDisk();
 
         System.out.println("\n=== All TestStatsStore tests passed! ===");
     }
@@ -265,6 +269,50 @@ public class TestStatsStoreTest {
         System.out.println();
     }
 
+    /** A test records its observation before it gives its slot back and is answered. */
+    private static void testNobodyWaitsForTheDisk() throws Exception {
+        System.out.println("Test 6: A disk that hangs");
+
+        try (TempStoreDir tempDir = createTempStoreDir("slow")) {
+            // a named pipe that nobody reads is a file that cannot be opened for now
+            assert new ProcessBuilder("mkfifo", tempDir.walPath().toString()).start().waitFor() == 0 : "mkfifo";
+            TestObservationWriter writer = new TestObservationWriter(tempDir.walPath(), LOGGER);
+            Thread tests = new Thread(() -> {
+                for (int i = 1; i <= 3; i++) writer.recordObservation(createObservation("test " + i, i * 1_000L, Instant.now()));
+            });
+            tests.setDaemon(true);
+            tests.start();
+            tests.join(10_000);
+            assert !tests.isAlive() : "a test waits until its observation is in the file";
+
+            try (RandomAccessFile file = new RandomAccessFile(tempDir.walPath().toFile(), "rw")) {
+                writer.flush(300);
+                byte[] members = new byte[64 * 1024];
+                int n = file.read(members);
+                try (BufferedReader lines = new BufferedReader(new InputStreamReader(
+                    new GZIPInputStream(new ByteArrayInputStream(members, 0, n)), StandardCharsets.UTF_8))) {
+                    for (int i = 1; i <= 3; i++) {
+                        assert ("test " + i).equals(TestObservation.fromJSON(new JSONObject(lines.readLine())).getTestKey()) : "observation " + i;
+                    }
+                    assert lines.readLine() == null : "each one once";
+                }
+            }
+
+            WALManifest manifest = new WALManifest(tempDir.profilesDir());
+            TestStatsStore store = new TestStatsStore(tempDir.profilesDir(), 60, new WALSegmentWriter(tempDir.profilesDir(), manifest),
+                manifest, tempDir.profilesDir().resolve("wal"));
+            Path requests = tempDir.profilesDir().resolve("requests");
+            store.recordObservation(createObservation("test 1", 1_000L, Instant.now()), "req_1");
+            assert !Files.exists(requests) : "a request's journal is on the disk before the request ends";
+            store.flushRequestJournal("req_1");
+            assert Files.readAllLines(requests.resolve("req_1.jl")).size() == 1 : "the journal of an ended request";
+
+            System.out.println("  ✓ Observations wait for the disk, the tests do not");
+        }
+
+        System.out.println();
+    }
+
     private static TestObservation createObservation(String testKey, long durationMs, Instant timestamp) {
         return createObservation(testKey, durationMs, timestamp, 110.0, 768.0, 12.0, 220.0, 5.0);
     }
@@ -316,6 +364,7 @@ public class TestStatsStoreTest {
         for (TestObservation observation : observations) {
             writer.recordObservation(observation);
         }
+        writer.flush(300);
     }
 
     private static TempStoreDir createTempStoreDir(String suffix) throws Exception {

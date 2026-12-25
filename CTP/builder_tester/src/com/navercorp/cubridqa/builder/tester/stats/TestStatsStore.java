@@ -264,21 +264,9 @@ public class TestStatsStore {
             walWriter.append(obs);
         }
 
-        // Append to request journal if requestId is provided
+        // Append to request journal if requestId is provided (in memory until the request ends)
         if (walCollectionEnabled && requestId != null && !requestId.isEmpty()) {
-            RequestJournal journal = requestJournals.computeIfAbsent(requestId, rid -> {
-                try {
-                    logger.fine("Creating RequestJournal for requestId: " + rid);
-                    return new RequestJournal(profilesDir, rid);
-                } catch (IOException e) {
-                    logger.log(Level.WARNING, "Failed to create RequestJournal for " + rid, e);
-                    return null;
-                }
-            });
-
-            if (journal != null) {
-                journal.append(obs);
-            }
+            requestJournals.computeIfAbsent(requestId, rid -> new RequestJournal(profilesDir, rid)).append(obs);
         }
 
         // Update in-memory statistics

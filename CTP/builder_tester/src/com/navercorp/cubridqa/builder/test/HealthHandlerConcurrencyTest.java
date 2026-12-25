@@ -6,11 +6,22 @@ import com.navercorp.cubridqa.builder.tester.HealthHandler;
 import com.navercorp.cubridqa.builder.tester.NodeCapacity;
 import com.navercorp.cubridqa.builder.tester.TestOrchestrator;
 import com.navercorp.cubridqa.builder.tester.HttpResponseWriter;
+import com.navercorp.cubridqa.builder.tester.demand.PredictedDemand;
 import org.json.JSONObject;
 
+import java.io.OutputStream;
+import java.io.PrintStream;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 /**
  * Smoke test to ensure the tester advertises the correct concurrency cap
@@ -113,6 +124,60 @@ public class HealthHandlerConcurrencyTest {
             throw new IllegalStateException("Expected at most fitMax: " + a2);
         }
 
+        admissionWaitsForNoLog(tmpDir, cfg, capacity, sampler);
         System.out.println("HealthHandlerConcurrencyTest passed");
+    }
+
+    /** What an admission says about a tripped circuit breaker, it says while all other admissions wait for it. */
+    private static void admissionWaitsForNoLog(Path tmpDir, String cfg, NodeCapacity capacity, ActualSampler sampler) throws Exception {
+        Path configFile = tmpDir.resolve("breaker.conf");
+        Files.write(configFile, (cfg + "scheduling_circuit_breaker_cpu=-1\n").getBytes());
+        TestOrchestrator orchestrator = new TestOrchestrator(
+                new Config(configFile.toString()), null, null, null, false, null, null, null, null, capacity, sampler);
+        Method reserve = TestOrchestrator.class.getDeclaredMethod("waitForReservation", String.class, String.class, boolean.class,
+                boolean.class, PredictedDemand.class, boolean.class, Logger.class, long.class, String.class);
+        reserve.setAccessible(true);
+        PredictedDemand demand = PredictedDemand.fromRequest(new JSONObject().put("predicted", new JSONObject().put("durationMs", 1000)), null);
+
+        List<String> said = Collections.synchronizedList(new ArrayList<>());
+        Logger log = Logger.getLogger(TestOrchestrator.class.getName());
+        log.setUseParentHandlers(false);
+        log.addHandler(new Handler() {
+            @Override
+            public void publish(LogRecord r) {
+                said.add(r.getMessage());
+            }
+
+            @Override
+            public void flush() { }
+
+            @Override
+            public void close() { }
+        });
+        AtomicReference<Object> admitted = new AtomicReference<>();
+        Thread test = new Thread(() -> {
+            try {
+                admitted.set(reserve.invoke(orchestrator, "id", "a test", false, false, demand, false, log, 60_000L, "request"));
+            } catch (Exception e) {
+                admitted.set(e);
+            }
+        });
+        test.setDaemon(true);
+        PrintStream console = System.err;
+        System.setErr(new PrintStream(new OutputStream() {
+            @Override
+            public void write(int b) {
+                LockSupport.park();   // a file on a disk that hangs
+            }
+        }));
+        try {
+            test.start();
+            test.join(10_000);
+        } finally {
+            System.setErr(console);
+        }
+        if (!Boolean.TRUE.equals(admitted.get()) || said.stream().noneMatch(s -> s.startsWith("[CircuitBreaker] Tripped: CPU "))) {
+            throw new IllegalStateException("Expected an idle tester to admit a test and to log the tripped breaker: " + admitted + " " + said);
+        }
     }
 }

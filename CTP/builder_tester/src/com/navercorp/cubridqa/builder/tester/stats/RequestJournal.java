@@ -40,12 +40,10 @@ public final class RequestJournal {
      *
      * @param profilesDir Base profiles directory
      * @param requestId Unique request identifier
-     * @throws IOException if directory creation fails
      */
-    public RequestJournal(Path profilesDir, String requestId) throws IOException {
+    public RequestJournal(Path profilesDir, String requestId) {
         this.requestsDir = profilesDir.resolve("requests");
         this.requestId = Objects.requireNonNull(requestId);
-        Files.createDirectories(this.requestsDir);
     }
 
     /**
@@ -114,6 +112,7 @@ public final class RequestJournal {
             }
 
             byte[] bytes = jsonl.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            Files.createDirectories(requestsDir);
             Path tmp = requestsDir.resolve(requestId + ".jl.tmp");
 
             try (FileChannel ch = FileChannel.open(tmp, CREATE, TRUNCATE_EXISTING, WRITE)) {

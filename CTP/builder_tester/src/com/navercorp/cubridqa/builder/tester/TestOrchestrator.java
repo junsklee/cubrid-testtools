@@ -1427,8 +1427,10 @@ public class TestOrchestrator {
         double maxMem = config.getSchedulingCircuitBreakerMem();
         if (actualCpuPct > maxCpu || actualMemPct > maxMem) {
             if (log) {
-                System.err.printf("[CircuitBreaker] Tripped: CPU %.1f%% (max %.1f%%), MEM %.1f%% (max %.1f%%) of effective capacity%n",
-                    actualCpuPct, maxCpu, actualMemPct, maxMem);
+                // not to System.err: that is a file on the tests' disk, and every admission waits for the lock held here
+                Logger.getLogger(TestOrchestrator.class.getName()).warning(String.format(
+                    "[CircuitBreaker] Tripped: CPU %.1f%% (max %.1f%%), MEM %.1f%% (max %.1f%%) of effective capacity",
+                    actualCpuPct, maxCpu, actualMemPct, maxMem));
             }
             return true;
         }
