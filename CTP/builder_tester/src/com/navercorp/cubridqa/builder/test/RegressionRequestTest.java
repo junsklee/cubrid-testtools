@@ -39,6 +39,7 @@ public class RegressionRequestTest {
             journalAnswersInPages(dir);
             journalWakesItsReader(dir);
             testersRestAfterFaults(dir);
+            testersThatSpoilCases(dir);
             quickDisksFirst(dir);
             testersWithoutACase(dir);
             resultsOfEveryState(dir);
@@ -356,6 +357,89 @@ public class RegressionRequestTest {
     /** A case that goes to tester a and comes back before the next one goes. */
     private static JSONObject finished(RegressionRequest r, String test, JSONObject result, long now) {
         return r.finished("a", test, r.sent("a"), result, now);
+    }
+
+    private static void gives(RegressionRequest r, String node, int cases, boolean pass, long now) {
+        for (int i = 0; i < cases; i++) r.finished(node, node + now + "/" + i + pass, r.sent(node), seen(pass), now);
+    }
+
+    private static String spoils(RegressionRequest r, String node) throws Exception {
+        for (Object t : r.results(0, 0, 1).getJSONArray("testers")) {
+            if (node.equals(((JSONObject) t).getString("node"))) return ((JSONObject) t).optString("spoils");
+        }
+        return "";
+    }
+
+    /** A tester where clearly more cases fail than on the others rests as well, and is back when cases pass there. */
+    private static void testersThatSpoilCases(Path dir) throws Exception {
+        JSONObject alone = request();
+        alone.getJSONObject("regression").put("testerMaxTests", 4);
+        int[][] numbers = {   // the others' passes and failures, its own, and whether it rests
+            {29, 0, 0, 20, 0},      // too few to compare it with
+            {30, 0, 0, 20, 1},
+            {200, 0, 0, 7, 0},      // too few failures
+            {200, 0, 0, 8, 1},
+            {100, 100, 0, 40, 0},   // the build is bad everywhere
+            {180, 20, 60, 20, 0},   // more than on the others, but not by far
+            {198, 2, 92, 8, 0},     // five times as many: that can be chance
+            {198, 2, 92, 11, 0},
+            {198, 2, 92, 12, 1},    // that not
+            {198, 2, 50, 14, 1}};
+        for (int[] n : numbers) {
+            String what = Arrays.toString(n);
+            try (ResultJournal j = ResultJournal.open(dir.resolve("s" + what.replaceAll("[^0-9]+", "-") + ".jsonl").toFile())) {
+                RegressionRequest r = new RegressionRequest("s", RegressionOptions.of(request()), j, 5 * MIN, 0);
+                gives(r, "b", n[0], true, 0);
+                gives(r, "b", n[1], false, 0);
+                gives(r, "a", n[2], true, 1);
+                gives(r, "a", n[3], false, 1);
+                check(r.admits("a", 20, 1) == (n[4] == 0) && spoils(r, "a").isEmpty() == (n[4] == 0), what + ": " + spoils(r, "a"));
+            }
+        }
+        try (ResultJournal j = ResultJournal.open(dir.resolve("s1.jsonl").toFile())) {
+            RegressionRequest r = new RegressionRequest("s1", RegressionOptions.of(request()), j, 5 * MIN, 0);
+            gives(r, "a", 8, false, 0);
+            check(r.admits("a", 20, 0) && spoils(r, "a").isEmpty(), "nobody to compare it with");
+            gives(r, "b", 40, true, 0);
+            check(r.admits("a", 20, 0), "looked at when a case fails there");
+            int late = r.sent("a");
+            gives(r, "a", 1, false, 1);
+            check(!r.admits("a", 0, 1) && r.admits("b", 20, 1) && spoils(r, "a").equals("9 of 9 cases failed there, 0 of 40 on the others"), "it rests: " + spoils(r, "a"));
+            check(r.results(0, 0, 1).getJSONArray("testers").toString().contains("\"restingSeconds\":" ), "/results says so");
+            for (int i = 0; i < 4; i++) r.finished("a", "late" + i, late, seen(true), 2 + i);
+            check(!r.admits("a", 0, 5 * MIN), "cases that were there before say nothing");
+            long t = 1 + 5 * MIN;
+            check(r.admits("a", 2, t) && !r.admits("a", 3, t), "after its rest a few to try");
+            gives(r, "a", 2, true, t);
+            gives(r, "a", 1, false, t + 1);
+            check(!r.admits("a", 0, t + 2) && r.admits("a", 0, t + 1 + 5 * MIN), "one of them fails: it rests again");
+            t += 1 + 5 * MIN;
+            gives(r, "a", 2, true, t);
+            check(!r.admits("a", 3, t) && !spoils(r, "a").isEmpty(), "two that pass are not enough");
+            gives(r, "a", 1, true, t);
+            check(r.admits("a", 20, t) && spoils(r, "a").isEmpty(), "three are: it is back with all its places");
+            gives(r, "a", 3, false, t + 1);
+            check(r.admits("a", 20, t + 1), "and counts anew");
+            gives(r, "a", 9, false, t + 1);
+            check(!r.admits("a", 0, t + 1), "but is no exception");
+            // the build breaks what all long cases use, and they go to one tester after the other: some go on at any time
+            gives(r, "b", 40, false, t + 2);
+            check(r.admits("b", 20, t + 2), "b alone has nobody to be compared with");
+        }
+        try (ResultJournal j = ResultJournal.open(dir.resolve("s2.jsonl").toFile())) {
+            RegressionRequest r = new RegressionRequest("s2", RegressionOptions.of(alone), j, 5 * MIN, 0);
+            gives(r, "b", 40, true, 0);
+            gives(r, "a", 20, false, 0);
+            check(r.admits("a", 0, 0) && spoils(r, "a").isEmpty(), "repeats alone are few and fail often: no comparison");
+        }
+        try (ResultJournal j = ResultJournal.open(dir.resolve("s3.jsonl").toFile())) {
+            RegressionRequest r = new RegressionRequest("s3", RegressionOptions.of(request()), j, 5 * MIN, 0);
+            gives(r, "b", 40, true, 0);
+            gives(r, "a", 9, false, 0);
+            gives(r, "c", 9, false, 0);
+            check(!r.admits("a", 0, 0) && !r.admits("c", 0, 0) && spoils(r, "c").equals("8 of 8 cases failed there, 0 of 40 on the others"),
+                "one that rests is no measure for the next: " + spoils(r, "c"));
+        }
     }
 
     private static void resultsOfEveryState(Path dir) throws Exception {

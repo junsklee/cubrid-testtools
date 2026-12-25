@@ -174,6 +174,8 @@ public final class BuilderClient {
 
     /** Whether the Builder leaves slow disks out where a request asks for it (quickDiskFirst), as it said with the testers' health: an older one does not. */
     volatile boolean quickDiskFirst;
+    /** Whether cases wait at the Builder until a tester can start them (regression_scheduling=fleet), and not at a tester. */
+    volatile boolean oneQueue;
 
     /** GET /testers: each node's /health, or {error} for one that does not answer. */
     public Map<String, JSONObject> testers(List<String> nodes) throws IOException {
@@ -187,6 +189,7 @@ public final class BuilderClient {
             throw new IOException("/testers answered without testers: " + cut(a));
         }
         quickDiskFirst = a.optBoolean("quickDiskFirst");
+        oneQueue = a.optBoolean("oneQueue");
         for (String n : nodes) {
             JSONObject h = t.optJSONObject(n);
             out.put(n, h != null ? h : new JSONObject().put("error", "the Builder did not ask it"));

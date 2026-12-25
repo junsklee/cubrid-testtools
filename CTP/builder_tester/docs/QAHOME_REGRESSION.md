@@ -115,9 +115,17 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
   `alone_budget_minutes` nor for the patience. The run may have as many requests at the Builder as testers, and one
   more. The Builder runs `max_concurrent_requests` of the regression's at once, and what is over that waits in its
   queue.
+- **Back into the queue.** Where the Builder has one queue for its testers (`oneQueue` in `/testers`, `regression_scheduling=fleet`), the
+  cases that a system fault sent back go there at once, in a request beside the suite's (at most three such at a time), without the tester
+  that had the fault. They get their place among the cases that still wait, the long ones first. Without that queue they would wait at one
+  tester while others are free, so they wait for a free tester or the suite's end.
+- **A tester that spoils cases** (section "Rest" of the Builder) gets no further request as long as the Builder says so, or, when the suite is
+  through, to the run's end: a failed case that ran on it three times would be recorded as a failure. The last usable tester is never left out. The
+  report names it with the numbers.
 - **The suite first.** On testers that are not free, failed cases run alone when no case of the suite is left.
   One exception: a failed case that took `alone_early_minutes` (2) or longer runs again while the suite does, one such case
-  at a time, on the tester that is the first to drain to `alone_tester_max_tests`, and rather not where it failed. Else the run waits
+  at a time (two from eight usable testers on, each on a tester of its own), on the tester that is the first to drain to
+  `alone_tester_max_tests`, and rather not where it failed. Else the run waits
   for the longest one at its end (15 to 17 of 74 to 82 minutes in two runs of 25 December). Only a case with another run left goes
   early: the run that can make it a failure waits for the suite's end, when nothing else loads a storage that the testers share.
   Not with one tester, and not on a slow disk.
@@ -226,6 +234,11 @@ disk stood still.
 build fails hundreds of cases; what is left when the budget ends is recorded from its last run, as CTP
 does without a retry, and the report says how many.
 
+**Failed first, passed alone.** Such a case counts as passed in QAHome, as with CTP. A race in the server and a busy disk look the same there, so
+the report names each one with its history from `first_failures.jsonl` in `state_dir` (one line per imported run): in how many of the last 5 runs
+of the same build type it happened and in how many of the 20 before. `MORE OFTEN THAN BEFORE` stands beside a case with at least 3 of the last 5 and
+three times its earlier rate: that one needs a look, though its row says OK.
+
 ## 5. Cases that could not be tested
 
 They are never recorded as failures. QAHome shows such a run as incomplete, by its own rules:
@@ -294,6 +307,7 @@ section 11.
 | `quickDiskFirst` | A tester gets no case of the request while one with a quicker disk takes tests and does not rest, be it full of somebody else's: its next free place is for the case. First come those whose disk is not too slow for a run alone, then those that would let such a case wait for it, then those whose disk has been slow for so long that they would not (`slowForAlone` and `holdsAlone` in `/health`, asked every 5 s). So a request can name every tester, and when their disks change places its cases follow. Always so with `testerMaxTests`; the runner asks for it, too, for cases that all met a system fault. To an older Builder, whose `/testers` does not name it, the runner names only testers whose disk is quick. In the other requests a slow disk is the last choice while there are places elsewhere, and takes no place away |
 | Lease | A request whose results nobody asked for in `leaseMinutes` is cancelled at its testers (checked every 5 s); its journal stays |
 | Rest | A tester with three system faults in a row gets no new case of the request for 5 minutes (`regression_tester_rest_seconds`), then up to three at a time to try; the first result that is no fault brings it back. What hits all its cases at the same time is one fault: a fault counts only when its case was sent after the last one that counted. A broken tester otherwise swallows the suite in minutes |
+| A tester that spoils cases | A tester can be ill without a system fault: its cases run, and fail. It rests in the same way when at least 8 of its cases failed, at four times the rate of the other testers' cases (30 or more of them), and chance does that less than once in ten million times. It is back when the first three cases after its rest pass; one that fails sends it to rest again. No more than a rest, for the build may be the reason: when it breaks what the long cases use, and one tester gets most of them, that tester is as good as the others. `spoils` in the `testers` of `/results` has the numbers. Not in requests of failed cases |
 | Vanished testers (`TesterWatch`) | A host that loses its power, is reset or freezes closes no connection; the Builder would wait for its cases' answers for hours. A tester is asked since when its process runs before every case that goes there, and every 15 s while it has cases of the request (`/alive`, which needs neither disk nor Docker; an older tester has it in `/health`). When it takes no connection for 5 minutes (`regression_tester_lost_seconds`), or when another process answers than the one that took the case, those cases are system faults. A tester that takes the connection and gives no answer, or says there that its disk hangs (`diskHangs`: a write waits for `regression_disk_stall_ms`), stands still; it goes on later, and its cases' results are good. They are system faults only after 30 minutes (`regression_tester_silent_seconds`). A tester that refuses connections gets the same time to come back (a restart takes seconds), then its waiting cases are system faults. A case is sent to a tester once: Java's own second try after a broken connection is off for regression cases |
 | Signs of life (`AnswerBeat`) | The answer to a case comes on the connection that brought it, after up to an hour and more without a byte, and a router between two networks forgets such a connection: the answer goes nowhere, while the tester is well and says so. So a tester sends the status line and a blank after 60 s, and a blank every 60 s from then on (`regression_beat_seconds` of the Builder, which asks for it in every regression case; 0: never). When nothing has come for ten times that long, although the tester answered `/alive` all that time, the connection is dead and its case a system fault. An older tester sends none, and is given the time it takes |
 | Places | A regression request is not counted among the `max_concurrent_requests`: it runs for hours, and the developers keep all their places beside it (in the first full runs it took one of four, and two of their requests waited for over two minutes). It does count as a bulk request, so a developer's full suite and the regression wait for each other |
@@ -614,6 +628,7 @@ list alone a VM run tests 3,923. Without `_25_unstable` (88 cases) the Docker ru
 | Tester process restarts | Builder: connection lost | The cases in flight are system faults. The restarted tester removes the containers and directories it left behind |
 | Tester host dies, freezes or loses its network | Builder: no connection for 5 minutes, or a new process behind it (a tester that takes connections but stands still has 30 minutes) | Its cases are system faults, new ones go to the other testers |
 | Tester broken but answering | Builder: three faults in a row | It rests for 5 minutes, then gets up to three cases to try |
+| Tester whose cases run and fail | Builder: far more failures than on the others | It rests like that one, and the runner runs no failed case again there |
 | No tester left | Runner: patience | Waits, asks again, and after `infra_wait_minutes` section 5 |
 | Builder restarts | Runner: request `interrupted` | The journal is read to its end and the rest submitted again |
 | Builder's answer to a submission is lost | Runner | Sent again under the same key; the Builder runs it once |

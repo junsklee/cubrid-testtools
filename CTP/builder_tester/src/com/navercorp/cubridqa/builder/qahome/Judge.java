@@ -93,6 +93,8 @@ public final class Judge {
         /** How long that one took, and on which tester it was. */
         long lastFailureMs;
         String lastFailureNode = "";
+        /** Its last run passed. */
+        boolean passed;
 
         public CaseState(String test) {
             this.test = test;
@@ -102,6 +104,8 @@ public final class Judge {
         public int faults() { return faults; }
         public String lastFault() { return lastFault; }
         public long lastFailureAt() { return lastFailureAt; }
+        /** It failed first, and passed when it ran alone. */
+        public boolean passedAlone() { return passed && failedRuns > 0; }
         public boolean open() { return phase == Phase.SUITE || phase == Phase.ALONE; }
     }
 
@@ -190,6 +194,7 @@ public final class Judge {
         boolean alone = retry > 0;
         if (text.passed()) {
             s.phase = Phase.DONE;
+            s.passed = true;
             return new Decision(Action.RECORD, s.test, at, retry, alone ? "passed alone" : "passed");
         }
         if (text.hasCore()) {

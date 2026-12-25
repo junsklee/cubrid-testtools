@@ -25,6 +25,12 @@ public final class RegressionRequest {
     static final int FAULTS_TO_REST = 3;
     /** After its rest it gets so many at a time until one of them has a result. */
     static final int CASES_TO_TRY = 3;
+    /**
+     * A tester spoils cases when so many times as many fail there as on the others, and chance does that this rarely (it is asked at
+     * every failure); with so many cases of the others to compare it with, and so many failures.
+     */
+    static final double SPOILS_TIMES = 4, SPOILS_CHANCE = 1e-7;
+    static final int SPOILS_COMPARED = 30, SPOILS_FAILED = 8;
     /** How long a result waits for a journal that cannot be written (disk full). */
     private static final long JOURNAL_PATIENCE_MS = TimeUnit.MINUTES.toMillis(10);
 
@@ -36,6 +42,13 @@ public final class RegressionRequest {
         int faults;
         /** Cases that went there and of which the tester has not said that they are over. */
         int running;
+        /** Results that are no fault, and those of them that are no pass. */
+        int verdicts;
+        int failed;
+        /** Clearly more cases fail there than on the others, and the numbers: it rests, and then it gets a few to try. */
+        String spoils;
+        /** Cases in a row that passed since that rest. */
+        int passed;
     }
 
     public final String id;
@@ -74,7 +87,7 @@ public final class RegressionRequest {
             return false;
         }
         Node n = nodes.get(node);
-        return n == null || n.faultsInRow < FAULTS_TO_REST || (now >= n.restsUntil && held < CASES_TO_TRY);
+        return n == null || n.faultsInRow < FAULTS_TO_REST && n.spoils == null || (now >= n.restsUntil && held < CASES_TO_TRY);
     }
 
     /**
@@ -147,6 +160,7 @@ public final class RegressionRequest {
                 }
             } else {
                 n.faultsInRow = 0;
+                judge(node, n, "pass".equals(result.optString("status")), now);
             }
         }
         keep(new JSONObject().put("test", test).put("node", node).put("at", now).put("result", result));
@@ -161,6 +175,54 @@ public final class RegressionRequest {
         JSONObject small = new JSONObject(result, JSONObject.getNames(result));
         small.remove(RegressionOptions.FIELD);
         return small;
+    }
+
+    /**
+     * A tester can be ill without a system fault: its cases run, and fail. The other testers' cases say how many failures are usual.
+     * When chance cannot explain the difference any more, the tester rests like one with system faults, and is back when the first
+     * cases after that pass. It is no more than a rest, for the build may be the reason: when it breaks what all the long cases
+     * use, and one tester gets most of these, this tester is as good as the others.
+     */
+    private void judge(String node, Node n, boolean passed, long now) {
+        if (n.spoils != null) {
+            if (now < n.restsUntil) return;   // it was there before the rest
+            n.passed = passed ? n.passed + 1 : 0;
+            if (!passed) {
+                n.restsUntil = now + restMs;
+            } else if (n.passed >= CASES_TO_TRY) {
+                n.spoils = null;
+                n.verdicts = n.failed = n.passed = 0;
+                LOG.info("[" + id + "] " + node + " is back: its last " + CASES_TO_TRY + " cases passed");
+            }
+            return;
+        }
+        n.verdicts++;
+        if (passed || options.alone()) return;
+        n.failed++;
+        int verdicts = 0, failed = 0;
+        for (Node other : nodes.values()) {
+            if (other == n || other.spoils != null) continue;
+            verdicts += other.verdicts;
+            failed += other.failed;
+        }
+        if (verdicts < SPOILS_COMPARED || n.failed < SPOILS_FAILED) return;
+        double usual = (failed + 1.0) / (verdicts + 2.0);
+        if (n.failed < SPOILS_TIMES * usual * n.verdicts || atLeast(n.failed, n.verdicts, usual) > SPOILS_CHANCE) return;
+        n.spoils = n.failed + " of " + n.verdicts + " cases failed there, " + failed + " of " + verdicts + " on the others";
+        n.restsUntil = now + restMs;
+        LOG.warning("[" + id + "] " + node + " spoils cases: " + n.spoils + "; no new case there for " + restMs / 1000 + " s");
+    }
+
+    /** The chance that at least k of n cases fail when each does with probability p. */
+    static double atLeast(int k, int n, double p) {
+        double log = 0;
+        for (int i = 1; i <= k; i++) log += Math.log((n - k + i) / (double) i);
+        double term = Math.exp(log + k * Math.log(p) + (n - k) * Math.log1p(-p)), sum = 0;
+        for (int i = k; i <= n && term > 0; i++) {
+            sum += term;
+            term *= (n - i) / (i + 1.0) * p / (1 - p);
+        }
+        return sum;
     }
 
     /** A full disk may be cleaned up; until then the case's slot stays taken, so results do not pile up. */
@@ -246,7 +308,7 @@ public final class RegressionRequest {
         for (Map.Entry<String, Node> e : nodes.entrySet()) {
             Node n = e.getValue();
             all.put(new JSONObject().put("node", e.getKey()).put("results", n.results).put("faults", n.faults).put("running", n.running)
-                .put("restingSeconds", n.faultsInRow >= FAULTS_TO_REST ? Math.max(0, (n.restsUntil - now) / 1000) : 0));
+                .put("restingSeconds", n.faultsInRow >= FAULTS_TO_REST || n.spoils != null ? Math.max(0, (n.restsUntil - now) / 1000) : 0).putOpt("spoils", n.spoils));
         }
         answer.put("testers", all);
         if (waiting >= 0) answer.put("waiting", waiting);

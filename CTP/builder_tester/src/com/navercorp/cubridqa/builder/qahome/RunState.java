@@ -260,6 +260,14 @@ public final class RunState {
         return out;
     }
 
+    /** Cases that failed first and passed alone, by name. */
+    List<String> passedAlone() {
+        List<String> out = new ArrayList<>();
+        for (Judge.CaseState c : cases.values()) if (c.passedAlone()) out.add(c.test);
+        Collections.sort(out);
+        return out;
+    }
+
     boolean isLongFailed(String test, long leastMs) {
         return cases.get(test).lastFailureMs >= leastMs && !judge.lastRunNext(cases.get(test));
     }

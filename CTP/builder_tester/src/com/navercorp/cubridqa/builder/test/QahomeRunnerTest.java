@@ -172,6 +172,15 @@ public class QahomeRunnerTest {
         /** How long a case says it took, in ms, instead of 1000. */
         final Map<String, Long> elapse = new ConcurrentHashMap<>();
         private final Map<String, List<Req>> onTester = new HashMap<>();
+        /** The Builder has one queue for its testers, and so many of them answer. */
+        volatile boolean oneQueue;
+        volatile int there = 2;
+        /** With tells: what a request of the suite says about a tester that spoils cases, by request id and tester. */
+        volatile java.util.function.BiFunction<String, String, String> spoils = (id, tester) -> null;
+        /** With tells: the requests of the suite that came while another one of it had cases for every tester, with cases and testers. */
+        final Map<String, String> suiteBeside = Collections.synchronizedMap(new java.util.LinkedHashMap<>());
+        /** With tells: the most requests to run alone at a time while the suite had cases for every tester. */
+        final AtomicInteger mostAlone = new AtomicInteger();
         /** The answer for a HEAD of the package, and a refusal of the plan (HTTP 400), or null. */
         volatile int packageCode = 200;
         /** The answers one after the other, instead of packageCode; null: that. */
@@ -327,7 +336,9 @@ public class QahomeRunnerTest {
                     .put("entries", e).put("next", journal.size()).put("more", false);
                 if (tells && "running".equals(state)) {
                     JSONArray testers = new JSONArray();
-                    for (String n : nodes) testers.put(new JSONObject().put("node", n).put("running", running.getOrDefault(n, 0)));
+                    for (String n : nodes) {
+                        testers.put(new JSONObject().put("node", n).put("running", running.getOrDefault(n, 0)).putOpt("spoils", alone ? null : spoils.apply(id, n)));
+                    }
                     page.put("waiting", tests.size() - sent).put("testers", testers);
                 }
                 return page;
@@ -409,14 +420,14 @@ public class QahomeRunnerTest {
                 JSONObject[] disk = disks == null ? null : disks.apply(looks.incrementAndGet());
                 said = disk;
                 JSONObject both = new JSONObject();
-                for (int i = 0; i < 2; i++) {
+                for (int i = 0; i < there; i++) {
                     JSONObject h = "ok".equals(testers) && !("10.0.0." + (i + 1) + ":8090").equals(deadTester)
                         ? new JSONObject().put("status", "healthy").put("concurrency", new JSONObject().put("max", 2)).put("regression", new JSONObject().put("cores", new JSONObject().put("ok", !coresHidden).put("problem", coresHidden ? "kernel.core_pattern" : ""))
                             .put("diskOk", disk == null || disk[i].getBoolean("ok")).put("disk", disk == null ? null : disk[i]))
                         : new JSONObject().put("error", "java.net.ConnectException");
                     both.put("10.0.0." + (i + 1) + ":8090", h);
                 }
-                send(ex, 200, new JSONObject().put("testers", both).put("quickDiskFirst", older ? null : true));
+                send(ex, 200, new JSONObject().put("testers", both).put("quickDiskFirst", older ? null : true).put("oneQueue", oneQueue ? true : null));
             });
             on("/build", ex -> {
                 JSONObject b = new JSONObject(body(ex));
@@ -446,7 +457,14 @@ public class QahomeRunnerTest {
                             r.early = mayBeEarly;
                             if (!tells || !other.waits()) continue;
                             for (String t : tests) whileSuiteWaits.add(name(t) + "@" + String.join(",", r.nodes));
-                            for (Req two : requests.values()) if (two.alone && two != r && "running".equals(two.state)) notAlone.add(id + " came while " + two.id + " ran, and the suite waited");
+                            for (Req two : requests.values()) if (two.alone && two != r && "running".equals(two.state) && (there < 8 || !Collections.disjoint(two.nodes, r.nodes))) notAlone.add(id + " came while " + two.id + " ran, and the suite waited");
+                        }
+                        for (Req other : requests.values()) {
+                            if (tells && !r.alone && !other.alone && other.waits()) suiteBeside.put(id, tests.stream().map(QahomeRunnerTest::name)
+                                .collect(java.util.stream.Collectors.joining(",")) + "@" + String.join(",", r.nodes));
+                        }
+                        if (r.alone && tells && requests.values().stream().anyMatch(q -> !q.alone && q.waits())) {
+                            mostAlone.accumulateAndGet(1 + (int) requests.values().stream().filter(q -> q.alone && "running".equals(q.state)).count(), Math::max);
                         }
                         for (Req other : requests.values()) {
                             if ("req_1".equals(other.id) && "running".equals(other.state) && other.open() > 0) {

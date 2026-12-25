@@ -54,6 +54,7 @@ public class FleetDispatchTest {
             goesWhereItIsFast(fast, slow);
             repeats(fast);
             failures(fast);
+            illTester(fast, twin);
             olderTester(fast);
             switchedOff(fast);
         } finally {
@@ -126,6 +127,23 @@ public class FleetDispatchTest {
         check(started().equals("1:77") && !ClusterScheduler.get(config).profile().has("debug", name(77), fast.kind), "a repeat runs, and is not in the profile");
         send(config, new JSONObject(), new int[] {77}, fast);
         check(ClusterScheduler.get(config).profile().has("debug", name(77), fast.kind), "a case of the suite is");
+    }
+
+    /** Every case fails on one of two equal testers: it gets its share until that is clear, and the other one does the rest. */
+    private static void illTester(Tester fast, Tester twin) throws Exception {
+        int[] cases = new int[120];
+        for (int i = 0; i < cases.length; i++) cases[i] = 1 + i;
+        fast.places = twin.places = 2;
+        fast.holdMs = twin.holdMs = 40;
+        twin.verdict = "fail";
+        ResultJournal.Page all = send(config, new JSONObject(), cases, fast, twin);
+        int ill = 0;
+        for (String s : started().split("[^0-9:]+")) if (s.startsWith("3:")) ill++;
+        check(new TreeSet<>(names(all)).size() == 120 && all.entries.length() == 120, "ill tester: every case has one result: " + all.entries.length());
+        check(ill >= 8 && ill <= 45, "ill tester: it had " + ill + " of 120");
+        twin.verdict = "pass";
+        fast.holdMs = twin.holdMs = 0;
+        fast.places = twin.places = 1;
     }
 
     private static void failures(Tester fast) throws Exception {

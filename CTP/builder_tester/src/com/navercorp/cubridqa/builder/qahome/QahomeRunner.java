@@ -601,7 +601,7 @@ public final class QahomeRunner extends BuilderRun {
             for (Map.Entry<String, Integer> e : notAlone.entrySet()) {
                 b.append("Not run alone: ").append(e.getValue()).append(" failed case(s): ").append(e.getKey()).append('\n');
             }
-            b.append(crashes.text()).append(numbers.text());
+            b.append(crashes.text()).append(numbers.text()).append(FirstFailures.text(cfg.stateRoot, cfg.msgId, cfg.buildType(), state.passedAlone()));
         }
         for (String note : cfg.notes) b.append("Configuration: ").append(note).append('\n');
         for (Map.Entry<String, String> w : warnings.entrySet()) b.append("Tester ").append(w.getKey()).append(": ").append(w.getValue()).append('\n');
@@ -612,6 +612,7 @@ public final class QahomeRunner extends BuilderRun {
         try {
             Files.write(new File(cfg.runDir(), "report.txt").toPath(), b.toString().getBytes(StandardCharsets.UTF_8));
             reported = true;
+            if (o == Outcome.IMPORTED) FirstFailures.keep(cfg.stateRoot, cfg.msgId, cfg.buildType(), cfg.build, state.passedAlone());
         } catch (IOException e) {
             log("cannot write the report: " + e.getMessage());
         }
