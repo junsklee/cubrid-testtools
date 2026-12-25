@@ -181,8 +181,20 @@ public class FleetSchedulerTest {
         s.close();
 
         // one that says neither CPUs nor memory refuses by itself what is too much
-        SAID.put("silent", NodeSnapshot.builder().nodeId("silent").status("healthy").maxConcurrentTests(3).build());
-        s = new FleetScheduler(new Fleet(new Fleet.Settings()), Collections.singletonList("silent"), TESTERS, TIMES, 0, 500, () -> ms);
+        SAID.put("silent", NodeSnapshot.builder().nodeId("silent").status("healthy").maxConcurrentTests(3).cpuPct(0).build());
+        CaseTimes computing = new CaseTimes() {
+            @Override
+            public FleetCase on(String kind, String test) {
+                double s = Integer.parseInt(test.substring(1));
+                return new FleetCase(s, 2 * s, 100, 100, 0, true);
+            }
+
+            @Override
+            public boolean knows(String kind) {
+                return true;
+            }
+        };
+        s = new FleetScheduler(new Fleet(new Fleet.Settings()), Collections.singletonList("silent"), TESTERS, computing, 0, 500, () -> ms);
         s.offer(tests(90, 80, 70, 60));
         check(all(s) == 3, "all its places are used");
         s.close();
@@ -265,6 +277,15 @@ public class FleetSchedulerTest {
                 NOT_NOW.clear();
                 check(!s.assignNext().isPresent(), "that time does not count");
                 ms += 180_000;
+            }
+            if (fails) {
+                FleetScheduler many = new FleetScheduler(new Fleet(new Fleet.Settings()), Arrays.asList("a", "b"), TESTERS, nonsense, 0, 500, () -> ms);
+                many.offer(tests(9, 8, 7, 6));
+                Set<String> on = new HashSet<>();
+                for (int i = 0; i < 2; i++) on.add(many.assignNext().get().getTargetNodeId());
+                check(on.size() == 2, "the tester with the fewest gets the next one: " + on);
+                many.close();
+                now[0] = false;
             }
             Assignment one = s.assignNext().get(), two = s.assignNext().get();
             check(!one.getTargetNodeId().equals(two.getTargetNodeId()) && !s.assignNext().isPresent(), "one on each, as the request asks");
