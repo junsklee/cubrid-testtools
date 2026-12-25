@@ -77,7 +77,6 @@ qdr_ask() {
     [ "$QDR_FUNCTION" != do_check_more_errors ] || QDR_LINE=""
     qdr_save
     kb=$(du -skc "$CUBRID" "$test_case_dir" "$init_path" 2> /dev/null | tail -n 1 | cut -f1)
-    # nothing slow between the directory and its question: the tester takes them in turn
     while ! mkdir "$QDR_OUT/crash.$n" 2> /dev/null; do
         if [ ! -d "$QDR_OUT/crash.$n" ]; then
             echo "regression: cannot write to $QDR_OUT"
@@ -88,7 +87,8 @@ qdr_ask() {
     done
     QDR_ASK=$QDR_OUT/crash.$n
     [ ! -f "$result_file_full_name" ] || qdr_put "$QDR_ASK.result" < "$result_file_full_name"
-    printf '%s %s\n' "$name" "$kb" | qdr_put "$QDR_ASK.ask"
+    # nobody answers what could not be written: the disk is full
+    printf '%s %s\n' "$name" "$kb" | qdr_put "$QDR_ASK.ask" || i=9000
     # half an hour: on a busy disk the tester may have to make room first
     while [ ! -f "$QDR_ASK.answer" ] && [ $i -lt 9000 ]; do
         command sleep 0.2

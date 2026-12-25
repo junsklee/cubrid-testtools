@@ -53,6 +53,7 @@ public class RegressionTesterTest {
             containerGone(root.resolve("gone"));
             halfCore(root.resolve("half"));
             lateAnswer(root.resolve("late_answer"));
+            notAsked(root.resolve("not_asked"));
             checkEnds(root.resolve("ends"));
             groupAndLateResult(root.resolve("group"));
             fullStack(root.resolve("full_stack"));
@@ -997,6 +998,27 @@ public class RegressionTesterTest {
         check(a.fault() == null && a.crashes.getJSONObject(0).getString("kept").equals("full"), "it waits longer than five minutes: " + a.crashes);
     }
 
+    /** A crash found in the case whose question is never written: the check was killed before it, or the disk was full. Nobody waits for it. */
+    static void notAsked(Path root) throws Exception {
+        for (boolean killed : new boolean[] {true, false}) {
+            Container c = new Container(root.resolve(killed ? "killed" : "full_disk"));
+            write(c.cases.resolve("x.sh"), "echo 'x-1 : OK' >> x.result\necho core-bytes > $CUBRID/core.77\n. $init_path/shell_utils.sh\n"
+                + "do_check_more_errors $(pwd)\necho 'x-2 : OK' >> x.result\necho core-bytes > $CUBRID/core.99\n");
+            script(c.root.resolve("bin/mv"), "case \"$*\" in *crash.1.ask) " + (killed ? "pkill -9 -f " + c.out + "/crash_check.sh; " : "")
+                + "exit 1;; esac\nexec /bin/mv \"$@\"\n");
+            c.ctp("");
+            CaseCrashes crashes = c.crashes(3);
+            Process p = c.start();
+            await("its end", () -> {
+                crashes.poll();
+                return !p.isAlive();
+            });
+            RegressionAnswer a = c.answer(crashes);
+            check(a.console.done() && a.fault() == null && shown(a).hasCore() && a.result.contains("x-2 : OK"), "it counts, and the case goes on: " + a.fault() + " " + a.result);
+            check(a.crashes.length() == 1 && a.crashes.getJSONObject(0).getString("kept").equals("full"), "the next crash is answered: " + a.crashes);
+        }
+    }
+
     /** How CTP's own after-case check ends, and what an answer says of it. */
     static void checkEnds(Path root) throws Exception {
         String ok = "echo 'x-1 : OK' >> x.result\n";
@@ -1261,6 +1283,7 @@ public class RegressionTesterTest {
         // the text of a crash is at the end
         Container c = new Container(root.resolve("crash"));
         c.ctp("");
+        Files.createDirectory(c.out.resolve("crash.1"));
         write(c.out.resolve("crash.1.result"), new String(ok, StandardCharsets.UTF_8) + ": NOK found core file on host h(a)reportShellCoreIssue('/c/core.5', "
             + "'AUTO_11.5.0.2856-1b26459_20261224_100000', '10.0.0.7', '22', 'qa', '11.5.0.2856-1b26459', 'SUMMARY: [f() at a.c:1]' )\n");
         write(c.out.resolve("crash.1.ask"), "AUTO_11.5.0.2856-1b26459_20261224_100000 1\n");

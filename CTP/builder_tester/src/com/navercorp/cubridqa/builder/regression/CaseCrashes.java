@@ -10,8 +10,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.logging.Logger;
 
 /**
@@ -37,7 +37,8 @@ public final class CaseCrashes {
     private final String test;
     private final Path out;
     private final Logger log;
-    private final List<Crash> crashes = new ArrayList<>();
+    /** By their number. */
+    private final Map<Integer, Crash> crashes = new TreeMap<>();
 
     /** @param out the container's /workspace/regression, on the host */
     public CaseCrashes(CrashStore store, String run, int maxFull, String test, Path out, Logger log) {
@@ -110,13 +111,13 @@ public final class CaseCrashes {
     /** Answers new questions and takes finished archives over. Returns whether there was a new question. */
     public boolean poll() {
         boolean asked = false;
-        while (true) {
-            Crash c = new Crash();
-            c.file = "crash." + (crashes.size() + 1);
-            String ask = read(c.file + ".ask");
+        for (int n = 1; Files.exists(out.resolve("crash." + n)); n++) {
+            String ask = crashes.containsKey(n) ? null : read("crash." + n + ".ask");
             if (ask == null) {
-                break;
+                continue;   // answered, not asked yet, or never: its check was killed, or the disk was full
             }
+            Crash c = new Crash();
+            c.file = "crash." + n;
             String[] w = ask.trim().split("\\s+");
             long needKb = 0;
             try {
@@ -133,10 +134,10 @@ public final class CaseCrashes {
                 // the script waits half an hour, then keeps the stacks under CTP's name
                 log.warning("Crash of " + test + ": the answer could not be written: " + e);
             }
-            crashes.add(c);
+            crashes.put(n, c);
             asked = true;
         }
-        for (Crash c : crashes) {
+        for (Crash c : crashes.values()) {
             if (c.outcome == null && Files.exists(out.resolve(c.file + ".archived"))) {
                 finish(c);
             }
@@ -152,7 +153,7 @@ public final class CaseCrashes {
     /** The container is gone: whatever is not archived by now will not be. */
     public void close() {
         poll();
-        for (Crash c : crashes) {
+        for (Crash c : crashes.values()) {
             if (c.outcome == null) finish(c);
         }
     }
@@ -167,14 +168,14 @@ public final class CaseCrashes {
     public JSONArray toJson() {
         if (crashes.isEmpty()) return null;
         JSONArray all = new JSONArray();
-        for (Crash c : crashes) all.put(c.outcome == null ? new JSONObject().put("archive", c.claim.name).put("kept", "none") : c.outcome);
+        for (Crash c : crashes.values()) all.put(c.outcome == null ? new JSONObject().put("archive", c.claim.name).put("kept", "none") : c.outcome);
         return all;
     }
 
     /** The result text with the links of repeats opening the first archive of their SUMMARY. */
     public String relink(String result) {
         String s = result;
-        for (Crash c : crashes) {
+        for (Crash c : crashes.values()) {
             if (c.outcome != null) s = CrashStore.relink(s, c.claim.name, c.outcome);
         }
         return s;
