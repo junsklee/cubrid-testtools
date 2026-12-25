@@ -32,6 +32,7 @@ import java.util.logging.Logger;
 /** The order in which the Builder sends the cases of a regression run to a tester that takes one at a time. */
 public class CaseOrderTest {
     private static final List<String> CASES = Arrays.asList("shell/a.sh", "shell/b.sh", "shell/c.sh", "shell/d.sh", "shell/e.sh");
+    private static final Map<String, Integer> limits = new java.util.concurrent.ConcurrentHashMap<>();
     private static final List<String> sent = Collections.synchronizedList(new ArrayList<>());
 
     public static void main(String[] args) throws Exception {
@@ -55,6 +56,7 @@ public class CaseOrderTest {
         });
         page(tester, "/test", body -> {
             sent.add("shell/" + body.getString("testName") + ".sh");
+            limits.put(body.getString("testName"), body.getJSONObject("regression").getInt("caseTimeoutMinutes"));
             return new JSONObject().put("status", "pass").put("regression", new JSONObject().put("tester", node).put("elapseMs", 1));
         });
         tester.setExecutor(Executors.newCachedThreadPool(r -> {
@@ -67,9 +69,10 @@ public class CaseOrderTest {
         try {
             check(run(tmp, node, null).equals(Arrays.asList("shell/d.sh", "shell/a.sh", "shell/b.sh", "shell/c.sh", "shell/e.sh")),
                 "without times: the one the tester knows, then the names in turn: " + sent);
-            check(run(tmp, node, new JSONObject().put("shell/b.sh", 5_000).put("shell/c.sh", 900_000).put("shell/d.sh", 1_000).put("shell/e.sh", 45_000))
+            check(run(tmp, node, new JSONObject().put("shell/b.sh", 5_000).put("shell/c.sh", 1_800_000).put("shell/d.sh", 1_000).put("shell/e.sh", 45_000))
                     .equals(Arrays.asList("shell/c.sh", "shell/d.sh", "shell/e.sh", "shell/a.sh", "shell/b.sh")),
                 "with the runner's times: the longest first; the tester's own time counts for d, and its 30 s for a, which nobody knows: " + sent);
+            check(limits.size() == 5 && limits.get("c") == 90 && Collections.frequency(limits.values(), 60) == 4, "c, which took 30 minutes, may take 90, the others 60: " + limits);
         } finally {
             tester.stop(0);
             SafeIo.deleteDirectory(tmp.toFile());
@@ -86,7 +89,7 @@ public class CaseOrderTest {
             + "\nscheduling_order=longest\nscheduling_node_poll_interval_seconds=1\n").getBytes(StandardCharsets.UTF_8));
         JSONObject request = new JSONObject().put("officialBuilds", new JSONArray().put("11.5.0.3390-d0cfb4d")).put("buildType", "release")
             .put("tests", new JSONArray(CASES)).put("workerIps", new JSONArray().put(node)).put("runMode", "fixed-runs").put("minRuns", 1).put("maxRuns", 1)
-            .put("regression", new JSONObject().put("run", "order").put("packageUrl", "http://store/CUBRID.tar.gz").putOpt("caseMs", caseMs));
+            .put("regression", new JSONObject().put("run", "order").put("packageUrl", "http://store/CUBRID.tar.gz").put("caseTimeoutFactor", 3).putOpt("caseMs", caseMs));
         BuilderTask task = new BuilderTask("order", request, new Config(conf.toString()), null);
         Logger log = Logger.getAnonymousLogger();
         log.setUseParentHandlers(false);
