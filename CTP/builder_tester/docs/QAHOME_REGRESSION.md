@@ -478,7 +478,9 @@ kind and case, and a core without a SUMMARY (a file that only has such a name, t
 start or `checkdb` comes after it, as in CTP. Until the text is complete, a line like CTP's own stands in for it:
 `: NOK found core file (CTP's check of it did not finish)`. So a crash counts too when the stacks of a core never end,
 when something kills the check, or when the container fails meanwhile. That line does not ask the exclusion list: a
-check that did not end has excluded nothing. An archive that fails, or takes longer than `regression_crash_minutes`,
+check that did not end has excluded nothing. On a busy disk a core takes minutes to be written: CTP's check waits until the
+kernel is done with it (`CoreDumping` in `/proc/PID/status` of the container's processes), 20 minutes at most, and the
+check waits half an hour for the tester's answer. An archive that fails, or takes longer than `regression_crash_minutes`,
 changes nothing in QAHome; the runner's report names the crash. The report also lists all crashes by SUMMARY, with
 their number, full archives and cases, and the crashes on a tester that was not healthy, which are not in QAHome
 (section 4).

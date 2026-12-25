@@ -89,7 +89,8 @@ qdr_ask() {
     QDR_ASK=$QDR_OUT/crash.$n
     [ ! -f "$result_file_full_name" ] || qdr_put "$QDR_ASK.result" < "$result_file_full_name"
     printf '%s %s\n' "$name" "$kb" | qdr_put "$QDR_ASK.ask"
-    while [ ! -f "$QDR_ASK.answer" ] && [ $i -lt 1500 ]; do
+    # half an hour: on a busy disk the tester may have to make room first
+    while [ ! -f "$QDR_ASK.answer" ] && [ $i -lt 9000 ]; do
         command sleep 0.2
         i=$((i + 1))
     done
@@ -227,14 +228,39 @@ QDR_CASE=${2%/cases*}
 QDR_RESULT=$QDR_CASE/cases/${QDR_CASE##*/}.result
 # what the result had before this check: the names of an earlier crash there are not this one's
 QDR_RESULT_SIZE=$(stat -c %s "$QDR_RESULT" 2> /dev/null)
+
+qdr_cores() {
+    find "$init_path" "$CUBRID" "$QDR_CASE" -name 'core*' -type f "$@" 2> /dev/null
+}
+
+qdr_look() {
+    [ -z "$QDR_LINE" ] && [ -n "$(qdr_cores -print -quit)" ] || return
+    QDR_LINE=": NOK found core file (CTP's check of it did not finish)"
+    qdr_save
+}
+
+# A process of this container is still writing its core. On a busy disk that takes minutes; after twenty it is as it is.
+qdr_dumping() {
+    [ $SECONDS -lt 1200 ] && grep -qs '^CoreDumping:[[:space:]]*1' "${QDR_PROC:-/proc}"/[0-9]*/status
+}
+
 # A crash counts also when this check is cut off, by a gdb that never ends for example: until CTP's text is complete, a
 # line like its own stands in for it. A check that did not end has excluded no core either.
 if [ "$1" = do_save_snapshot_by_type ]; then
     QDR_LINE=": NOK found $3 error (CTP's snapshot of it did not finish)"
-elif [ -n "$(find "$init_path" "$CUBRID" "$QDR_CASE" -name 'core*' -type f -print -quit 2> /dev/null)" ]; then
-    QDR_LINE=": NOK found core file (CTP's check of it did not finish)"
+    qdr_save
+else
+    qdr_look
+    if qdr_dumping; then
+        # CTP's check would take half a core for the whole
+        while qdr_dumping; do
+            command sleep 0.2
+            qdr_look
+        done
+        # the case is over: its cores once more (RegressionScript has counted them)
+        [ ! -f "$QDR_OUT/cores.found" ] || qdr_cores | wc -l > "$QDR_OUT/cores.found"
+    fi
 fi
-[ -z "$QDR_LINE" ] || qdr_save
 "$@"
 QDR_EXIT=$?
 QDR_LINE=""

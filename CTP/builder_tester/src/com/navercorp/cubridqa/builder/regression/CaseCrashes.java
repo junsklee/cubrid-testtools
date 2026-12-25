@@ -130,7 +130,7 @@ public final class CaseCrashes {
                 Files.write(tmp, store.answer(c.claim).getBytes(StandardCharsets.UTF_8));
                 Files.move(tmp, out.resolve(c.file + ".answer"), StandardCopyOption.ATOMIC_MOVE);
             } catch (IOException e) {
-                // the script waits a few minutes, then keeps the stacks under CTP's name
+                // the script waits half an hour, then keeps the stacks under CTP's name
                 log.warning("Crash of " + test + ": the answer could not be written: " + e);
             }
             crashes.add(c);

@@ -125,6 +125,9 @@ public final class RegressionScript {
             .append(CASE_PID_FILE).append("\" '").append(testScript).append("' <&8 8>&-; QDR_EXIT=$?; } 2>/dev/null\n");
         s.append("exec 8>&-\n");
         s.append("printf '\\n@@QDR-END %s %s@@\\n' '").append(token).append("' \"$QDR_EXIT\"\n");
+        // First of all: a case with a core gets more time for what follows
+        s.append("find $init_path $CUBRID \"${TESTCASE_DIR%/cases*}\" -name 'core*' -type f 2>/dev/null | wc -l > \"$QDR_OUT/")
+            .append(CORES_FILE).append("\"\n");
 
         // The text so far; crash_check.sh puts the whole one there when the after-case check is through. In one step: a
         // crash may be in the one before
@@ -136,8 +139,6 @@ public final class RegressionScript {
         // CTP's doFinalCheck: do_check_more_errors in the case's environment, from the home directory of the
         // account its text and links name (docs/QAHOME_REGRESSION.md, section 8)
         s.append("(\n");
-        s.append("  find $init_path $CUBRID \"${TESTCASE_DIR%/cases*}\" -name 'core*' -type f 2>/dev/null | wc -l > \"$QDR_OUT/")
-            .append(CORES_FILE).append("\"\n");
         s.append("  [ ! -d \"$QDR_OUT/crash.1\" ] || bash \"$QDR_OUT/").append(CaseCrashes.SCRIPT).append("\" qdr_tidy\n");
         s.append("  source /dev/stdin <<EOF\n");
         s.append("`grep -E \"SKIP_CHECK_FATAL_ERROR\" \"$TESTCASE_DIR/").append(testScript).append("\"`\n");

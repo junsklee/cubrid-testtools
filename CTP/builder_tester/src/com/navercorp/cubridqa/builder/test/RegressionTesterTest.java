@@ -51,6 +51,8 @@ public class RegressionTesterTest {
             ownCtp(root.resolve("own_ctp"));
             for (String mode : new String[] {"full", "stacks", "renamed", "inside"}) crash(root.resolve(mode), mode);
             containerGone(root.resolve("gone"));
+            halfCore(root.resolve("half"));
+            lateAnswer(root.resolve("late_answer"));
             checkEnds(root.resolve("ends"));
             groupAndLateResult(root.resolve("group"));
             fullStack(root.resolve("full_stack"));
@@ -692,7 +694,7 @@ public class RegressionTesterTest {
         /** Starts the script, in a process group of its own; commands in bin come before the system's. */
         Process start() throws Exception {
             write(root.resolve("run.sh"), "echo $$ > " + root.resolve("pid") + "\nexport PATH=" + root.resolve("bin") + ":$PATH TESTCASE_DIR="
-                + cases + "\nexport init_path=" + initPath + " CUBRID=" + cubrid + "\n"
+                + cases + "\nexport init_path=" + initPath + " CUBRID=" + cubrid + " QDR_PROC=" + root.resolve("proc") + "\n"
                 + RegressionScript.body("x.sh", TOKEN, null).replace("/workspace", ws.toString()));
             ProcessBuilder pb = new ProcessBuilder("setsid", "bash", root.resolve("run.sh").toString()).redirectErrorStream(true)
                 .redirectOutput(root.resolve("console").toFile());
@@ -849,6 +851,66 @@ public class RegressionTesterTest {
                     "QAHome shows a crash: " + shown(a).items());
             }
         }
+    }
+
+    /** On a busy disk a core takes minutes to be written: it counts as soon as its file is there, and CTP's check gets the whole one. */
+    static void halfCore(Path root) throws Exception {
+        String line = ": NOK found core file (CTP's check of it did not finish)";
+        String dies = "echo 'x-1 : OK' >> x.result\nmkdir -p $QDR_PROC/77\nprintf 'Name:\\tcub_server\\nCoreDumping:\\t1\\n' > $QDR_PROC/77/status\n"
+            + "(until [ -f ../file ]; do sleep 0.05; done; echo half > $CUBRID/core.77; until [ -f ../end ]; do sleep 0.05; done\n"
+            + "echo whole >> $CUBRID/core.77; printf 'CoreDumping:\\t0\\n' > $QDR_PROC/77/status) < /dev/null > /dev/null 2>&1 &\n";
+        for (String mode : new String[] {"after", "inside", "gone", "never"}) {
+            Container c = new Container(root.resolve(mode));
+            boolean inside = mode.equals("inside");
+            write(c.cases.resolve("x.sh"), dies + (inside ? ". $init_path/shell_utils.sh\ndo_check_more_errors $(pwd)\ncat $CUBRID/seen\n" : ""));
+            write(c.initPath.resolve("shell_utils.sh"), "function do_check_more_errors { cat $CUBRID/core.* > $CUBRID/seen; }\nfunction do_save_snapshot_by_type { :; }\n");
+            CaseCrashes.install(c.initPath, c.out, c.out.toString(), "10.0.0.7", 22, "qa", c.account.toString(), "");
+            if (mode.equals("never")) {
+                Path check = c.out.resolve("crash_check.sh");
+                String text = text(check);
+                write(check, text.replace("$SECONDS -lt 1200 ", "$SECONDS -lt 2 "));
+                check(!text(check).equals(text), "its limit");
+            }
+            // what else is read at the case's end can take minutes, too
+            script(c.root.resolve("bin/grep"), "case \"$*\" in *'No space left'*) until [ -f " + c.root + "/read ]; do sleep 0.05; done;; esac\nexec /bin/grep \"$@\"\n");
+            Path result = c.out.resolve(RegressionScript.RESULT_FILE), cores = c.out.resolve(RegressionScript.CORES_FILE), seen = c.cubrid.resolve("seen");
+            Process p = c.start();
+            if (!inside) await("the cores are counted first", () -> has(cores, "0\n"));
+            write(c.root.resolve("read"), "");
+            write(c.cases.resolveSibling("file"), "");
+            await("half a core counts", () -> has(result, line));
+            check(text(result).contains("x-1 : OK") && !Files.exists(seen), mode + ": and is waited for: " + text(result));
+            if (mode.equals("gone")) {
+                c.gone();
+                p.waitFor();
+                RegressionAnswer a = c.answer(c.crashes(3));
+                check(!a.console.done() && a.fault() == null && shown(a).hasCore(), "it counts when the container goes meanwhile: " + a.fault() + " " + a.result);
+                continue;
+            }
+            if (!mode.equals("never")) write(c.cases.resolveSibling("end"), "");
+            check(p.waitFor(60, TimeUnit.SECONDS), "the script ends");
+            RegressionAnswer a = c.answer(c.crashes(3));
+            check(text(seen).equals(mode.equals("never") ? "half\n" : "half\nwhole\n") && (!inside || a.console.console().equals("half\nwhole\n")), mode + ": CTP's check gets " + text(seen));
+            check(a.console.done() && a.fault() == null && a.coresFound == 1, mode + ": the cores are counted once more: " + a.coresFound + " " + a.fault());
+        }
+    }
+
+    /** The tester's answer to a crash may take half an hour: 0.2 s are nothing here. */
+    static void lateAnswer(Path root) throws Exception {
+        Container c = new Container(root);
+        write(c.cases.resolve("x.sh"), "echo 'x-1 : OK' >> x.result\necho core-bytes > $CUBRID/core.77\n");
+        Path naps = c.root.resolve("naps");
+        script(c.root.resolve("bin/sleep"), "echo >> " + naps + "\n");
+        c.ctp("");
+        Process p = c.start();
+        for (int some : new int[] {500, 1000, 1600}) await(some + " naps", () -> Files.exists(naps) && Files.size(naps) >= some);
+        CaseCrashes crashes = c.crashes(3);
+        await("its end", () -> {
+            crashes.poll();
+            return !p.isAlive();
+        });
+        RegressionAnswer a = c.answer(crashes);
+        check(a.fault() == null && a.crashes.getJSONObject(0).getString("kept").equals("full"), "it waits longer than five minutes: " + a.crashes);
     }
 
     /** How CTP's own after-case check ends, and what an answer says of it. */
