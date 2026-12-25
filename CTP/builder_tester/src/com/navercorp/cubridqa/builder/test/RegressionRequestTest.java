@@ -57,8 +57,9 @@ public class RegressionRequestTest {
     private static void optionsAreChecked() {
         check(RegressionOptions.of(new JSONObject()) == null, "a request without the object is none");
         RegressionOptions o = RegressionOptions.of(request());
-        check(o.readTimeoutMs() - com.navercorp.cubridqa.builder.tester.TestOrchestrator.QueueToken.LONG_WAIT_NANOS / 1_000_000 == (o.caseTimeoutMinutes + 60) * 60_000L,
-            "a case that a tester lets wait for as long as it may still has its own limit and an hour");
+        check(o.readTimeoutMs() - com.navercorp.cubridqa.builder.tester.TestOrchestrator.QueueToken.LONG_WAIT_NANOS / 1_000_000 == (o.caseTimeoutMinutes + 180) * 60_000L,
+            "a case that a tester lets wait for as long as it may still has its own limit, and three hours for what a slow disk may take around it: set-up 20 "
+            + "minutes, Docker's end of it 30, its own 30, the check with a core 60, the container 10");
         check(o.build.equals("11.5.0.3390-d0cfb4d") && o.maxPerTester == 0 && o.caseTimeoutMinutes == 60
             && o.scratchOnDisk && o.leaseMs == 30 * MIN && o.crashFullArchives == 3 && o.ctpCommit.isEmpty(), "defaults");
         String[][] bad = {

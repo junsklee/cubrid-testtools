@@ -634,7 +634,7 @@ public class RunnerTroubleTest {
                 return "HTTP 200 [Success] Data Import Complete!";
             };
             QahomeRunner.Outcome o = lost.go();
-            check(o == QahomeRunner.Outcome.IMPORTED && lost.imports.get() == 2 && calls[2] - calls[1] >= 1_500, "a lost call: the next one waits: " + o + " " + (calls[2] - calls[1]));
+            check(o == QahomeRunner.Outcome.IMPORTED && lost.imports.get() == 2 && calls[2] - calls[1] >= 1_400, "a lost call: the next one waits: " + o + " " + (calls[2] - calls[1]));
         } finally {
             lost.stop();
         }

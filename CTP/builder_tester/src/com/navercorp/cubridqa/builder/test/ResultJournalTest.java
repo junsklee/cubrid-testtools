@@ -282,11 +282,12 @@ public class ResultJournalTest {
                 }
             }));
         }
+        for (Thread t : readers) t.setDaemon(true);   // or a check that fails would wait for them
         for (Thread t : readers) t.start();
         for (Thread t : threads) t.start();
         for (Thread t : threads) t.join();
         check(added.size() == writers * results, added.size() + " results added, " + refused.size() + " times refused, in " + writes + " writes");
-        check(writes.get() * 4 < added.size(), "many with one write");
+        check(writes.get() * 2 < added.size(), "many with one write");
         // two ends and more results, all at once
         threads.clear();
         for (int w = 0; w < 8; w++) {

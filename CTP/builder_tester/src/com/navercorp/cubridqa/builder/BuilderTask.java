@@ -443,11 +443,14 @@ public class BuilderTask {
             if (consumerMode && consumerPool == null) {
                 throw new IllegalStateException("Consumer execution requested, but this Builder has no consumer queue");
             }
+            // A tester that takes the connection and does not answer in time is there, but slow (its disk, say): all of them
+            // together are asked again for up to two minutes
+            final long askLimitsUntil = System.nanoTime() + TimeUnit.MINUTES.toNanos(2);
             for (String worker : workerIps) {
                 // A consumer request runs one case per VM on up to consumer_max_parallel VMs
                 TesterCaps caps = CONSUMER_WORKER.equals(worker)
                     ? new TesterCaps(consumerPool.getMaxParallel(), consumerPool.getMaxParallel())
-                    : fetchTesterCaps(worker);
+                    : fetchTesterCaps(worker, 10_000, askLimitsUntil);
                 TesterLimits limits = clusterScheduler().limits();
                 // The consumer VMs are one queue of many VMs: no request is kept on them
                 limits.recordCaps(slotKey(worker), caps == null ? null : new TesterLimits.Caps(caps.heavyCap, caps.peakCap),
@@ -1597,13 +1600,9 @@ public class BuilderTask {
 
     /**
      * A tester's limits as its /health names them, or null without an answer. One that takes the connection and does not
-     * answer in time is there, but slow (its disk, say): it is asked again for up to two minutes.
+     * answer in time is asked again until askUntil (System.nanoTime).
      */
-    private TesterCaps fetchTesterCaps(String workerIp) {
-        return fetchTesterCaps(workerIp, 10_000, 120_000);
-    }
-
-    private TesterCaps fetchTesterCaps(String workerIp, int answerMs, int patienceMs) {
+    private TesterCaps fetchTesterCaps(String workerIp, int answerMs, long askUntil) {
         boolean connected = false;
         try {
             String host = workerIp;
@@ -1666,8 +1665,8 @@ public class BuilderTask {
                 taskLogger.warning("Health check responded with status: " + status + " from " + host + ":" + port);
             }
         } catch (Exception e) {
-            if (connected && e instanceof java.net.SocketTimeoutException && patienceMs > answerMs && !isCancelRequested()) {
-                return fetchTesterCaps(workerIp, answerMs, patienceMs - answerMs);
+            if (connected && e instanceof java.net.SocketTimeoutException && System.nanoTime() - askUntil < 0 && !isCancelRequested()) {
+                return fetchTesterCaps(workerIp, answerMs, askUntil);
             }
             taskLogger.log(Level.WARNING, "Failed to fetch tester concurrency from health endpoint", e);
         }

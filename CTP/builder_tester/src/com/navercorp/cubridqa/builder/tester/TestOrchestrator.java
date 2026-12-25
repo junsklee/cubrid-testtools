@@ -1228,7 +1228,7 @@ public class TestOrchestrator {
 
         /**
          * A case of a suite that has waited this long goes first. The Builder takes a case without an answer for lost after
-         * three hours and the case's own limit (RegressionOptions.readTimeoutMs).
+         * five hours and the case's own limit (RegressionOptions.readTimeoutMs).
          */
         public static final long LONG_WAIT_NANOS = java.util.concurrent.TimeUnit.HOURS.toNanos(2);
 

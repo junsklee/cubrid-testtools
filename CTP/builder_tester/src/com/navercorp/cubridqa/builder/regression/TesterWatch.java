@@ -13,7 +13,6 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -30,9 +29,9 @@ import java.util.logging.Logger;
  *
  * <p>So while a case is at a tester, the tester is asked since when it runs. The case is lost when another process
  * answers than the one that took it, or when the tester takes no connection for lostAfterMs. A tester that takes the
- * connection and gives no answer is there, but stands still, as while its disk does: later it goes on with its cases,
- * and their results are good. They are lost only after silentAfterMs. The connection of a lost case is closed, and it
- * is a system fault like any other.
+ * connection and gives no answer, or says that its disk hangs, is there, but stands still: later it goes on with its
+ * cases, and their results are good. They are lost only after silentAfterMs. The connection of a lost case is closed,
+ * and it is a system fault like any other.
  */
 public final class TesterWatch implements AutoCloseable {
     private static final Logger LOG = Logger.getLogger(TesterWatch.class.getName());
@@ -40,10 +39,12 @@ public final class TesterWatch implements AutoCloseable {
 
     /** What {@link Health} says of a tester that takes the connection and gives no answer. */
     public static final String SILENT = "";
+    /** What it says of one that answers, but whose disk hangs: its cases stand still. */
+    public static final String DISK_HANGS = "the disk hangs";
 
     /** Asks a tester for a sign of life. */
     public interface Health {
-        /** When its process started, in its own words; {@link #SILENT}; null when it takes no connection. */
+        /** When its process started, in its own words; {@link #SILENT}; {@link #DISK_HANGS}; null when it takes no connection. */
         String startedAt(String node);
     }
 
@@ -85,9 +86,9 @@ public final class TesterWatch implements AutoCloseable {
     private final List<Sent> sent = new ArrayList<>();
     private final Map<String, Long> answered = new HashMap<>();
     private final Map<String, String> processes = new HashMap<>();
-    // Testers that took a connection after their last answer. They stay here until they answer: a process that stands
-    // still does not empty its queue of connections, and once that is full it looks like a host that is gone
-    private final Set<String> silent = new HashSet<>();
+    // Testers that stand still, and how that shows. They stay here until they answer: a process that stands still does not
+    // empty its queue of connections, and once that is full it looks like a host that is gone
+    private final Map<String, String> silent = new HashMap<>();
     private Thread thread;
 
     public TesterWatch(Health health, long lostAfterMs, long silentAfterMs) {
@@ -131,7 +132,8 @@ public final class TesterWatch implements AutoCloseable {
                 JSONObject health = get("http://" + node + "/health", connectMs, answerMs);
                 said = health == null ? null : health.optJSONObject("code");
             }
-            return said == null ? BuildStamp.UNKNOWN : said.optString("startedAt", BuildStamp.UNKNOWN);
+            if (said == null) return BuildStamp.UNKNOWN;
+            return said.optBoolean("diskHangs") ? DISK_HANGS : said.optString("startedAt", BuildStamp.UNKNOWN);
         } catch (IOException | RuntimeException noAnswer) {
             return SILENT;
         }
@@ -162,8 +164,8 @@ public final class TesterWatch implements AutoCloseable {
 
     /** Keeps what a tester said; the process that answered, or null. */
     private String process(String node, String said) {
-        if (SILENT.equals(said)) {
-            silent.add(node);
+        if (SILENT.equals(said) || DISK_HANGS.equals(said)) {
+            silent.put(node, SILENT.equals(said) ? " takes connections, but has not answered" : "'s disk has taken no write");
             return null;
         }
         if (said != null) {
@@ -190,8 +192,8 @@ public final class TesterWatch implements AutoCloseable {
                 if (process != null) {
                     answered.put(node, now);
                 }
-                boolean there = silent.contains(node);
-                long limit = there ? silentAfterMs : lostAfterMs;
+                String still = silent.get(node);
+                long limit = still == null ? lostAfterMs : silentAfterMs;
                 for (Sent s : sent) {
                     if (!s.node.equals(node) || s.lost != null) {
                         continue;
@@ -203,7 +205,7 @@ public final class TesterWatch implements AutoCloseable {
                             s.lost = "tester " + node + " is another process than the one that took the case (started " + process + ")";
                         }
                     } else if (now - Math.max(s.since, answered.getOrDefault(node, s.since)) >= limit) {
-                        s.lost = "tester " + node + (there ? " takes connections, but" : "") + " has not answered for " + limit / 1000 + " s";
+                        s.lost = "tester " + node + (still == null ? " has not answered" : still) + " for " + limit / 1000 + " s";
                     }
                     if (s.lost != null) {
                         lost.add(s);
@@ -242,7 +244,7 @@ public final class TesterWatch implements AutoCloseable {
                     Thread.sleep(Math.min(LOOK_MS, Math.max(100, Math.min(lostAfterMs, silentAfterMs) / 4)));
                     try {
                         look();
-                    } catch (RuntimeException e) {
+                    } catch (Throwable e) {   // an Error too, as "unable to create new native thread": the next look comes
                         LOG.warning("Looking after the testers failed: " + e);
                     }
                 }

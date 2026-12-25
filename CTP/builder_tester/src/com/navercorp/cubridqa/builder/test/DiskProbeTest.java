@@ -62,14 +62,14 @@ public class DiskProbeTest {
         // a stall: seen while the write waits, also by a case that started during it
         takes = 15_000;
         during = () -> {
-            check(p.problem() != null && p.problem().contains("/work has been waiting for 15 s"), "a stall is a problem at once: " + p.problem());
+            check(p.hangs() && p.problem() != null && p.problem().contains("/work has been waiting for 15 s"), "a stall is a problem at once: " + p.problem());
             check(p.slow() && !p.health().getBoolean("ok") && p.health().getLong("syncMaxMs") == 15_000, "and slow: " + p.health());
             check(p.maxMsSince(now - 4_000_000_000L) == 4_000, "a case that started 4 s ago has waited 4 s of it");
         };
         long before = now;
         p.probe();
         during = null;
-        check(p.problem() == null && p.maxMsSince(before) == 15_000 && !p.slow(), "over: usable again, the case that ran meanwhile knows it");
+        check(!p.hangs() && p.problem() == null && p.maxMsSince(before) == 15_000 && !p.slow(), "over: usable again, the case that ran meanwhile knows it");
         check(p.maxMsSince(now - 2_000_000_000L) == 2_000, "a case that started 2 s before its end has 2 s of it");
 
         fails = "Input/output error";

@@ -124,6 +124,17 @@ public class HealthHandlerConcurrencyTest {
             throw new IllegalStateException("Expected at most fitMax: " + a2);
         }
 
+        // a look that gets an Error, as when there is no memory for a thread, does not end the looks: nothing leaves it
+        TestOrchestrator broken = new TestOrchestrator(config, null, null, null, false, null, null, null, null, capacity, sampler) {
+            @Override
+            public com.navercorp.cubridqa.builder.exec.RegressionExecutor getRegressionExecutor() {
+                throw new OutOfMemoryError("unable to create new native thread");
+            }
+        };
+        Method look = HealthHandler.class.getDeclaredMethod("lookAtDisk");
+        look.setAccessible(true);
+        look.invoke(new HealthHandler(config, new HttpResponseWriter(), capacity, broken, sampler));
+
         admissionWaitsForNoLog(tmpDir, cfg, capacity, sampler);
         System.out.println("HealthHandlerConcurrencyTest passed");
     }

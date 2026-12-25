@@ -1174,7 +1174,7 @@ public class RegressionTesterTest {
             write(c.cases.resolve("x.sh"), "echo 'x-1 : OK' >> x.result\n"
                 + "(exec -a cub_server_stand_in sleep 700) & echo $! > " + c.root.resolve("server") + "\nsleep 600\necho 'x-2 : OK' >> x.result\nsleep 600\n");
             // a server that dies with a core when it is told to stop, or a stop that hangs whatever it is told
-            script(c.root.resolve("bin/cubrid"), "[ \"$1 $2\" = 'service stop' ] || exit 1\n"
+            script(c.root.resolve("bin/cubrid"), "[ \"$1 $2\" = 'service stop' ] || exit 1\necho >> " + c.root.resolve("stops") + "\n"
                 + (hangs ? "trap '' TERM\nwhile :; do sleep 1; done\n" : "pkill -P $(cat " + c.out + "/case.pid) -f 'sleep 600'\nsleep 1\necho core > $CUBRID/core.77\n"));
             c.ctpsOwn(hangs ? "" : "g\\(\\)\n");
             CaseCrashes crashes = c.crashes(3);
@@ -1185,11 +1185,14 @@ public class RegressionTesterTest {
                 .replace("ipcs -m", "true").replace("-k 5 60", hangs ? "-k 1 1" : "-k 5 60");
             if (t.contains("ps -e") || t.contains("ipcs -m")) throw new AssertionError("this would end processes of this host");
             Process k = new ProcessBuilder("bash", "-c", t).redirectErrorStream(true).redirectOutput(c.root.resolve("timeout").toFile()).start();
+            Process beside = new ProcessBuilder("bash", "-c", t).redirectErrorStream(true).redirectOutput(c.root.resolve("beside").toFile()).start();
             await("the end of the script", () -> {
                 crashes.poll();
                 return !p.isAlive();
             });
             check(k.waitFor(20, TimeUnit.SECONDS) && text(c.root.resolve("timeout")).endsWith("timeout-handled\n"), "the timeout is handled");
+            check(beside.waitFor(20, TimeUnit.SECONDS) && text(c.root.resolve("beside")).endsWith("timeout-handled\n") && text(c.root.resolve("stops")).equals("\n"),
+                "of two at the same time one waits, and finds the case over: " + text(c.root.resolve("beside")) + text(c.root.resolve("stops")).length());
             RegressionAnswer a = c.answer(crashes);
             a.timedOut = true;
             check(a.console.done() && a.finalCheckExit == 0 && a.fault() == null, "the after-case check ran: " + a.fault());

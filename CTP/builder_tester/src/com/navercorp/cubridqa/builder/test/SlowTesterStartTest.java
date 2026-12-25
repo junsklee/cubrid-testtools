@@ -84,25 +84,32 @@ public class SlowTesterStartTest {
     }
 
     private static void limits(BuilderTask task, String node) throws Exception {
-        Method fetch = BuilderTask.class.getDeclaredMethod("fetchTesterCaps", String.class, int.class, int.class);
+        Method fetch = BuilderTask.class.getDeclaredMethod("fetchTesterCaps", String.class, int.class, long.class);
         fetch.setAccessible(true);
         asked.set(0);
         silent.set(2);
-        Object caps = fetch.invoke(task, node, 1_000, 60_000);
+        Object caps = fetch.invoke(task, node, 1_000, in(60_000));
         check(caps != null && number(caps, "heavyCap") == 24 && number(caps, "peakCap") == 28 && asked.get() >= 3,
             "two questions without an answer, then its limits: " + asked.get() + " questions");
         asked.set(0);
         silent.set(Integer.MAX_VALUE);
-        caps = fetch.invoke(task, node, 200, 600);
-        check(caps == null && asked.get() == 3, "it never answers: no limits after the time for it: " + asked.get() + " questions");
+        caps = fetch.invoke(task, node, 200, in(2_000));
+        check(caps == null && asked.get() > 1, "it never answers: no limits after the time for it: " + asked.get() + " questions");
+        asked.set(0);
+        caps = fetch.invoke(task, node, 200, in(0));
+        check(caps == null && asked.get() == 1, "that time is for all testers of the request: the next one gets one question");
         silent.set(0);
-        caps = fetch.invoke(task, "127.0.0.1:1", 500, 60_000);
+        caps = fetch.invoke(task, "127.0.0.1:1", 500, in(60_000));
         check(caps == null, "nobody takes the connection: no limits, at once");
         asked.set(0);
         silent.set(Integer.MAX_VALUE);
         task.requestCancel(false);
-        caps = fetch.invoke(task, node, 200, 60_000);
+        caps = fetch.invoke(task, node, 200, in(60_000));
         check(caps == null && asked.get() == 1, "nor does a cancelled request go on asking: " + asked.get() + " question");
+    }
+
+    private static long in(long ms) {
+        return System.nanoTime() + ms * 1_000_000;
     }
 
     private static int number(Object o, String field) throws Exception {

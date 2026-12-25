@@ -1,6 +1,7 @@
 package com.navercorp.cubridqa.builder.test;
 
 import com.navercorp.cubridqa.builder.qahome.BuilderClient;
+import com.navercorp.cubridqa.builder.qahome.QahomeRunner;
 import com.navercorp.cubridqa.builder.qahome.RunnerConfig;
 import com.navercorp.cubridqa.builder.regression.RegressionOptions;
 import com.sun.net.httpserver.HttpExchange;
@@ -241,6 +242,8 @@ public class RunnerClientTest {
         check(r.getString("tcSource").equals("commit") && r.getString("tcCommit").equals(COMMIT) && r.getString("shellTcBranch").equals("develop")
             && r.getJSONArray("officialBuilds").length() == 1 && r.getString("buildType").equals("debug") && !r.has("callbackUrl"),
             "request: one build at the pinned commit, no callback");
+        check(QahomeRunner.Timing.of(c).stuckMs == RegressionOptions.of(r).readTimeoutMs() + 60 * 60_000L,
+            "request: without a result it is given up an hour after the Builder gave up its last case");
         check(reg.getString("run").equals("261223-193000-012-000001") && reg.getString("key").equals("s1") && !reg.has("maxPerTester")
             && !reg.has("testerMaxTests") && !reg.has("coreExcludes")
             && reg.getJSONObject("caseEnv").getString("TEST_BIG_SPACE").equals("/home/qa/big_space"),

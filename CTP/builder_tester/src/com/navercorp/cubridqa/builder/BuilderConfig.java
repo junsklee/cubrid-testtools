@@ -1098,7 +1098,7 @@ public class BuilderConfig {
 
     /**
      * regression_tester_silent_seconds (Builder): the same for a tester that takes the connection and gives no
-     * answer (1800 by default). Its process stands still, as while its disk does, and goes on afterwards.
+     * answer, or says that its disk hangs (1800 by default). It stands still, and goes on afterwards.
      */
     public int getRegressionTesterSilentSeconds() {
         return intProperty("regression_tester_silent_seconds", 1800, 1, 86_400);

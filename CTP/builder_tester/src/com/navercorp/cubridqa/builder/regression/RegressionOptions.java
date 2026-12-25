@@ -144,11 +144,12 @@ public final class RegressionOptions {
     }
 
     /**
-     * How long the Builder waits for a tester's answer to one case at most: the case's own limit, and three
-     * hours for a slot, the image, the set-up and the check with a large core.
+     * How long the Builder waits for a tester's answer to one case at most: the case's own limit, and five hours. A tester
+     * whose disk is slow may take that: two hours for a slot (QueueToken.LONG_WAIT_NANOS), 20 minutes for the set-up, 30 until
+     * Docker ends a case whose time is over, 30 until it has ended, 60 for the check beside a core, 10 for the container.
      */
     public long readTimeoutMs() {
-        return (caseTimeoutMinutes + 180) * MINUTE;
+        return (caseTimeoutMinutes + 300) * MINUTE;
     }
 
     /**

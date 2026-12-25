@@ -60,31 +60,31 @@ public class BuildStampTest {
             Field taskLogger = BuilderTask.class.getDeclaredField("taskLogger");
             taskLogger.setAccessible(true);
             taskLogger.set(task, log);
-            Method fetch = BuilderTask.class.getDeclaredMethod("fetchTesterCaps", String.class);
+            Method fetch = BuilderTask.class.getDeclaredMethod("fetchTesterCaps", String.class, int.class, long.class);
             fetch.setAccessible(true);
             JSONObject concurrency = new JSONObject().put("max", 1).put("maxWhileHeavy", 1);
 
             health[0] = new JSONObject().put("concurrency", concurrency).put("code",
                 new JSONObject().put("fingerprint", "aaaaaaaaaaaa").put("built", "x").put("startedAt", "y")).toString();
-            fetch.invoke(task, worker);
+            fetch.invoke(task, worker, 3_000, System.nanoTime());
             check(WARNINGS.isEmpty(), "same code: no warning: " + WARNINGS);
 
             health[0] = new JSONObject().put("concurrency", concurrency).put("code",
                 new JSONObject().put("fingerprint", "bbbbbbbbbbbb").put("built", "2026-10-21T04:12:00Z")
                     .put("startedAt", "2026-10-21T04:13:00Z")).toString();
-            fetch.invoke(task, worker);
+            fetch.invoke(task, worker, 3_000, System.nanoTime());
             check(WARNINGS.size() == 1 && WARNINGS.get(0).contains("bbbbbbbbbbbb") && WARNINGS.get(0).contains("aaaaaaaaaaaa")
                 && WARNINGS.get(0).contains("2026-10-21T04:13:00Z"), "other code: warning names both: " + WARNINGS);
 
             WARNINGS.clear();
             health[0] = new JSONObject().put("concurrency", concurrency).toString();
-            fetch.invoke(task, worker);
+            fetch.invoke(task, worker, 3_000, System.nanoTime());
             check(WARNINGS.size() == 1 && WARNINGS.get(0).contains("no code fingerprint"),
                 "tester from before fingerprints: warning: " + WARNINGS);
 
             WARNINGS.clear();
             stamp.remove("fingerprint");
-            fetch.invoke(task, worker);
+            fetch.invoke(task, worker, 3_000, System.nanoTime());
             check(WARNINGS.isEmpty(), "Builder without a stamp (not built by compile.sh): no warning: " + WARNINGS);
         } finally {
             server.stop(0);

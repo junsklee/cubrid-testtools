@@ -79,7 +79,6 @@ public final class RegressionExecutor {
     private static final long MINUTE_MS = Long.getLong("bt.regression.minute.ms", 60_000L);
     /** How long Docker may take to end a case whose time is over, and how often it is asked. */
     private static final int END_LIMIT_SECONDS = 150;
-    private static final int END_TRIES = 3;
     /** How long a container may take to go when its script is done: it unmounts, and Docker deletes its files. */
     private static final int GONE_MINUTES = 5;
     private static final long SWEEP_INTERVAL_MS = TimeUnit.MINUTES.toMillis(10);
@@ -185,6 +184,11 @@ public final class RegressionExecutor {
         crashState = crashes.health();
     }
 
+    /** Whether the disk hangs, by {@link DiskProbe}'s limit; asks only what is in memory. */
+    public boolean diskHangs() {
+        return disk != null && disk.hangs();
+    }
+
     /** Whether the tester waits with its next regression case because its disk is slow; alone: DiskProbe.holds. */
     public boolean holds(int running, String testKey, boolean alone) {
         return disk != null && disk.holds(running, testKey, alone);
@@ -205,7 +209,7 @@ public final class RegressionExecutor {
                     clean = clean || removeLeftovers(log);
                     if (sharedCtp != null) sharedCtp.sweep(System.currentTimeMillis());
                     crashes.sweep();
-                } catch (RuntimeException e) {
+                } catch (Throwable e) {   // an Error too, as "unable to create new native thread": this goes on
                     log.log(Level.WARNING, "Cleaning up crash archives failed", e);
                 }
                 try {
@@ -667,7 +671,11 @@ public final class RegressionExecutor {
                 return held >= 0 || stats == null ? held : stats.currentMemMb();
             }, memory::heldMb, () -> endAll(process));
             long launched = System.nanoTime();
-            long endedAt = 0;
+            long endedAt = 0;     // a timed-out case has the finish limit from here on: its time was over, or Docker has ended it
+            long endNext = 0;     // when Docker is asked to end it, while it has not done so
+            long endPause = MINUTE_MS / 6;
+            boolean asked = false;
+            long countedAt = 0;   // when its cores were seen to be counted
             while (!console.done() && !console.closed()) {
                 long now = System.nanoTime();
                 if (CancelledRequests.isCancelled(requestId)) {
@@ -685,14 +693,29 @@ public final class RegressionExecutor {
                         a.timedOut = true;
                         log.warning("Regression case " + request.getTestPath() + " timed out after " + timeoutMinutes
                             + " min; ending it as CTP does");
-                        endCase(container, console, log);
-                        endedAt = System.nanoTime();
-                    } else if (a.timedOut && now - endedAt > TimeUnit.MILLISECONDS.toNanos(finishMs)) {
+                        endedAt = endNext = now;
+                    }
+                    if (a.timedOut && now - endedAt > TimeUnit.MILLISECONDS.toNanos(finishMs)) {
                         break;   // the case does not end: a fault, unless a crash was found
                     }
-                } else if (now - console.endedNanos() > TimeUnit.MILLISECONDS.toNanos(
-                        caseCrashes.any() || coresFound(out) != 0 ? crashMs : finishMs)) {
-                    break;       // the after-case check hangs: a fault, unless a crash was found
+                    if (a.timedOut && !asked && now - endNext >= 0) {
+                        asked = endCase(container, log);
+                        if (asked) {
+                            endedAt = System.nanoTime();
+                        } else {
+                            endNext = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(endPause);
+                            endPause = Math.min(2 * endPause, MINUTE_MS);
+                        }
+                    }
+                } else {
+                    int cores = coresFound(out);
+                    if (cores >= 0 && countedAt == 0) countedAt = now;
+                    // counting them can take long on a slow disk, and only then the check begins
+                    boolean clean = cores == 0 && !caseCrashes.any();
+                    if (now - console.endedNanos() > TimeUnit.MILLISECONDS.toNanos(crashMs)
+                            || clean && now - countedAt > TimeUnit.MILLISECONDS.toNanos(finishMs)) {
+                        break;   // the after-case check hangs: a fault, unless a crash was found
+                    }
                 }
                 if (!memory.hasId()) memory.id(readText(cid, 100));
                 if (!saved.get() && Files.exists(out.resolve(RegressionScript.RESULT_FILE))) saved.set(true);
@@ -800,16 +823,14 @@ public final class RegressionExecutor {
         }
     }
 
-    /** Ends a timed-out case inside its container, the way CTP does. Docker can fail, or be late on a busy disk: it is asked again while the case runs. */
-    private static void endCase(String container, RegressionConsole console, Logger log) throws InterruptedException {
-        for (int left = END_TRIES; left > 0 && !console.ended() && !console.closed(); left--) {
-            try {
-                DockerCtl.output(END_LIMIT_SECONDS, Arrays.asList("docker", "exec", container, "bash", "-c", RegressionScript.timeoutScript()));
-                return;
-            } catch (IOException e) {
-                log.warning("Could not end the timed-out case in " + container + ": " + e.getMessage());
-            }
-            Thread.sleep(MINUTE_MS / 6);
+    /** Ends a timed-out case inside its container, the way CTP does; false when Docker failed, or was late on a busy disk: then it is asked again. */
+    private static boolean endCase(String container, Logger log) throws InterruptedException {
+        try {
+            DockerCtl.output(END_LIMIT_SECONDS, Arrays.asList("docker", "exec", container, "bash", "-c", RegressionScript.timeoutScript()));
+            return true;
+        } catch (IOException e) {
+            log.warning("Could not end the timed-out case in " + container + ": " + e.getMessage());
+            return false;
         }
     }
 

@@ -71,12 +71,14 @@ public class HealthHandler implements HttpHandler {
         looks.scheduleWithFixedDelay(this::lookAtLists, 0, LISTS_SECONDS, TimeUnit.SECONDS);
     }
 
-    /** GET /alive: which process this is. Only a tester that is gone or stands still as a whole does not answer. */
+    /** GET /alive: which process this is, and whether its disk hangs. Only a tester that is gone or stands still as a whole does not answer. */
     public HttpHandler alive() {
-        String answer = new JSONObject().put("startedAt", BuildStamp.startedAt()).toString();
         return exchange -> {
+            JSONObject answer = new JSONObject().put("startedAt", BuildStamp.startedAt());
+            RegressionExecutor regression = testOrchestrator == null ? null : testOrchestrator.getRegressionExecutor();
+            if (regression != null && regression.diskHangs()) answer.put("diskHangs", true);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
-            responseWriter.sendText(exchange, 200, answer);
+            responseWriter.sendText(exchange, 200, answer.toString());
         };
     }
 
@@ -85,7 +87,7 @@ public class HealthHandler implements HttpHandler {
             diskPressure = nodeCapacity.isDiskPressure();
             RegressionExecutor regression = testOrchestrator == null ? null : testOrchestrator.getRegressionExecutor();
             if (regression != null) regression.lookAtDisk();
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {   // an Error too: after what is thrown here there is no next look
             logger.log(Level.WARNING, "Could not look at the disk for /health", e);
         }
     }
@@ -95,7 +97,7 @@ public class HealthHandler implements HttpHandler {
             nodeId = lookUpNodeId();
             packages = listBuildPackages();
             images = listDockerImages();
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             logger.log(Level.WARNING, "Could not list images and packages for /health", e);
         }
     }

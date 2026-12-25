@@ -772,7 +772,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `Tester ...: QAHome may not find its crash archives (...)` * | The address in the crash links is wrong | `regression_ssh_host` in the tester's settings (3.3), then restart the tester |
 | `Left out ...: ...` * | This tester got no cases at the last look: it does not answer, its disk hangs or is full, or it runs old code | 7.2 |
 | `Disk of ...: slow at N of K looks; ...` | How often the disk was slow. -1 ms: not measured yet | Slow at more than a quarter of the looks: `regression_disk_slow_ms` must be 10000 in the tester's settings. If it is, tell the owner of the storage |
-| `Cases that ran again waited ... for a tester whose disk is not slow` | Failed cases, or cases with a system fault: 30 minutes at most | |
+| `Cases that ran again waited ... for a disk fast enough for a run alone` | Failed cases, or cases with a system fault: 30 minutes at most | |
 | `Write given up: ...` * | The database refused a row for good | Give the line to the developers of builder-tester. QAHome lacks this row |
 | `Accounting problem: ...` * | Rows are missing in QAHome's database, also after two more starts | The same. The run was imported without them |
 | `Accounting problem: QAHome has imported this run N times ...` * | Two calls of the import were at work at the same moment, for example one by hand. Each failure stands in QAHome's list twice | The statements of 1.8 show both rows. Delete the one with the **lower** `id`, `verify_item` first: QAHome's failure list may show only the newer one |
@@ -869,7 +869,7 @@ mail (`... (cut here: the whole report is ...)`).
 | `the case did not start: ...`, `Docker is not available on this tester` | Mostly Docker's own text follows. `systemctl status docker` on the tester |
 | `this tester does not run regression cases (no Docker, or VM mode)` | Take it out of `testers=` (6.5) |
 | `the container ended while the case ran` | Somebody removed the container, or Docker was restarted |
-| `no answer from the tester (...)` | In the brackets: `Connection refused`: the tester was stopped and not back after 5 minutes, 7.2. `... has not answered for N s`: its machine is down, stands still or has no network, 7.2. `... takes connections, but has not answered for N s`: its process stood still for half an hour, most likely on its disk: tell the storage's owner. `... is another process than the one that took the case ...`: it was started again, nothing to do |
+| `no answer from the tester (...)` | In the brackets: `Connection refused`: the tester was stopped and not back after 5 minutes, 7.2. `... has not answered for N s`: its machine is down, stands still or has no network, 7.2. `... takes connections, but has not answered for N s`, `...'s disk has taken no write for N s`: it stood still for half an hour, most likely on its disk: tell the storage's owner. `... is another process than the one that took the case ...`: it was started again, nothing to do |
 | `no image of the build: ...` | The package, Docker Hub or the disk; the text says which. On all testers: 7.6 |
 | `testcase checkout failed: ...`, `no CTP for the case: ...` | The tester cannot get code from GitHub: 7.7 |
 | `the container's set-up took over 20 minutes` | The tester is overloaded or its disk is slow |
@@ -920,7 +920,7 @@ Tester, `bin/tester_output.log`:
 | `Failed to start tester: Missing required configuration: ...`, `... Directory does not exist: shell_tc_dir = ...` | It did not start. Repair its settings file |
 | `[DiskProbe] the disk is slow: ...`, `... is fast again after N s: ...`, `... starts all the same after N s: ...` | `limit 10000`: no new regression case starts while 4 tests run. `limit 500`: a failed case that runs alone waits, up to 30 minutes |
 | `Removed N regression container(s) an earlier run of this tester left behind`, `Removed the work directories of N case(s) an earlier run of this tester left behind: ...` | Tidying up after the tester or its machine died. The second line names the cases that ran then. Again and again: 7.9 |
-| `Could not remove container ...`, `Could not remove the regression containers left behind: ...`, `Could not end the timed-out case in ...` | Docker is in trouble: `systemctl status docker`, `df -h`. The tester tries again: a timed-out case after 10 s, three times in all; what an earlier run left behind every 30 s; the containers of its own cases every 10 minutes |
+| `Could not remove container ...`, `Could not remove the regression containers left behind: ...`, `Could not end the timed-out case in ...` | Docker is in trouble: `systemctl status docker`, `df -h`. The tester tries again: a timed-out case after 10 s, then every minute, for half an hour; what an earlier run left behind every 30 s; the containers of its own cases every 10 minutes |
 | `Crash archive ... deleted: older than 15 days`, `... deleted: free disk space is N MB` | Old archives go. The second one: the disk is getting full (6.9) |
 | `Free disk space is N MB, M MB are wanted; the K crash archives of finished runs have only L MB and stay` | Deleting all archives would not be enough, so none is deleted. Free something else (6.9) |
 | `Crash archive ...: the archive could not be moved to ...`, `Crash archives: the index could not be written: ...` | The tester cannot write to `ERROR_BACKUP`: disk space or rights (3.2, step 5) |
@@ -932,7 +932,7 @@ Builder, `bin/builder_output.log` and the request's own log:
 |---|---|
 | `Nobody asked for the results for 1800 s; the request is cancelled` | The runner is gone. The next runner sends the rest again |
 | `N system faults in a row on ...; no new case there for 300 s` | That tester is broken. Look at it (7.2) |
-| `tester ... has not answered for N s; N case(s) there are lost` (also `takes connections, but has not ...`), `tester ... is another process than the one that took the case (started ...); N case(s) there are lost` | The tester is gone, or was started again. Its cases run again |
+| `tester ... has not answered for N s; N case(s) there are lost` (also `takes connections, but has not ...`, `...'s disk has taken no write ...`), `tester ... is another process than the one that took the case (started ...); N case(s) there are lost` | The tester is gone, or was started again. Its cases run again |
 | `Cannot close the connection to ...` | Nothing to do |
 | `Cannot write the result of ... to the journal: ...` | The Builder's disk is full (6.9) |
 | `The Builder restarted while this request was running; it did not finish. Send it again.` | The runner does that by itself |

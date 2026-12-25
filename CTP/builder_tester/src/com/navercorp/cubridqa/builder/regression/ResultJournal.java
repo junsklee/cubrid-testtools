@@ -114,11 +114,10 @@ public final class ResultJournal implements AutoCloseable {
     }
 
     private void started(long next) {
-        count++;
-        if (count >= starts.length) {
+        if (count + 1 >= starts.length) {
             starts = Arrays.copyOf(starts, starts.length * 2);
         }
-        starts[count] = next;
+        starts[++count] = next;
     }
 
     /** Adds an entry and returns its number (the first is 1). When this fails, nothing was added. */
@@ -198,19 +197,27 @@ public final class ResultJournal implements AutoCloseable {
     }
 
     private synchronized void through(List<Line> lines, IOException failed) {
-        for (Line line : lines) {
-            if (failed != null) {
-                line.failed = failed;
-                continue;
+        try {
+            for (Line line : lines) {
+                if (failed != null) {
+                    line.failed = failed;
+                    continue;
+                }
+                started(starts[count] + line.bytes.length);
+                line.number = count;
+                if (line.end != null) {
+                    end = line.end;
+                }
             }
-            started(starts[count] + line.bytes.length);
-            line.number = count;
-            if (line.end != null) {
-                end = line.end;
+        } finally {
+            for (Line line : lines) {
+                if (line.number == 0 && line.failed == null) {
+                    line.failed = new IOException("No memory to count the entry");   // the next write overwrites it
+                }
             }
+            writing = false;
+            notifyAll();
         }
-        writing = false;
-        notifyAll();
     }
 
     /** Writes how the request ended, once. */

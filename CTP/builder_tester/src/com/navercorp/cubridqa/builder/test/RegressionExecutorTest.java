@@ -809,26 +809,27 @@ public class RegressionExecutorTest {
     private static void slowAround(Path dir) throws Exception {
         String ok = "say START; echo 'x-1 : OK' > $W/regression/result; ";
         String counted = "echo 0 > $W/regression/cores.found; ";
-        String[][] cases = {   // the container, bt.regression.minute.ms with regression_finish_minutes=1, the step, status and fault
+        String[][] cases = {   // the container, bt.regression.minute.ms with regression_finish_minutes=2, the step, status and fault
             {"timeout", ok + "until_ ended; sleep 1; say END 137; " + counted + "say DONE\n", "4000", "overdue", "fail", ""},
-            {"cores", ok + "say END 0; sleep 6; " + counted + "say DONE\n", "4000", "case", "pass", ""},
-            {"check", ok + "say END 0; " + counted + "exec sleep 100\n", "2000", "case", "execution_error", "CTP's after-case check did not finish"},
+            {"refuses", ok + "exec sleep 100\n", "500", "overdue", "execution_error", "the case could not be ended after its timeout"},
+            {"cores", ok + "say END 0; sleep 6; " + counted + "sleep 1; say DONE\n", "2000", "case", "pass", ""},
+            {"check", ok + "say END 0; " + counted + "exec sleep 100\n", "1000", "case", "execution_error", "CTP's after-case check did not finish"},
             {"health", ok + "say END 0; " + counted + "say DONE; phase done; until_ go\n", "60000", "goes", "pass", ""},
-            {"container", ok + "say END 0; " + counted + "say DONE; exec sleep 100\n", "500", "case", "pass", ""},
-            {"stuck", ok + "say END 0; " + counted + "say DONE; exec sleep 100\n", "500", "stuck", "pass", ""}};
+            {"container", ok + "say END 0; " + counted + "say DONE; exec sleep 100\n", "1000", "case", "pass", ""},
+            {"stuck", ok + "say END 0; " + counted + "say DONE; exec sleep 100\n", "1000", "stuck", "pass", ""}};
         for (String[] c : cases) {
             Path d = dir.resolve(c[0]);
             stage(d, c[1]);
-            // ending a case fails twice, and then takes longer than the case has after it
+            // ending a case fails three times (always for "refuses"), and then takes longer than the case has left
             write(d.resolve("bin/docker"), text(d.resolve("bin/docker")).replace("\nesac\n",
-                "\nexec) echo >> tries; [ $(wc -l < tries) = 3 ] || { echo busy; exit 1; }; sleep 5; touch ended;;\nesac\n"));
-            write(d.resolve("tester.conf"), text(d.resolve("tester.conf")) + "regression_finish_minutes=1\n");
+                "\nexec) echo >> tries; [ $(wc -l < tries) = " + (c[0].equals("refuses") ? 0 : 4) + " ] || { echo busy; exit 1; }; sleep 5; touch ended;;\nesac\n"));
+            write(d.resolve("tester.conf"), text(d.resolve("tester.conf")) + "regression_finish_minutes=2\n");
             write(d.resolve("minute"), c[2]);
             if (c[3].equals("stuck")) write(d.resolve("stuck"), "");
             check(run(c[3], d) == 0, c[0] + ": it ends");
             JSONObject answer = new JSONObject(text(d.resolve("answer")));
             JSONObject seen = answer.getJSONObject("regression");
-            check(answer.getString("status").equals(c[4]) && seen.getString("fault").equals(c[5]) && seen.getBoolean("timedOut") == c[0].equals("timeout")
+            check(answer.getString("status").equals(c[4]) && seen.getString("fault").equals(c[5]) && seen.getBoolean("timedOut") == c[3].equals("overdue")
                 && seen.getString("result").equals("x-1 : OK\n"), c[0] + ": " + answer);
             boolean goes = !c[1].endsWith("sleep 100\n");
             check(text(d.resolve("docker.log")).contains("rm -f " + text(d.resolve("name"))) != goes, c[0] + ": its container is removed when it does not go");
@@ -993,7 +994,15 @@ public class RegressionExecutorTest {
                 break;
             }
             case "soon": {
-                executor(dir, () -> { }).startHousekeeping(LOG);
+                java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean();
+                Logger log = new Logger("soon", null) {   // no memory for a moment: the housekeeping goes on
+                    @Override
+                    public void log(java.util.logging.LogRecord r) {
+                        if (!once.getAndSet(true)) throw new OutOfMemoryError("unable to create new native thread");
+                        LOG.log(r);
+                    }
+                };
+                executor(dir, () -> { }).startHousekeeping(log);
                 String no = "Could not remove the regression containers left behind";
                 for (int i = 0; i < 600 && !text(dir.resolve("soon.out")).contains(no); i++) Thread.sleep(50);
                 check(text(dir.resolve("soon.out")).contains(no) && Files.exists(dir.resolve("work/test_1")), "Docker does not remove them at first");

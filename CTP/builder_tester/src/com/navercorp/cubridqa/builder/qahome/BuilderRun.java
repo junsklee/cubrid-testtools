@@ -98,7 +98,7 @@ abstract class BuilderRun {
             Timing t = new Timing();
             t.infraWaitMs = c.infraWaitMinutes * 60_000L;
             t.testerWaitMs = c.testerWaitMinutes * 60_000L;
-            t.stuckMs = (c.caseTimeoutMinutes + 240) * 60_000L;   // RegressionOptions.readTimeoutMs and an hour
+            t.stuckMs = (c.caseTimeoutMinutes + 360) * 60_000L;   // RegressionOptions.readTimeoutMs and an hour
             t.aloneBudgetMs = c.aloneBudgetMinutes * 60_000L;
             return t;
         }
@@ -553,8 +553,10 @@ abstract class BuilderRun {
         long median = disk.optLong("syncMs", -1);
         long paused = disk.optLong("pausedMs");
         long[] d = disks.computeIfAbsent(tester, t -> new long[] {0, 0, -1, paused, paused});
-        d[0]++;
-        if (slow) d[1]++;
+        if (waitingForDisk == 0) {   // while cases wait for a disk there are more looks: they would weigh too much
+            d[0]++;
+            if (slow) d[1]++;
+        }
         d[2] = Math.max(d[2], median);
         if (paused < d[4]) d[3] = 0;   // the tester started anew
         d[4] = paused;
@@ -576,7 +578,7 @@ abstract class BuilderRun {
             b.append('\n');
         }
         long waited = waitedForDisk + (waitingForDisk == 0 ? 0 : now() - waitingForDisk);
-        if (waited > 0) b.append("Cases that ran again waited ").append(minutes(waited)).append(" for a tester whose disk is not slow\n");
+        if (waited > 0) b.append("Cases that ran again waited ").append(minutes(waited)).append(" for a disk fast enough for a run alone\n");
         return b.toString();
     }
 

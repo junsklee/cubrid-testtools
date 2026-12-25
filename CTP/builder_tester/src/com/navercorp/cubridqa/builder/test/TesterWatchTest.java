@@ -141,6 +141,18 @@ public class TesterWatchTest {
         check(e2.lost() != null && e2.lost().contains("another process"), "started again: the other one is lost at once: " + e2.lost());
         e1.close();
         e2.close();
+        // it answers, but its disk hangs: its cases stand still, whatever the process says
+        TesterWatch.Sent e4 = w.sent("e:1", () -> closed.add("e4"));
+        health.put("e:1", TesterWatch.DISK_HANGS);
+        later(w, 300, 285);
+        health.put("e:1", "12:30");
+        later(w, 15);
+        health.put("e:1", TesterWatch.DISK_HANGS);
+        later(w, 300, 285);
+        check(e4.lost() == null, "nearly ten minutes twice, and the disk went on in between: its case is still there: " + e4.lost());
+        later(w, 15);
+        check(e4.lost() != null && e4.lost().equals("tester e:1's disk has taken no write for 600 s"), "ten minutes: its case is lost: " + e4.lost());
+        e4.close();
         health.put("e:1", "12:30");
         TesterWatch.Sent e3 = w.sent("e:1", () -> closed.add("e3"));
         health.remove("e:1");
@@ -188,6 +200,8 @@ public class TesterWatchTest {
         pages[0] = new JSONObject().put("startedAt", "10:00").toString();
         pages[1] = new JSONObject().put("code", new JSONObject().put("startedAt", "from /health")).toString();
         check("10:00".equals(ask(node)), "/alive says since when the process runs: " + ask(node));
+        pages[0] = new JSONObject().put("startedAt", "10:00").put("diskHangs", true).toString();
+        check(TesterWatch.DISK_HANGS.equals(ask(node)), "and whether its disk hangs: " + ask(node));
         pages[0] = null;
         check("from /health".equals(ask(node)), "an older tester has it in /health: " + ask(node));
         pages[1] = "{}";

@@ -189,13 +189,14 @@ public final class DiskProbe {
         return max;
     }
 
+    /** Whether a write has been waiting for so long that the disk counts as hanging. */
+    public synchronized boolean hangs() {
+        return waitingMs() >= stallMs;
+    }
+
     /** Why the disk cannot be used now, or null. */
     public synchronized String problem() {
-        long waiting = waitingMs();
-        if (waiting >= stallMs) {
-            return "a synced 4 KB write to " + where + " has been waiting for " + waiting / 1000 + " s";
-        }
-        return failure;
+        return hangs() ? "a synced 4 KB write to " + where + " has been waiting for " + waitingMs() / 1000 + " s" : failure;
     }
 
     public synchronized boolean slow() {
