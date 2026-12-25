@@ -215,6 +215,8 @@ function run_shell_docker()
     most=$(conf_number runner_restarts 10)
     pause=$(conf_number runner_restart_pause_seconds 60)
     restarts=0
+    # another run's runner cancels the open requests of runs without a runner. In the pauses this file says that one comes back
+    echo "$$ $(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)" > "$(run_dir)/starter"
     while true; do
         "$java" "-Xmx$heap" '-XX:OnOutOfMemoryError=kill -9 %p' -Dfile.encoding=UTF-8 -jar "$jar" "$(settings_for_build)" 2>&1 | tee -a "$tmplog"
         rc=${PIPESTATUS[0]}
@@ -235,6 +237,7 @@ function run_shell_docker()
         # after the pause: QAHome's cancel kills the runner a moment before this script, and that needs no mail
         [ $restarts != 1 ] || mail_owner "stopped with work left (runner exit $rc)" "It is started again now, and again if need be: $most times at most."
     done
+    rm -f "$(run_dir)/starter"
     if needs_a_look $rc; then
         mail_owner "needs a look (runner exit $rc, started again $restarts time(s))" "The run ended. $note"
     fi

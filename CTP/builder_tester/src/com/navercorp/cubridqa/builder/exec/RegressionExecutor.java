@@ -177,7 +177,13 @@ public final class RegressionExecutor {
             : new DiskProbe(Paths.get(config.getWorkDir(), ".disk_probe_" + config.getTesterPort()), config.getRegressionDiskProbeSeconds() * 1000L,
                 config.getRegressionDiskSlowMs(), config.getRegressionDiskStallMs(), config.getRegressionDiskSlowMinCases(),
                 config.getRegressionDiskAloneSlowMs(), config.getRegressionDiskAloneWaitMinutes() * 60_000L);
+        if (imageBuilder instanceof DockerImageBuilder) ((DockerImageBuilder) imageBuilder).setOwnerLabels(ownerLabels());
         lookAtDisk();
+    }
+
+    /** What {@link #removeLeftovers} knows a container of this tester by. */
+    private List<String> ownerLabels() {
+        return Arrays.asList("--label", INSTANCE_LABEL + "=" + instance, "--label", PROCESS_LABEL + "=" + process);
     }
 
     /** Gets what /health says of the free space and the crash archives. It can take minutes while the disk hangs, which {@link DiskProbe} says. */
@@ -623,7 +629,7 @@ public final class RegressionExecutor {
         Path cid = workDir.resolve("container.id");
         cmd.addAll(Arrays.asList("--name", container, "--cidfile", cid.toString()));
         DockerLabels.addRequestLabel(cmd, requestId);
-        cmd.addAll(Arrays.asList("--label", INSTANCE_LABEL + "=" + instance, "--label", PROCESS_LABEL + "=" + process));
+        cmd.addAll(ownerLabels());
         // /tmp stays on the disk, as on the CTP nodes: a RAM disk would be full at some size and take the testers' memory
         cmd.addAll(Arrays.asList("--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined", "--init", "--shm-size=2g"));
         if (scratch != null) {

@@ -25,6 +25,7 @@ public class DockerImageBuilder {
     private static final Logger logger = Logger.getLogger(DockerImageBuilder.class.getName());
     
     private final BuilderConfig config;
+    private volatile List<String> ownerLabels = new ArrayList<>();
     private final Path workDir;
     private final Map<String, String> imageCache = new ConcurrentHashMap<>();
     private final Map<String, Long> imageBuildTime = new ConcurrentHashMap<>();
@@ -270,6 +271,11 @@ public class DockerImageBuilder {
         return getOrBuildImage(commitHash, "unknown", buildPackage);
     }
     
+    /** Options for the containers in which images are made, so that the tester finds the one it left behind when it was killed. */
+    public void setOwnerLabels(List<String> options) {
+        ownerLabels = new ArrayList<>(options);
+    }
+
     /**
      * Build Docker image directly from the tar.gz package
      */
@@ -288,6 +294,7 @@ public class DockerImageBuilder {
         runCommand.add("run");
         runCommand.add("--name");
         runCommand.add(containerName);
+        runCommand.addAll(ownerLabels);
         runCommand.add("-v");
         runCommand.add(buildPackage.toAbsolutePath().toString() + ":/mnt/build.tar.gz:ro");
         runCommand.add("-v");

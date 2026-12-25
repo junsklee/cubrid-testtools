@@ -664,9 +664,12 @@ abstract class BuilderRun {
     /** In a run's directory: none of its Builder requests is open. */
     private static final String NO_OPEN_REQUESTS = "no_open_requests";
 
+    /** In a run's directory while its run_shell_docker.sh lives, also in the pause before it starts the runner again: process id and start time. */
+    private static final String STARTER = "starter";
+
     /** All that a run's directory can have: the runner's files and those of run_shell_docker.sh. A directory with another file stays. */
     private static final String[] FILES_OF_A_RUN = {"run.jsonl", "report.txt", "message.env", "message.env.tmp", "runner.log",
-        "shell_docker.conf", NO_OPEN_REQUESTS, "lock"};
+        "shell_docker.conf", NO_OPEN_REQUESTS, STARTER, "lock"};
 
     private static void noOpenRequests(File dir, PrintStream out) {
         try {
@@ -695,6 +698,10 @@ abstract class BuilderRun {
             boolean old = System.currentTimeMillis() - last > cfg.stateKeepDays * 24L * 3_600_000L;
             boolean closed = !started || new File(d, NO_OPEN_REQUESTS).exists();
             if (closed && !old) continue;
+            if (starterLives(d)) {
+                log("run " + d.getName() + " will be started again: left alone");
+                continue;
+            }
             try (FileChannel ch = FileChannel.open(new File(d, "lock").toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
                 FileLock l = tryLock(ch);
                 if (l == null) {
@@ -714,6 +721,18 @@ abstract class BuilderRun {
             } catch (IOException e) {
                 log("earlier run " + d.getName() + ": " + e.getMessage());
             }
+        }
+    }
+
+    /** Whether the script that starts this run's runner again still runs. The start time tells it from a later process with the same id. */
+    private static boolean starterLives(File dir) {
+        try {
+            String[] w = new String(Files.readAllBytes(new File(dir, STARTER).toPath()), StandardCharsets.UTF_8).trim().split(" ");
+            if (w.length != 2 || !w[0].matches("\\d{1,10}")) return false;
+            String stat = new String(Files.readAllBytes(new File("/proc/" + w[0] + "/stat").toPath()), StandardCharsets.UTF_8);
+            return stat.substring(stat.lastIndexOf(')') + 2).split(" ")[19].equals(w[1]);   // field 22; the name before it can have blanks
+        } catch (IOException | RuntimeException e) {
+            return false;   // no such file or process
         }
     }
 
