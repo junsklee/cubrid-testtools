@@ -49,6 +49,7 @@ public class QahomeRunnerTest {
         root = scratch("qahome_runner_test");
         try {
             normal();
+            times();
             repeats();
             images();
             nothingChecked();
@@ -580,6 +581,7 @@ public class QahomeRunnerTest {
             check(r.builder.faultedAt.equals(Arrays.asList("fault1@10.0.0.1:8090")), "normal: the fault was on the first tester: " + r.builder.faultedAt);
             for (JSONObject b : r.builder.bodies) {
                 check(CTP_COMMIT.equals(b.getJSONObject("regression").optString("ctpCommit")), "normal: every request names the CTP commit of the plan: " + b);
+                check(!b.getJSONObject("regression").has("caseMs"), "normal: QAHome has no earlier run, so no times: " + b);
             }
             check(r.report().contains("\nCTP: " + CTP_COMMIT + "\n"), "normal: so does the report");
             JSONObject again1 = r.builder.bodies.get(1);
@@ -600,6 +602,50 @@ public class QahomeRunnerTest {
                 "normal: run again after the end: no new rows, no second import: " + again + " imports " + r.imports.get());
         } finally {
             r.stop();
+        }
+    }
+
+    /** A run in QAHome before this one: its cases and their times in ms. */
+    private static void earlier(FakeQahomeDb db, int mainId, String build, String category, int planned, int results, Object... casesAndMs) {
+        db.insert("shell_main", "main_id", mainId, "test_build", build, "category", category, "executed_scenario", planned,
+            "success_num", results - 1, "fail_num", 1);
+        for (int i = 0; i < casesAndMs.length; i += 2) {
+            db.insert("shell_items", "main_id", mainId, "case_file", PREFIX + path((String) casesAndMs[i]), "elapse_time", casesAndMs[i + 1]);
+        }
+    }
+
+    /** The times of QAHome's last two complete runs go to the Builder with each request; a run that cannot read them does without. */
+    static void times() throws Exception {
+        String older = "11.5.0.3380-aaaaaaa";
+        for (boolean readable : new boolean[] {true, false}) {
+            Run r = new Run("msg-times-" + readable, new Properties());
+            try {
+                earlier(r.db, 9, older, "shell", 6, 6, "slow", 9_000_000);
+                earlier(r.db, 50, older, "shell", 6, 6, "pass", 900_000, "flaky", 10_000, "fail", 40_000);
+                earlier(r.db, 60, older, "shell", 6, 6, "pass", 2_000, "flaky", 30_000, "core", -1);
+                earlier(r.db, 70, older, "shell", 60, 6, "pass", 5_000_000);
+                earlier(r.db, 80, older, "shell_debug", 6, 6, "pass", 6_000_000);
+                earlier(r.db, 90, "11.4.2.1900-bbbbbbb", "shell", 6, 6, "pass", 7_000_000);
+                earlier(r.db, 95, older, "shell", 2, 2, "pass", 8_000_000);
+                if (!readable) r.db.unreadable = "elapse_time";
+                QahomeRunner.Outcome o = r.go();
+                check(o == QahomeRunner.Outcome.IMPORTED, "times: imported: " + o + "\n" + r.log());
+                JSONObject ms = r.builder.bodies.get(0).getJSONObject("regression").optJSONObject("caseMs");
+                if (readable) {
+                    check(ms != null && ms.length() == 3 && ms.getLong(path("pass")) == 900_000 && ms.getLong(path("flaky")) == 30_000
+                        && ms.getLong(path("fail")) == 40_000, "times: the longer one of the last two complete runs of the version and the category: " + ms);
+                    for (JSONObject b : r.builder.bodies) {
+                        JSONObject some = b.getJSONObject("regression").optJSONObject("caseMs");
+                        if (some == null) continue;
+                        for (String test : some.keySet()) check(b.getJSONArray("tests").toList().contains(test), "times: only the request's own cases: " + b);
+                    }
+                } else {
+                    check(ms == null && r.log().contains("QAHome does not say how long the cases take (the query took too long)"),
+                        "times: a run without them: " + ms + "\n" + r.log());
+                }
+            } finally {
+                r.stop();
+            }
         }
     }
 

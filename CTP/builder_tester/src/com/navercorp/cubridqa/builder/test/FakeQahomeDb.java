@@ -37,6 +37,8 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
     private boolean breakAfter;
     /** The error for an insert or update with these parameters, or null: a lock somebody holds, for instance. */
     public volatile java.util.function.BiFunction<String, Map<Integer, Object>, String> refuse;
+    /** A select with this text in it fails; null: none. */
+    public volatile String unreadable;
     /** While true nothing can be opened. */
     public volatile boolean away;
 
@@ -197,6 +199,8 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
                 switch (m.getName()) {
                     case "setNull":
                         return params.put((Integer) a[0], null);
+                    case "setQueryTimeout":
+                        return null;
                     case "executeUpdate":
                         return step(() -> update(sql, params));
                     case "executeQuery":
@@ -261,6 +265,9 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
 
         private List<List<Object>> select(String sql, Map<Integer, Object> params) throws SQLException {
             List<List<Object>> out = new ArrayList<>();
+            if (unreadable != null && sql.contains(unreadable)) {
+                throw new SQLException("the query took too long");
+            }
             if (sql.equals("select last_insert_id()")) {
                 List<Object> one = new ArrayList<>();
                 one.add(lastId);
@@ -289,7 +296,7 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
                 throws SQLException {
             int n = firstParam;
             for (String term : where.split("(?i) and ")) {
-                Matcher m = Pattern.compile("(\\w+)(<=|=)(\\?|'[^']*')").matcher(term.trim());
+                Matcher m = Pattern.compile("(\\w+)(<=|>=|=)(\\?|'[^']*')").matcher(term.trim());
                 if (!m.matches()) {
                     throw new SQLException("condition not known here: " + term);
                 }
@@ -298,8 +305,10 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
                 if (value == null || expected == null) {
                     return false;
                 }
-                int order = String.valueOf(value).compareTo(String.valueOf(expected));
-                if (m.group(2).equals("=") ? order != 0 : order > 0) {
+                int order = value instanceof Number && expected instanceof Number
+                    ? Long.compare(((Number) value).longValue(), ((Number) expected).longValue())
+                    : String.valueOf(value).compareTo(String.valueOf(expected));
+                if (m.group(2).equals("=") ? order != 0 : m.group(2).equals("<=") ? order > 0 : order < 0) {
                     return false;
                 }
             }
@@ -323,6 +332,9 @@ public final class FakeQahomeDb implements QahomeWriter.Connections, WriteQueue.
                     case "getInt":
                         last[0] = rows.get(at[0]).get((Integer) a[0] - 1);
                         return last[0] == null ? 0 : ((Number) last[0]).intValue();
+                    case "getDouble":
+                        last[0] = rows.get(at[0]).get((Integer) a[0] - 1);
+                        return last[0] == null ? 0.0 : ((Number) last[0]).doubleValue();
                     case "getTimestamp":
                         last[0] = rows.get(at[0]).get((Integer) a[0] - 1);
                         return last[0];

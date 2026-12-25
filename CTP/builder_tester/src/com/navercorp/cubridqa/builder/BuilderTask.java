@@ -5258,10 +5258,14 @@ public class BuilderTask {
                         // a case of a regression run must get its result, however big it looks
                         .takesIdleNode(regression != null);
 
+                    long expectedMs = pred == null ? 0 : pred.tpredMs;
+                    if (regression != null) {
+                        expectedMs = regression.options.expectedMs(testPath, expectedMs, pred == null ? 0 : pred.confidence);
+                    }
+                    if (expectedMs > 0) {
+                        tib.predictedDurationMs(expectedMs);
+                    }
                     if (pred != null) {
-                        if (pred.tpredMs > 0) {
-                            tib.predictedDurationMs(pred.tpredMs);
-                        }
                         if (pred.cpuPct >= 0) {
                             tib.predictedCpuPct(pred.cpuPct);
                         }

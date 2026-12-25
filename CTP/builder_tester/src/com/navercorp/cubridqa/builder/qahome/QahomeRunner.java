@@ -69,6 +69,8 @@ public final class QahomeRunner extends BuilderRun {
     private final Map<String, Judge.Decision> replayedRows = new LinkedHashMap<>();
     private final List<Judge.Decision> replayedFailedRuns = new ArrayList<>();
     private final List<String> accountingProblems = new ArrayList<>();
+    /** How long the cases took in QAHome's last runs; without it the Builder knows what its testers know. */
+    private Map<String, Long> took = Collections.emptyMap();
 
     public QahomeRunner(RunnerConfig cfg, BuilderClient builder, QahomeWriter.Connections db, WriteQueue.Probe probe,
                         Importer importer, Timing timing, PrintStream out) {
@@ -207,6 +209,7 @@ public final class QahomeRunner extends BuilderRun {
         }
         queue = new WriteQueue(probe, timing.writePauseMs);
         writeReplayed();
+        if (!state.finished()) readTimes();
 
         follow();
         return finish();
@@ -224,6 +227,16 @@ public final class QahomeRunner extends BuilderRun {
         log("plan: " + state.plannedCount() + " cases to run, " + state.skippedByMacro().size() + " skipped by macro, "
             + state.skippedByList().size() + " by the list" + (state.ctpCommit().isEmpty() ? "" : "; CTP " + state.ctpCommit()));
         return null;
+    }
+
+    /** For the order of the cases only: whatever goes wrong here, the run goes on without it. */
+    private void readTimes() {
+        try {
+            took = CaseTimes.read(db, cfg.category, cfg.build, mainId, state.plannedCount());
+            log("QAHome's last runs say how long " + took.size() + " cases take: the longest start first");
+        } catch (SQLException | RuntimeException e) {
+            log("QAHome does not say how long the cases take (" + e.getMessage() + "): their order is the Builder's");
+        }
     }
 
     /** Waits for the rows, counts them, comments and imports. */
@@ -552,7 +565,11 @@ public final class QahomeRunner extends BuilderRun {
 
     @Override
     JSONObject request(String key, List<String> tests, List<String> testers, boolean alone) {
-        return cfg.request(key, tests, testers, alone);
+        JSONObject request = cfg.request(key, tests, testers, alone);
+        JSONObject ms = new JSONObject();
+        for (String t : tests) ms.putOpt(t, took.get(t));
+        if (ms.length() > 0) request.getJSONObject("regression").put("caseMs", ms);
+        return request;
     }
 
     @Override

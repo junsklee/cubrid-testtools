@@ -3,6 +3,7 @@ package com.navercorp.cubridqa.builder.regression;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
@@ -57,6 +58,8 @@ public final class RegressionOptions {
     public final CaseFiles files;
     /** What to keep of the files a case writes, or null. */
     public final Capture capture;
+    /** How long the cases took before, in ms, as far as the runner knows. Only for their order: see {@link #expectedMs}. */
+    private final Map<String, Long> caseMs = new HashMap<>();
 
     /**
      * CTP's log capture of a re-run (rerun_common.sh: rerun_capture_script): the first line of the case's script
@@ -129,6 +132,10 @@ public final class RegressionOptions {
                 caseEnv.put(name, value);
             }
         }
+        JSONObject took = o.optJSONObject("caseMs");
+        if (took != null) {
+            for (String test : took.keySet()) caseMs.put(test, took.optLong(test));   // no reason to refuse a run
+        }
     }
 
     /** The options of request, or null when it is not a regression request. */
@@ -139,6 +146,15 @@ public final class RegressionOptions {
         JSONObject o = request.optJSONObject(FIELD);
         require(o != null, "must be an object");
         return new RegressionOptions(o, request.optJSONArray("officialBuilds"));
+    }
+
+    /**
+     * How long a case will take: what the testers say, unless none of them has run it (confidence 0: they say 30 s for each
+     * such case, and the longest would start wherever their names put them). Then it is the runner's time; 0: nobody knows.
+     */
+    public long expectedMs(String test, long testersMs, double confidence) {
+        long known = caseMs.getOrDefault(test, 0L);
+        return known > 0 && confidence <= 0 ? known : Math.max(0, testersMs);
     }
 
     /** Whether the cases are failed ones that run once more on testers kept quiet for them. */

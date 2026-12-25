@@ -107,6 +107,10 @@ on with the same `shell_main` and the same Builder requests. The rules it adds:
   While all disks are slow, as after an outage, they go first only when three quarters are gone.
 - **One CTP.** The plan names the CTP commit, and every request of the run asks for it: a merge into CTP's
   `develop` during the night changes nothing half-way.
+- **The longest first.** Before its first request the runner reads how long each case took in the last two complete runs of
+  the category (`CaseTimes`; those of the same version first, the longer time counts) and sends that with the request
+  (`caseMs`, section 6). New testers know nothing: without it the first run on six VMs started its longest cases after 34
+  minutes of 49. Three small reads by key; when they fail, the run goes on in the Builder's own order.
 - **A submission runs once.** The ledger has it, with a key (`s1`, `s2`, ...), before the Builder gets it.
   Until the Builder's answer is known the runner sends it again under the same key, also after a restart.
   The Builder starts a key once and answers with the first request's id.
@@ -263,6 +267,7 @@ section 11.
 | Journal | `log/regression/<request>.jsonl`, one line per finished case (`test`, `node`, `at`, the tester's whole `result`), written to disk before the result counts anywhere; results that come while the disk is still at the ones before are written together, with one sync. Its own directory: a tester on the Builder's host deletes the request's log directory at a cancel. Compressed after 3 days, and still read when a runner asks; deleted after 14. It survives a Builder restart |
 | `key` | A second request with the same `run` and `key` starts nothing: the answer is `accepted` with the first one's `taskId`, also after a Builder restart (`log/regression/keys/`, kept 14 days). `/queue/remove` takes `run` and `key` too. A request cancelled that way before it is queued does not start |
 | `maxPerTester` | At most this many cases of the request at once on one tester |
+| `caseMs` | How long the cases took before, in ms by case, as far as the runner knows. The Builder starts the longest cases first and asks every tester of the request how long each one takes; a case that none of them has run it takes for 30 s, and the longest would start wherever its name puts it. For such a case the runner's time counts. It is for the order only: the memory a case needs is known to the testers that have run it, and to the others through the Builder |
 | `testerMaxTests` | While the request runs, its testers take at most this many tests at once, whoever sent them. A busy tester drains to that number first. For alone runs: a developer's 40 tests beside a failed case would make its second run no better than its first. `/status` shows it as `quietLimit` |
 | `quickDiskFirst` | A tester gets no case of the request while one with a quicker disk takes tests and does not rest, be it full of somebody else's: its next free place is for the case. First come those whose disk is not too slow for a run alone, then those that would let such a case wait for it, then those whose disk has been slow for so long that they would not (`slowForAlone` and `holdsAlone` in `/health`, asked every 5 s). So a request can name every tester, and when their disks change places its cases follow. Always so with `testerMaxTests`; the runner asks for it, too, for cases that all met a system fault. To an older Builder, whose `/testers` does not name it, the runner names only testers whose disk is quick. In the other requests a slow disk is the last choice while there are places elsewhere, and takes no place away |
 | Lease | A request whose results nobody asked for in `leaseMinutes` is cancelled at its testers (checked every 5 s); its journal stays |

@@ -89,6 +89,15 @@ public class RegressionRequestTest {
             check(refused(r), "refused: " + conf);
         }
         r = request();
+        check(RegressionOptions.of(r).expectedMs("shell/a.sh", 30_000, 0) == 30_000, "a case that nobody knows: what the testers say");
+        r.getJSONObject("regression").put("caseMs", new JSONObject("{'shell/a.sh':900000,'shell/b.sh':'long','shell/c.sh':-1}"));
+        o = RegressionOptions.of(r);
+        check(o.expectedMs("shell/a.sh", 30_000, 0) == 900_000 && o.expectedMs("shell/a.sh", 0, -1) == 900_000, "no tester has run it: the runner's time");
+        check(o.expectedMs("shell/a.sh", 14_000, 0.05) == 14_000, "one has run it: the tester's time");
+        check(o.expectedMs("shell/b.sh", 30_000, 0) == 30_000 && o.expectedMs("shell/c.sh", 30_000, 0) == 30_000 && o.expectedMs("shell/d.sh", -1, -1) == 0,
+            "a time that is none counts as unknown, and refuses no run");
+        check(!o.forTester().has("caseMs"), "the testers do not get the times of all cases with every case");
+        r = request();
         r.put("officialBuilds", new JSONArray().put("11.5.0.3390-d0cfb4d").put("11.5.0.3391-d0cfb4e"));
         check(refused(r), "two builds are refused");
     }
