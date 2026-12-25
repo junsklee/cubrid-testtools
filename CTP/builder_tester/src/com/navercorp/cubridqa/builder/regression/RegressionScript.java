@@ -127,7 +127,8 @@ public final class RegressionScript {
         s.append("{ mkfifo \"$QDR_OUT/stdin\" && exec 8<> \"$QDR_OUT/stdin\" && rm -f \"$QDR_OUT/stdin\"; } 2>/dev/null || exec 8< /dev/null\n");
         // An old util-linux has no such option, and every case would fail without a word of its own
         s.append("setsid -w true || { echo \"regression: this image's setsid cannot wait (-w)\"; exit 3; }\n");
-        s.append("printf '@@QDR-START %s@@\\n' '").append(token).append("'\n");
+        // A newline first: a line that something before left without an end would hide the marker, and the case as "did not start"
+        s.append("printf '\\n@@QDR-START %s@@\\n' '").append(token).append("'\n");
         // In the foreground, as CTP runs it (a background job would ignore SIGINT); exec keeps the pid. When the case's shell is
         // killed, as after a timeout, this one says so on its stderr: not a word of the case. The case gets a shell and a session
         // around it as from sshd: "kill 0" in a case ends its process group, which must not be this script's. A case that ignores

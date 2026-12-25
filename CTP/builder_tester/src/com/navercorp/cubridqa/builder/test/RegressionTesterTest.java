@@ -186,6 +186,16 @@ public class RegressionTesterTest {
 
         c = read("@@QDR-START " + TOKEN.replace('0', '1') + "@@\nx\n", 1 << 20);
         check(!c.started(), "another token does not start the case");
+
+        // What the script itself prints, after something that left its line without an end
+        String mark = null;
+        for (String l : RegressionScript.body("x.sh", TOKEN, null).split("\n")) {
+            if (l.startsWith("printf ") && l.contains("@@QDR-START ")) mark = l;
+        }
+        Process p = new ProcessBuilder("bash", "-c", "printf 'no end of line'; " + mark + "; echo x").start();
+        c = new RegressionConsole(TOKEN, 1 << 20);
+        c.readAll(p.getInputStream());
+        check(c.started() && "x\n".equals(c.console()), "an unfinished line hides the start of the case: " + mark);
     }
 
     // ------------------------------------------------------------------ health
