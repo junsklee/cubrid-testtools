@@ -27,6 +27,8 @@ import java.util.List;
  */
 public final class ResultJournal implements AutoCloseable {
     private static final String END = "end";
+    /** Made before it is needed: nobody may wait for a writer that had no memory left to say so. */
+    private static final IOException NOT_COUNTED = new IOException("No memory to count the entry");
     /** What is written at once at most, one entry at least. */
     private static final int WRITE_BYTES = 64 << 20;
 
@@ -212,7 +214,7 @@ public final class ResultJournal implements AutoCloseable {
         } finally {
             for (Line line : lines) {
                 if (line.number == 0 && line.failed == null) {
-                    line.failed = new IOException("No memory to count the entry");   // the next write overwrites it
+                    line.failed = NOT_COUNTED;   // the next write overwrites it
                 }
             }
             writing = false;
