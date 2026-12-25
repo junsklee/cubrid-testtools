@@ -440,9 +440,12 @@ public final class MemoryEviction {
     private void stop(Run r) {
         String failed = null;
         try {
-            if (r.endAll != null) r.endAll.run();
-            killer.accept(r.container);
-        } catch (RuntimeException e) {
+            try {
+                if (r.endAll != null) r.endAll.run();
+            } finally {
+                killer.accept(r.container);
+            }
+        } catch (Throwable e) {   // an Error too: the stop is over for the check
             failed = e.toString();
         }
         long took;

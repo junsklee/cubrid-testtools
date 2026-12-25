@@ -295,7 +295,7 @@ fault** in the answer, and the runner sends the case elsewhere.
   cases: after a crash of the host, what ran then. Whose a directory is stands in a file beside the case's files, written
   first and deleted last: whenever a tester is killed, the next one knows what is left (but for an empty directory,
   which goes with the daily sweep). What Docker is too busy to remove runs on beside the new cases: the tester tries again
-  every 30 s, until it is gone. A container of its own cases that Docker
+  every 30 s for ten minutes, then every 10 minutes, until it is gone. A container of its own cases that Docker
   does not remove within 5 minutes, or a directory that cannot be removed, no longer holds its case's slot: the tester
   answers, and tries again every 10 minutes.
 - **CTP** comes from the repository at the commit the Builder fixed for the request (`shell_ctp_from_repo`), whatever
@@ -319,7 +319,8 @@ fault** in the answer, and the runner sends the case elsewhere.
   and every line as `name = value`. Some cases depend on both. A tester does the same with `cubridConf` (the lines are
   in `shell_docker.conf`), once per build, in a container of its own; each case gets the files before it starts. The
   results are the same, byte for byte, as those of a deployment by CTP. When that container fails, its case is a system
-  fault, and one of the cases that waited for it tries again, twice at most.
+  fault, and one of the cases that waited for it tries again, twice at most, unless Docker did not answer for the 20 minutes
+  it has.
   A parameter that an older version does not know would keep its server from starting. `run_shell_docker.sh` gives the
   runner a copy of the settings without it, made by CTP's `strip_unsupported_conf_params`, as `run_shell.sh` does. So
   does `rerun_shell_docker.sh` for QAHome's re-runs, as `rerun_shell.sh`.

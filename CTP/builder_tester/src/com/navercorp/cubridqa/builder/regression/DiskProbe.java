@@ -96,7 +96,11 @@ public final class DiskProbe {
     public void start() {
         Thread t = new Thread(() -> {
             while (true) {
-                probe();
+                try {
+                    probe();
+                } catch (Throwable e) {
+                    // no memory for a moment: the next one comes
+                }
                 try {
                     Thread.sleep(intervalMs);
                 } catch (InterruptedException e) {
@@ -120,7 +124,7 @@ public final class DiskProbe {
         String wrong = null;
         try {
             write.run(n);
-        } catch (IOException | RuntimeException e) {
+        } catch (Throwable e) {   // an Error too, or the disk would seem to hang for ever
             wrong = "a 4 KB write to " + where + " failed: " + e.getMessage();
         }
         synchronized (this) {

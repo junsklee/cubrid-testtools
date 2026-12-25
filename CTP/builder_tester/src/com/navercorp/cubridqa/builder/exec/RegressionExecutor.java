@@ -84,6 +84,8 @@ public final class RegressionExecutor {
     private static final long SWEEP_INTERVAL_MS = TimeUnit.MINUTES.toMillis(10);
     /** As long as something of an earlier process is there: its containers may still run, beside the new cases. */
     private static final long LEFTOVERS_INTERVAL_MS = MINUTE_MS / 2;
+    /** How often what an earlier process left behind is looked for at that interval: what is there still cannot be removed. */
+    private static final int LEFTOVERS_TRIES = 20;
     private static final int REMOVE_LIMIT_SECONDS = 300;
     /** For the container that makes CUBRID's configuration files: seconds, but on a busy disk its start alone takes minutes. */
     private static final int CONF_LIMIT_SECONDS = 1200;
@@ -202,7 +204,7 @@ public final class RegressionExecutor {
         if (disk != null) disk.start();
         Thread t = new Thread(() -> {
             boolean clean = false;
-            while (true) {
+            for (int tries = 1; ; tries++) {
                 try {
                     address = Address.of(config);
                     removeStuck(log);
@@ -213,7 +215,7 @@ public final class RegressionExecutor {
                     log.log(Level.WARNING, "Cleaning up crash archives failed", e);
                 }
                 try {
-                    Thread.sleep(clean ? SWEEP_INTERVAL_MS : LEFTOVERS_INTERVAL_MS);
+                    Thread.sleep(clean || tries > LEFTOVERS_TRIES ? SWEEP_INTERVAL_MS : LEFTOVERS_INTERVAL_MS);
                 } catch (InterruptedException e) {
                     return;
                 }

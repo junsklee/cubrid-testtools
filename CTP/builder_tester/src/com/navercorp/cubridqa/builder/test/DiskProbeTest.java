@@ -19,6 +19,7 @@ public class DiskProbeTest {
         DiskProbe.Write write = n -> {
             now += takes * 1_000_000L;
             if (during != null) during.run();
+            if ("no memory".equals(fails)) throw new OutOfMemoryError(fails);
             if (fails != null) throw new IOException(fails);
         };
         DiskProbe p = new DiskProbe(write, "/work", 10_000, 200, 10_000, 4, 500, 30 * 60_000L, () -> now);
@@ -71,6 +72,15 @@ public class DiskProbeTest {
         during = null;
         check(!p.hangs() && p.problem() == null && p.maxMsSince(before) == 15_000 && !p.slow(), "over: usable again, the case that ran meanwhile knows it");
         check(p.maxMsSince(now - 2_000_000_000L) == 2_000, "a case that started 2 s before its end has 2 s of it");
+
+        fails = "no memory";
+        p.probe();
+        now += 100_000_000_000L;
+        check(!p.hangs() && String.valueOf(p.problem()).contains("failed: no memory"), "an Error ends the write, not the probe: " + p.problem());
+        fails = null;
+        takes = 5;
+        p.probe();
+        check(p.problem() == null, "the next one is good: " + p.problem());
 
         fails = "Input/output error";
         probes(p, 1);

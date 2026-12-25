@@ -452,6 +452,20 @@ public class MemoryEvictionTest {
         logger.removeHandler(noMemory);
         logger.setUseParentHandlers(true);
         check(killed.toString().equals("[x]"), "three checks that failed, and no memory for the lines about them: the fourth one stops a case: " + killed);
+
+        // its processes cannot be ended from inside: the container is killed all the same, and the stop has an end
+        killed.clear();
+        AtomicLong clock = new AtomicLong(1_000_000);
+        ev = new MemoryEviction(7168, 11264, 2, 0, 1, 1, false, () -> 100, killed::add, clock::get);
+        ev.begin("x", 0);
+        MemoryEviction.attach("x", () -> 500.0, () -> 500.0, () -> {
+            throw new OutOfMemoryError("for the test");
+        });
+        ev.begin("y", 0);
+        MemoryEviction.attach("y", () -> 300.0);
+        clock.addAndGet(60_000);
+        ev.check();
+        check(killed.toString().equals("[x]") && ev.stopsUnderWay() == 0, "it cannot be ended from inside: " + killed + ", " + ev.stopsUnderWay() + " stops under way");
     }
 
     /** What the kernel says a container holds. */

@@ -142,7 +142,11 @@ public class SharedCheckoutTest {
         }
 
         for (int i = 1; i < n; i++) {
+            File dirOfIt = checkouts.get(i).getParent().toFile();
+            long last = dirOfIt.lastModified();
             sync.cleanupRequestWorkspace(LOG, "req_" + i);
+            check(dirOfIt.lastModified() > last, "its age counts from the end of the last request that used it");
+            dirOfIt.setLastModified(System.currentTimeMillis() - (n - i) * 60_000L);
         }
         check(Files.isDirectory(checkouts.get(0)), "the held checkout survives the others' release");
         int left = 0;
@@ -156,10 +160,10 @@ public class SharedCheckoutTest {
         check(Files.isDirectory(checkouts.get(n - 1)), "the most recently used stays");
 
         sync.cleanupRequestWorkspace(LOG, "req_other");
-        check(!Files.exists(checkouts.get(0).getParent()), "once released, the oldest goes too");
+        check(Files.isDirectory(checkouts.get(0)) && !Files.exists(checkouts.get(2).getParent()), "once released it is the last used, and the oldest of the others goes");
 
         // an evicted checkout comes back on demand
-        Path back = sync.prepareSharedCheckout(LOG, "req_back", "develop", shas.get(0));
+        Path back = sync.prepareSharedCheckout(LOG, "req_back", "develop", shas.get(1));
         check(Files.isRegularFile(back.resolve("shell/_01/case1/cases/case1.sh")), "an evicted checkout is created again");
     }
 

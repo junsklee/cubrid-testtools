@@ -368,10 +368,12 @@ public class TcRepoSync {
 
     /** Drops requestId's leases, then removes unleased shared checkouts beyond the newest ones. */
     private void releaseSharedCheckouts(Logger log, String safeRequestId) {
-        for (java.util.Set<String> holders : sharedLeases.values()) {
-            holders.remove(safeRequestId);
-        }
         Path requestsRoot = getRequestsRoot().resolve(".shared");
+        for (Map.Entry<String, java.util.Set<String>> e : sharedLeases.entrySet()) {
+            // its age counts from here on: a request can take hours, and the next one of its run wants the same checkout
+            if (e.getValue().contains(safeRequestId)) touch(requestsRoot.resolve(e.getKey()));
+            e.getValue().remove(safeRequestId);
+        }
         if (!Files.isDirectory(requestsRoot)) {
             return;
         }

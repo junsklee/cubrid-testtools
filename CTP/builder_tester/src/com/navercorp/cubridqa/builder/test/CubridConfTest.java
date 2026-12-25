@@ -1,5 +1,6 @@
 package com.navercorp.cubridqa.builder.test;
 
+import com.navercorp.cubridqa.builder.exec.DockerCtl;
 import com.navercorp.cubridqa.builder.regression.CubridConf;
 import com.navercorp.cubridqa.builder.tester.SafeIo;
 import org.json.JSONObject;
@@ -125,7 +126,7 @@ public class CubridConfTest {
     }
 
     /** Five cases at once, of whose containers the first ones fail. */
-    private static void fail(Path root, int fail, int expectedRuns, String expected) throws Exception {
+    private static void fail(Path root, int fail, int expectedRuns, String expected, CubridConf.Shell failing) throws Exception {
         CubridConf conf = new CubridConf();
         AtomicInteger runs = new AtomicInteger();
         List<String> said = java.util.Collections.synchronizedList(new ArrayList<>());
@@ -139,22 +140,28 @@ public class CubridConfTest {
                         && Arrays.stream(t.getStackTrace()).noneMatch(e -> e.getMethodName().equals("awaitDone"))) Thread.sleep(5);
                 }
                 if (runs.incrementAndGet() > fail) return nodes();
-                throw new IOException("docker ended with 125: no space");
+                return failing.run(script);
             }))));
         }
         for (Thread t : cases) t.start();
         for (Thread t : cases) t.join();
         java.util.Collections.sort(said);
-        check(runs.get() == expectedRuns && said.toString().equals(expected), fail + " fail: " + runs + " " + said);
+        // when all fail, one that was woken late has nobody left to wait for
+        check(runs.get() >= expectedRuns && runs.get() <= (fail < 9 ? expectedRuns : 5) && said.toString().equals(expected), fail + " fail: " + runs + " " + said);
         conf.install(new JSONObject(NODES), "image ctp", root.resolve("d"), script -> nodes());
         check(text(root.resolve("d/conf/cubrid_ha.conf")).equals(HA), "the next case tries again");
     }
 
     private static void failures(Path root) throws Exception {
         String no = "docker ended with 125: no space";
-        fail(root, 1, 2, Arrays.asList(no, "no failure", "no failure", "no failure", "no failure").toString());
-        fail(root, 2, 3, Arrays.asList(no, no, "no failure", "no failure", "no failure").toString());
-        fail(root, 9, 3, Arrays.asList(no, no, no, no, no).toString());   // not one after the other for ever
+        CubridConf.Shell failing = script -> {
+            throw new IOException(no);
+        };
+        fail(root, 1, 2, Arrays.asList(no, "no failure", "no failure", "no failure", "no failure").toString(), failing);
+        fail(root, 2, 3, Arrays.asList(no, no, "no failure", "no failure", "no failure").toString(), failing);
+        fail(root, 9, 3, Arrays.asList(no, no, no, no, no).toString(), failing);   // not one after the other for ever
+        String late = failure(new CubridConf(), root, script -> DockerCtl.output(1, Arrays.asList("sleep", "30")));
+        fail(root, 8, 1, Arrays.asList(late, late, late, late, late).toString(), script -> DockerCtl.output(1, Arrays.asList("sleep", "30")));
 
         String old = "[broker]\nMASTER_SHM_ID=30001\n\n[%query_editor]\nBROKER_PORT             =30000\nAPPL_SERVER_SHM_ID=10090\n[%BROKER1]\nBROKER_PORT=10090\n";
         String[][] wrong = {

@@ -1,5 +1,6 @@
 package com.navercorp.cubridqa.builder.regression;
 
+import com.navercorp.cubridqa.builder.exec.DockerCtl;
 import org.json.JSONObject;
 
 import java.io.IOException;
@@ -79,7 +80,8 @@ public final class CubridConf {
      *
      * @param base  names the image and the CTP
      * @param shell is used by the first case that asks for them, and the others wait for it. When it fails, one of those
-     *              tries with its own, and so on: a Docker that was late once must not end all cases that start just now
+     *              tries with its own, and so on: a Docker that was late once must not end all cases that start just now.
+     *              One that did not answer at all in its time is not asked again
      */
     public void install(JSONObject settings, String base, Path out, Shell shell) throws IOException, InterruptedException {
         Map<String, byte[]> files = files(settings, base + ' ' + script(settings), shell);
@@ -109,8 +111,8 @@ public final class CubridConf {
                 synchronized (made) {
                     made.remove(key, task);
                 }
-                if (task != mine && again > 0) continue;
                 Throwable why = e.getCause();
+                if (task != mine && again > 0 && !(why instanceof DockerCtl.NoAnswer)) continue;   // that one took its whole limit
                 throw new IOException(why.getMessage() == null ? why.toString() : why.getMessage(), why);
             }
         }
