@@ -140,6 +140,7 @@ Concurrency:
   - If `keepAlive=true` (or configured to keep failed containers): returns `{ status: "started", containerName, execCommand, workspace }`
   - If `keepAlive=false`: runs synchronously and returns `{ status: "pass|fail|execution_error", test, execution_mode: "docker|direct" }`
 - GET `/health`
+- GET `/alive` – `{ startedAt }`: which process of the tester this is, whatever its disk and Docker do
 
 Notes:
 - Test result is detected from the test script base name: for `csql_hist.sh`, the tester expects `csql_hist.result`.

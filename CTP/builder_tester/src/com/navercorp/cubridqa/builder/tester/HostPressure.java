@@ -123,11 +123,15 @@ public final class HostPressure {
     }
 
     /** Whether the queue head must wait. Never below the floor of running tests. */
-    public synchronized boolean holds(int running, String testKey) {
+    public boolean holds(int running, String testKey) {
+        // The reading comes before the lock: it asks the file system for its free space, and /health needs the lock
+        return holds(running, testKey, running >= floor ? source.get() : null);
+    }
+
+    private synchronized boolean holds(int running, String testKey, Reading r) {
         long now = clock.getAsLong();
         String reason = null;
-        if (running >= floor) {
-            Reading r = source.get();
+        if (r != null) {
             last = r;
             List<String> c = crossed(r, pauseStartMs >= 0);
             if (!c.isEmpty()) reason = String.join(", ", c);

@@ -1,5 +1,6 @@
 package com.navercorp.cubridqa.builder.test;
 
+import com.navercorp.cubridqa.builder.BuildStamp;
 import com.navercorp.cubridqa.builder.Tester;
 import com.navercorp.cubridqa.builder.cache.BuildCache;
 import com.navercorp.cubridqa.builder.config.Config;
@@ -17,19 +18,25 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.net.BindException;
+import java.net.HttpURLConnection;
 import java.net.ServerSocket;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.logging.Logger;
 import java.util.stream.Stream;
 
 /**
- * RegressionExecutor around its cases: what is left and removed when a tester is killed or docker fails, and which runs
- * memory eviction may take. "docker" is a stand-in, first in the PATH of a Java process of its own for each step.
+ * RegressionExecutor around its cases: what is left and removed when a tester is killed or docker fails, which runs
+ * memory eviction may take, and what waits for a slow disk. "docker" is a stand-in, first in the PATH of a Java process of
+ * its own for each step.
  */
 public class RegressionExecutorTest {
     private static final Logger LOG = Logger.getLogger("regression-executor-test");
@@ -38,7 +45,12 @@ public class RegressionExecutorTest {
 
     public static void main(String[] args) throws Exception {
         if (args.length > 0) {
-            step(args[0], new File(args[1]).toPath());
+            try {
+                step(args[0], new File(args[1]).toPath());
+            } catch (Throwable t) {
+                t.printStackTrace();
+                System.exit(1);   // the threads of a tester would go on
+            }
             System.exit(0);
         }
         Path root = Files.createTempDirectory("regression_executor_test");
@@ -46,6 +58,7 @@ public class RegressionExecutorTest {
             address(root.resolve("address"));
             killedBeforeDockerRun(root.resolve("killed"));
             secondTester(root.resolve("second"));
+            answersAlways(root.resolve("answers"));
             evictedOnlyWhileItRuns(root.resolve("evicted"));
             stopped(root.resolve("stopped"));
             statsHang(root.resolve("stats"));
@@ -114,6 +127,7 @@ public class RegressionExecutorTest {
     private static int run(String step, Path dir, String path) throws Exception {
         ProcessBuilder pb = new ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-ea", "-Duser.home=" + dir.resolve("home"),
             "-Dshell.scratch.sys.block=" + dir.resolve("sys"), "-Dbt.cgroup.root=" + dir.resolve("cgroup"), "-Dbt.docker.stats.limit.seconds=2",
+            "-Dbt.health.lists.seconds=1",
             "-cp", System.getProperty("java.class.path"), RegressionExecutorTest.class.getName(), step, dir.toString());
         pb.environment().put("PATH", path);
         File out = dir.resolve(step + ".out").toFile();
@@ -239,6 +253,92 @@ public class RegressionExecutorTest {
     private static void rootsFile(Path dir) throws Exception {
         write(Files.createDirectories(dir.resolve("roots")).resolve("file"), "");
         check(dir.resolve("roots").toFile().setWritable(false), "a directory of another");
+    }
+
+    // ------------------------------------------------------------------ /alive and /health
+
+    /** While the disk hangs, and Docker with it, the tester says that it is there: a Builder without an answer gives up the cases that run here. */
+    private static void answersAlways(Path dir) throws Exception {
+        stage(dir, "");
+        write(dir.resolve("bin/docker"), text(dir.resolve("bin/docker")).replace("info) echo /;;\n",
+            "info) echo /;;\nimages) while [ -f hang ]; do sleep 0.05; done; cat images;;\n"));
+        write(dir.resolve("images"), "cubrid-test:one\n<none>:<none>\n");
+        int port;
+        try (ServerSocket s = new ServerSocket(0)) {
+            port = s.getLocalPort();
+        }
+        write(dir.resolve("tester.conf"), text(dir.resolve("tester.conf")) + "tester_port=" + port + "\nstats_enabled=false\n");
+        check(run("answers", dir) == 0, "/alive and /health answer");
+    }
+
+    private static void answers(Path dir) throws Exception {
+        System.setProperty("tester.project.root", dir.toString());
+        Config config = new Config(dir.resolve("tester.conf").toString());
+        Tester tester = new Tester(config);
+        String url = "http://127.0.0.1:" + config.getTesterPort();
+        write(dir.resolve("hang"), "");
+        tester.start();
+        asked(url, "Docker hangs");
+        write(dir.resolve("images"), "cubrid-test:two\n");
+        Files.createDirectories(dir.resolve("work/cache"));
+        write(dir.resolve("work/cache/p.tar.gz"), "");
+        Files.delete(dir.resolve("hang"));
+        String lists = "";
+        for (int i = 0; i < 300 && !lists.equals("[\"cubrid-test:two\"] [\"p.tar.gz\"]"); i++) {
+            Thread.sleep(100);
+            JSONObject h = get(url + "/health");
+            lists = h.getJSONObject("images").getJSONArray("present") + " " + h.getJSONObject("packages").getJSONArray("present");
+        }
+        check(lists.equals("[\"cubrid-test:two\"] [\"p.tar.gz\"]"), "the lists of the last look: " + lists);
+
+        Field orchestrator = Tester.class.getDeclaredField("testOrchestrator");
+        orchestrator.setAccessible(true);
+        Field store = RegressionExecutor.class.getDeclaredField("crashes");
+        store.setAccessible(true);
+        Object crashes = store.get(((TestOrchestrator) orchestrator.get(tester)).getRegressionExecutor());
+        CountDownLatch held = new CountDownLatch(1), over = new CountDownLatch(1);
+        Thread archive = new Thread(() -> {
+            synchronized (crashes) {
+                held.countDown();
+                try {
+                    over.await();
+                } catch (InterruptedException e) {
+                    LOG.warning(e.toString());
+                }
+            }
+        });
+        archive.start();
+        held.await();
+        check(asked(url, "a crash archive is written").getBoolean("ok"), "archives can be kept");
+        check(dir.resolve("home").toFile().setWritable(false), "and now they cannot");
+        over.countDown();
+        try {
+            for (int i = 0; i < 300 && get(url + "/health").getJSONObject("regression").getJSONObject("crashes").getBoolean("ok"); i++) Thread.sleep(100);
+            JSONObject last = get(url + "/health").getJSONObject("regression").getJSONObject("crashes");
+            check(!last.getBoolean("ok"), "the state of the archives is looked up again: " + last);
+        } finally {
+            dir.resolve("home").toFile().setWritable(true);
+        }
+    }
+
+    /** Asks more than once: a second question must not wait for the first either. Returns what /health says of the crash archives. */
+    private static JSONObject asked(String url, String meanwhile) throws Exception {
+        JSONObject h = null;
+        for (int i = 0; i < 3; i++) {
+            check(get(url + "/alive").getString("startedAt").equals(BuildStamp.startedAt()), meanwhile + ": which process it is");
+            h = get(url + "/health").getJSONObject("regression");
+            check(h.getBoolean("diskOk") && h.getLong("workDirFreeMb") > 0, meanwhile + ": " + h);
+        }
+        return h.getJSONObject("crashes");
+    }
+
+    private static JSONObject get(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(20_000);
+        c.setReadTimeout(20_000);
+        try (InputStream in = c.getInputStream(); java.util.Scanner s = new java.util.Scanner(in, "UTF-8").useDelimiter("\\A")) {
+            return new JSONObject(s.next());
+        }
     }
 
     // ------------------------------------------------------------------ memory eviction
@@ -614,6 +714,9 @@ public class RegressionExecutorTest {
                 for (int i = 0; i < 200 && Files.exists(dir.resolve("work/test_1")); i++) Thread.sleep(50);
                 break;
             }
+            case "answers":
+                answers(dir);
+                break;
             case "evict":
                 evict(dir);
                 break;

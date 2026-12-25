@@ -97,6 +97,9 @@ public final class RegressionExecutor {
     private final DiskProbe disk;
     /** The housekeeping looks it up, for a name server can be slow and /health must not wait for it. */
     private volatile Address address;
+    /** The free space of the work directory and what the crash archives' store says of itself, as of the last {@link #lookAtDisk}. */
+    private volatile long freeMb = -1;
+    private volatile JSONObject crashState;
     /** What could not be removed of cases that are over. */
     private final Queue<Stuck> stuck = new ConcurrentLinkedQueue<>();
 
@@ -156,6 +159,19 @@ public final class RegressionExecutor {
             : new DiskProbe(Paths.get(config.getWorkDir(), ".disk_probe_" + config.getTesterPort()), config.getRegressionDiskProbeSeconds() * 1000L,
                 config.getRegressionDiskSlowMs(), config.getRegressionDiskStallMs(), config.getRegressionDiskSlowMinCases(),
                 config.getRegressionDiskAloneWaitMinutes() * 60_000L);
+        lookAtDisk();
+    }
+
+    /** Gets what /health says of the free space and the crash archives. It can take minutes while the disk hangs, which {@link DiskProbe} says. */
+    public void lookAtDisk() {
+        long free = -1;
+        try {
+            free = Files.getFileStore(Paths.get(config.getWorkDir())).getUsableSpace() / MB;
+        } catch (IOException | SecurityException ignore) {
+            // unknown
+        }
+        freeMb = free;
+        crashState = crashes.health();
     }
 
     /** Whether the tester waits with its next regression case because its disk is slow; alone: DiskProbe.holds. */
@@ -330,7 +346,7 @@ public final class RegressionExecutor {
     /**
      * What /health says of this tester for regression runs: the account QAHome's crash links name and
      * whether they may lead there, whether a crashing case leaves a core file where CTP's check finds
-     * it, whether crash archives can be kept, and the free disk space.
+     * it, whether crash archives can be kept, and the free disk space. Nothing here waits for the disk.
      */
     public JSONObject health() {
         String pattern;
@@ -340,12 +356,7 @@ public final class RegressionExecutor {
             pattern = null;
         }
         String coreProblem = coreSettingProblem(pattern);
-        long freeMb = -1;
-        try {
-            freeMb = Files.getFileStore(Paths.get(config.getWorkDir())).getUsableSpace() / MB;
-        } catch (IOException | SecurityException ignore) {
-            // unknown
-        }
+        long free = freeMb;
         JSONObject speed = disk == null ? null : disk.health();
         Address to = address;
         JSONObject health = new JSONObject()
@@ -354,10 +365,10 @@ public final class RegressionExecutor {
                 .put("user", config.getRegressionSshUser()).put("problem", to.problem))
             .put("cores", new JSONObject().put("ok", coreProblem == null).put("pattern", pattern == null ? "" : pattern)
                 .put("problem", coreProblem == null ? "" : coreProblem))
-            .put("crashes", crashes.health())
-            .put("workDirFreeMb", freeMb)
+            .put("crashes", crashState)
+            .put("workDirFreeMb", free)
             .put("diskFreeMinMb", config.getRegressionDiskFreeMinMb())
-            .put("diskOk", (freeMb < 0 || freeMb >= config.getRegressionDiskFreeMinMb()) && (speed == null || speed.getBoolean("ok")));
+            .put("diskOk", (free < 0 || free >= config.getRegressionDiskFreeMinMb()) && (speed == null || speed.getBoolean("ok")));
         if (speed != null) health.put("disk", speed);
         return health;
     }

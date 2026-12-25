@@ -392,7 +392,10 @@ The answer, in the field `regression` of the tester's result:
 its host, section 8), whether `kernel.core_pattern` leaves core files where CTP's check finds them (`cores.ok`,
 `cores.problem`), whether crash archives can be kept and how many there are (`crashes.ok`, `crashes.problem`,
 `archives`, `mb`, `freeMb`), the free space of its work directory, and the disk's speed (`disk`: `ok`, `problem`,
-`slow`, `syncMs`, `syncMaxMs`, `pauses`, `pausedMs`).
+`slow`, `syncMs`, `syncMaxMs`, `pauses`, `pausedMs`). An answer waits for neither the disk nor Docker: it gives what the
+last look found, at the free space and the crash archives every 5 seconds, at the images and packages every 30. While the
+disk hangs, `disk` says so. `GET /alive` answers only `startedAt`, when the tester's process started: the Builder asks it
+whether the tester is still there (section 3, `TesterWatch`).
 The runner asks before a run starts and every 5 minutes. A tester with `diskOk` false gets no cases. Failed
 cases run alone only on testers whose disk is not slow; when all are slow they wait, at most 30 minutes in
 all, and no longer when three quarters of their patience are gone (section 3). The report says how each disk did.

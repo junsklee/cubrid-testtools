@@ -278,6 +278,7 @@ public class Tester {
         }
         this.server.createContext("/test", testHandler);
         this.server.createContext("/health", healthHandler);
+        this.server.createContext("/alive", healthHandler.alive());
         this.server.createContext("/score", scoreHandler);
         this.server.createContext("/log/", logStreamHandler);
         this.server.createContext("/finalize-request", finalizeRequestHandler);

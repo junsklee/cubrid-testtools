@@ -4,18 +4,23 @@ import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpExchange;
 import com.navercorp.cubridqa.builder.BuildStamp;
 import com.navercorp.cubridqa.builder.BuilderConfig;
+import com.navercorp.cubridqa.builder.exec.DockerCtl;
+import com.navercorp.cubridqa.builder.exec.RegressionExecutor;
 import com.navercorp.cubridqa.builder.tester.demand.UtilizationSnapshot;
 import org.json.JSONObject;
 import org.json.JSONArray;
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 import java.util.logging.Level;
 
@@ -28,12 +33,23 @@ import java.util.logging.Level;
  */
 public class HealthHandler implements HttpHandler {
     private static final Logger logger = Logger.getLogger(HealthHandler.class.getName());
+    /** Seconds between two looks at the free disk space, and between two at the images and packages. */
+    private static final long DISK_SECONDS = 5;
+    private static final long LISTS_SECONDS = Long.getLong("bt.health.lists.seconds", 30);
+    private static final int DOCKER_LIMIT_SECONDS = 60;
 
     private final HttpResponseWriter responseWriter;
     private final BuilderConfig config;
     private final NodeCapacity nodeCapacity;
     private final TestOrchestrator testOrchestrator; // For running test count
     private final ActualSampler actualSampler; // For actual resource sampling
+
+    // What needs the disk, Docker or a name server is looked up beside the answers, which give what the last look found. On
+    // busy storage each of them can take minutes, and a Builder that gets no answer gives up the cases that run here
+    private volatile List<String> images = Collections.emptyList();
+    private volatile List<String> packages = Collections.emptyList();
+    private volatile boolean diskPressure;
+    private volatile String nodeId;
 
     public HealthHandler(BuilderConfig config, HttpResponseWriter responseWriter,
                          NodeCapacity nodeCapacity, TestOrchestrator testOrchestrator,
@@ -43,6 +59,44 @@ public class HealthHandler implements HttpHandler {
         this.nodeCapacity = nodeCapacity;
         this.testOrchestrator = testOrchestrator;
         this.actualSampler = actualSampler;
+        this.nodeId = lookUpNodeId();
+        lookAtDisk();
+        ScheduledExecutorService looks = Executors.newScheduledThreadPool(2, r -> {
+            Thread t = new Thread(r, "health-look");
+            t.setDaemon(true);
+            return t;
+        });
+        looks.scheduleWithFixedDelay(this::lookAtDisk, DISK_SECONDS, DISK_SECONDS, TimeUnit.SECONDS);
+        looks.scheduleWithFixedDelay(this::lookAtLists, 0, LISTS_SECONDS, TimeUnit.SECONDS);
+    }
+
+    /** GET /alive: which process this is. Only a tester that is gone or stands still as a whole does not answer. */
+    public HttpHandler alive() {
+        String answer = new JSONObject().put("startedAt", BuildStamp.startedAt()).toString();
+        return exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            responseWriter.sendText(exchange, 200, answer);
+        };
+    }
+
+    private void lookAtDisk() {
+        try {
+            diskPressure = nodeCapacity.isDiskPressure();
+            RegressionExecutor regression = testOrchestrator == null ? null : testOrchestrator.getRegressionExecutor();
+            if (regression != null) regression.lookAtDisk();
+        } catch (RuntimeException e) {
+            logger.log(Level.WARNING, "Could not look at the disk for /health", e);
+        }
+    }
+
+    private void lookAtLists() {
+        try {
+            nodeId = lookUpNodeId();
+            packages = listBuildPackages();
+            images = listDockerImages();
+        } catch (RuntimeException e) {
+            logger.log(Level.WARNING, "Could not list images and packages for /health", e);
+        }
     }
 
     @Override
@@ -105,7 +159,7 @@ public class HealthHandler implements HttpHandler {
 
         // Basic info
         response.put("v", 1);
-        response.put("nodeId", getNodeId());
+        response.put("nodeId", nodeId);
         response.put("executionMode", config.getExecutionMode());
         response.put("ts", DateTimeFormatter.ISO_INSTANT.format(Instant.now()));
         response.put("status", "healthy");
@@ -274,30 +328,20 @@ public class HealthHandler implements HttpHandler {
         safety.put("io_write_keep_free", (long) (ioWriteCap * headroom));
         response.put("safety_headroom", safety);
 
-        // Docker images
-        // Uses a simple cache mechanism to prevent slow docker image listing on every health check
-        JSONObject images = new JSONObject();
-        List<String> imageList = getCachedDockerImages();
-        images.put("present", new JSONArray(imageList));
-        images.put("cache_size", imageList.size());
-        response.put("images", images);
-
-        // Build packages
-        JSONObject packages = new JSONObject();
-        List<String> packageList = listBuildPackages();
-        packages.put("present", new JSONArray(packageList));
-        response.put("packages", packages);
+        List<String> imageList = images;
+        response.put("images", new JSONObject().put("present", new JSONArray(imageList)).put("cache_size", imageList.size()));
+        response.put("packages", new JSONObject().put("present", new JSONArray(packages)));
 
         // Health flags
         JSONObject flags = new JSONObject();
         flags.put("degraded", false); // TODO: Could check load average
-        flags.put("disk_pressure", nodeCapacity.isDiskPressure());
+        flags.put("disk_pressure", diskPressure);
         response.put("flags", flags);
 
         return response;
     }
 
-    private String getNodeId() {
+    private String lookUpNodeId() {
         // Behind a published port (e.g. a tester in a container) the local address is not the one
         // other nodes reach it on.
         String advertised = config.getTesterAdvertisedAddress();
@@ -312,52 +356,26 @@ public class HealthHandler implements HttpHandler {
         }
     }
 
-    private volatile List<String> cachedImages = new ArrayList<>();
-    private volatile long lastImageCacheTime = 0;
-    private static final long IMAGE_CACHE_TTL_MS = 30000; // Cache image list for 30 seconds
-
-    private List<String> getCachedDockerImages() {
-        long now = System.currentTimeMillis();
-        if (now - lastImageCacheTime < IMAGE_CACHE_TTL_MS) {
-            return cachedImages;
-        }
-        
-        // Update cache
-        List<String> images = listDockerImages();
-        cachedImages = images;
-        lastImageCacheTime = now;
-        return images;
-    }
-
+    /** The images of builds here; those of the last look when Docker does not say. */
     private List<String> listDockerImages() {
-        List<String> images = new ArrayList<>();
+        List<String> found = new ArrayList<>();
         if (!config.useDockerForTester()) {
-            return images;
+            return found;
         }
-
         try {
-            ProcessBuilder pb = new ProcessBuilder(
-                "docker", "images", "--filter", "reference=cubrid-test:*",
-                "--format", "{{.Repository}}:{{.Tag}}"
-            );
-            Process process = pb.start();
-
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    line = line.trim();
-                    if (!line.isEmpty() && !line.contains("<none>")) {
-                        images.add(line);
-                    }
+            for (String line : DockerCtl.output(DOCKER_LIMIT_SECONDS, Arrays.asList("docker", "images", "--filter", "reference=cubrid-test:*",
+                    "--format", "{{.Repository}}:{{.Tag}}")).split("\n")) {
+                line = line.trim();
+                if (line.startsWith("cubrid-test:") && !line.contains("<none>")) {
+                    found.add(line);
                 }
             }
-
-            process.waitFor();
-        } catch (Exception e) {
-            logger.log(Level.WARNING, "Failed to list Docker images: " + e.getMessage(), e);
+            return found;
+        } catch (IOException e) {
+            logger.warning("Failed to list Docker images: " + e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
-
         return images;
     }
 

@@ -2,6 +2,7 @@ package com.navercorp.cubridqa.builder.test;
 
 import com.navercorp.cubridqa.builder.tester.HostPressure;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -64,6 +65,29 @@ public class HostPressureTest {
 
         HostPressure floor4 = new HostPressure(6144, 0, 0, 0, 4, false, now::get, clock::get);
         check(!floor4.holds(3, "f") && floor4.holds(4, "f"), "floor 4: holds only from 4 running");
+
+        CountDownLatch asked = new CountDownLatch(1), said = new CountDownLatch(1);
+        HostPressure hangs = new HostPressure(6144, 0, 0, 0, 1, false, () -> {
+            asked.countDown();
+            try {
+                said.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            return new HostPressure.Reading(1000, 0, 0, 0);
+        }, clock::get);
+        Thread admission = new Thread(() -> hangs.holds(1, "g"));
+        admission.setDaemon(true);
+        admission.start();
+        asked.await();
+        Thread health = new Thread(() -> hangs.paused());
+        health.setDaemon(true);
+        health.start();
+        health.join(10_000);
+        check(!health.isAlive(), "a reading waits for the file system: /health does not");
+        said.countDown();
+        admission.join();
+        check(hangs.paused(), "and it counts when it is there");
 
         expectReject(() -> new HostPressure(1, 0, 0, 0, 0, false, now::get, clock::get), "floor 0 rejected");
         expectReject(() -> new HostPressure(1, 101, 0, 0, 1, false, now::get, clock::get), "device 101% rejected");
