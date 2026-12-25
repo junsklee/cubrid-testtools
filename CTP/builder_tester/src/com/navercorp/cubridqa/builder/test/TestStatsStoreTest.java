@@ -267,6 +267,19 @@ public class TestStatsStoreTest {
         assert imported.getMaxNetMbPerSec() == 6.5 : "Net peak not restored from latest.json";
 
         System.out.println("  ✓ latest.json carries peak metrics round-trip");
+
+        // The averages come with the number of samples behind them: the next run changes them a little, it does not replace them
+        TestObservation next = createObservation(testKey, 5_000, Instant.now(), 0.0, 100.0, 0.0, 0.0, 0.0);
+        double mean = imported.getAvgMemMbMean();
+        assert imported.getResourceSampleCount() == 2 : "samples not restored: " + imported.getResourceSampleCount();
+        imported.addObservation(next);
+        assert Math.abs(imported.getAvgMemMbMean() - (2 * mean + next.getMemMbMean()) / 3) < 1e-6 : "the third sample counts a third: " + imported.getAvgMemMbMean();
+        latest.remove("samples");
+        TestStats older = TestStats.fromLatestJSON(testKey, latest);
+        assert older.getResourceSampleCount() == 2 : "a file without counts: as many as runs, not " + older.getResourceSampleCount();
+        latest.getJSONObject("mem_mb").put("avg", 0.0);
+        assert TestStats.fromLatestJSON(testKey, latest).getResourceSampleCount() == 0 : "nothing was ever measured";
+        System.out.println("  ✓ latest.json carries the number of samples");
         System.out.println();
     }
 

@@ -441,6 +441,9 @@ public class TestStats {
         flaky.put("retry_mean", getRetryMean());
         obj.put("flakiness", flaky);
 
+        // How many samples are behind each average: without them the next one would replace it
+        obj.put("samples", new JSONObject().put("cpu", cpuMeanSamples).put("mem", memMeanSamples).put("io", ioSamples).put("iops", iopsSamples).put("net", netSamples));
+
         return obj;
     }
 
@@ -505,6 +508,15 @@ public class TestStats {
             stats.passCount = stats.observationCount - stats.failCount;
             stats.totalAttempts = Math.max(0, (int) Math.round(stats.observationCount * retryMean));
         }
+
+        // a file of an older version has no counts: an average is that of all runs, unless nothing was ever measured
+        JSONObject samples = obj.optJSONObject("samples");
+        JSONObject counts = samples != null ? samples : new JSONObject();
+        stats.cpuMeanSamples = counts.optInt("cpu", stats.avgCpuPctMean > 0 ? stats.observationCount : 0);
+        stats.memMeanSamples = counts.optInt("mem", stats.avgMemMbMean > 0 ? stats.observationCount : 0);
+        stats.ioSamples = counts.optInt("io", stats.avgIoMbPerSecMean > 0 ? stats.observationCount : 0);
+        stats.iopsSamples = counts.optInt("iops", stats.avgIopsMean > 0 ? stats.observationCount : 0);
+        stats.netSamples = counts.optInt("net", stats.avgNetMbPerSecMean > 0 ? stats.observationCount : 0);
 
         stats.backfillPeaksIfMissing();
         return stats;
