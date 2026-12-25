@@ -302,6 +302,41 @@ section 11.
 | For every request, developers' too | A connection to a tester is closed in a thread of its own: a tester that stops in the middle of an answer no longer holds up a cancel or the watch over the others. CTP's commit is looked up (`git ls-remote`) without a prompt for a password, and given up when the connection hangs |
 | Cases without a result | A case the scheduler could not place has no entry: the runner submits it again. One that a tester refused (`rejected`) has an entry, which counts as a system fault |
 
+### Who gets which case
+
+With `regression_scheduling=fleet` in the Builder's configuration the cases of a request wait in one queue (`scheduler/fleet`),
+and a case goes to a tester only when it can start there now. `scheduling_order` (default) leaves everything as it was: the Builder
+scores testers like for any other request, sends cases until the slots are taken, and up to a quarter of them wait inside a tester
+that has no room for them while another one is idle.
+
+- **Which case.** The longest first, by its time on the tester where it ends soonest. A tester gets a case only when the case ends
+  there before the suite is expected to end, with a reserve for a slower tester, or when no other tester would end it earlier, a full one
+  after its next case included. So a slow tester gets what it finishes in time, the longest cases go to the fast ones, and nobody
+  waits for a slow tester at the end. Of cases about equally long a tester gets the one it loses least with. The expected end is
+  computed again for every choice: the work that waits (also in other regression requests) over the places, over the CPUs and over the storage, the
+  longest waiting case, and the running ones. A single tester gets the longest first, as far as its CPUs and its memory allow.
+- **How many at once.** Not a count but three budgets: the CPUs that the cases keep busy on average; the memory, as the sum of the
+  averages and 1.5 times the root of the sum of the squares of what each may need above it (all of them never peak together);
+  and, with `regression_storage_budget=true`, the work of one storage, which several testers may share (`storage_name` in each
+  tester's configuration): its limit goes down while a small synced write takes `regression_storage_slow_ms` on half of its
+  testers, and up while it is quick. `maxPerTester` and the tester's slots stay upper limits. When the case that decides the end needs more
+  memory than any tester has free, one tester keeps the room for it.
+- **Start at once or refuse.** A case comes to the tester with `startWithinMs` (2,000). When it cannot start in that time, because
+  the disk is busy or the memory guard holds new cases, the tester answers `rejected` with `noRoom`, what kept it. The case waits again and goes to
+  another tester; this one is asked again when one of its cases has ended, or after 10 s. A refusal is no fault and no result. While only
+  cases run that came this way, the tester does not count reservations of its own, for the Builder has counted; its circuit breaker, its
+  memory guard and its look at the disk hold as ever. A tester of an older version lets the case wait.
+- **Learning.** During a run the Builder compares what cases took with what it expected, per tester, apart for cases that compute and cases that wait. A
+  tester that is slower than its kind gets less from then on. One of a kind nobody has measured gets only cases it has time for even
+  if it were four times slower, until it has run cases for three minutes; when nobody is known, all begin with the shortest cases.
+- **In the log:** `Assignment ...: expected 220 s, the suite's end in 31.5 min, 812 wait`, one line per refusal, and their number per tester at the end.
+
+**The profile** (`regression_profile_file`, one compressed JSON file of the Builder, about 0.4 MB) has for each build type, case and kind of
+tester how long the case took, its CPU time and its memory. A kind is the CPU's name, the number of CPUs and the memory (`host.kind` in `/health`), so
+a new tester of a known kind is known at once. The newest run counts a third; a repeat that had its tester nearly to itself does not count, and a failed run only as long as there is no
+better one. A case that a kind never had is converted from another one's figures by the median of the cases both had, apart for computing and
+waiting; a case nobody had counts as a long one. The Builder writes it in both settings, so it is there on the day the new one is switched on.
+
 ### Tester
 
 A case with `regression` set runs in `RegressionExecutor`, never in another executor: whatever fails
