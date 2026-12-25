@@ -346,8 +346,9 @@ fault** in the answer, and the runner sends the case elsewhere.
   memory on the host (`/proc/vmstat`, so also those of other containers) or in the container (its cgroup);
   hits of the container's process limit. Any of them makes the answer a fault, whatever the verdict.
 - **A full disk between two looks** shows in what the case met: "No space left on device", or CUBRID's own words
-  for it, in the console, the result or a log of the case's servers. When less than 40 GB were free at some time, that is
-  a fault too. With more room the case ran into a limit of its own, `/dev/shm` for example, and its verdict counts.
+  for it, in the console, the result or a log of the case's servers. When less than 10 GB were free at some time, that is
+  a fault too. With more room the case ran into a limit of its own, `/dev/shm` for example, or made a write fail on
+  purpose (`cbrd_29160`), and its verdict counts.
 - **The disk's speed** (`DiskProbe`). Every 10 s the tester writes 4 KB to its work directory and waits until
   the disk has it. Normal is 5 to 60 ms. That write waits for a flush of the whole virtual disk, which takes 1 to 9 s for
   minutes, and 25 at most, while the longest cases of a full run write. The cases do not wait for it:

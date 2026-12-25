@@ -26,9 +26,10 @@ public final class RegressionHealth {
     static final Pattern DISK_FULL = Pattern.compile("No space left on device|due to insufficient space|Insufficient space in operating system device");
     /**
      * A disk that never had less free space than this was not full: a case that says so ran into a limit of its own
-     * (/dev/shm, a file system it made), and its verdict counts. Our configurations start no new case below it either.
+     * (/dev/shm, a file system it made, a write it lets fail on purpose), and its verdict counts. All cases together write
+     * less than this between two samples, half a second apart. Not more: Docker's directory may lie on a small file system.
      */
-    private static final long ROOM_MB = 40 * 1024;
+    private static final long ROOM_MB = 10 * 1024;
 
     /** Looked up once: finding the filesystem of a path reads /proc/mounts, asking a known one is one statvfs. */
     private final Map<Path, FileStore> stores = new LinkedHashMap<>();

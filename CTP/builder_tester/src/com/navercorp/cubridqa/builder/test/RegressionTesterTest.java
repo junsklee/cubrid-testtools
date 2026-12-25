@@ -1231,15 +1231,15 @@ public class RegressionTesterTest {
             a.diskFreeMinMb = 394;
             a.floorMb = 100;
             check(fault.equals(a.fault()), "a pass, but its NOK may have been lost: " + a.fault());
-            a.diskFreeMinMb = 100 * 1024;
+            a.diskFreeMinMb = 11 * 1024;
             check(a.fault() == null, "with so much room the case ran into a limit of its own: " + a.fault());
         }
 
         // every message, in the result as well; and in the part of the console that is not kept, on any place of a long line
         for (String text : new String[] {"No space left on device", "ERROR: failed due to insufficient space.", "Insufficient space in operating system device"}) {
             RegressionAnswer a = ran("x-1 : NOK\n" + text + "\nx-2 : OK\n");
-            a.diskFreeMinMb = 30_000;
-            check(a.fault().equals("the disk was full while the case ran: " + text + " (least free space seen 30000 MB)"), a.fault());
+            a.diskFreeMinMb = 10_000;
+            check(a.fault().equals("the disk was full while the case ran: " + text + " (least free space seen 10000 MB)"), a.fault());
         }
         StringBuilder words = new StringBuilder();
         while (words.length() < 20_000) words.append("there is space left, and more ");
