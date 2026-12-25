@@ -27,6 +27,9 @@ stub() { printf '#!/bin/bash\n%s\n' "$2" > "/usr/local/bin/$1"; chmod 755 "/usr/
 export PATH=/usr/local/bin:$PATH
 mkdir -p /etc/cron.d /s; echo '|/usr/libexec/abrt-hook-ccpp %P' > /s/kernel.core_pattern; echo 1 > /s/kernel.core_uses_pid
 echo 'always [always] madvise never' | sed 's/^always //' > /s/thp; export QDR_THP=/s/thp
+mkdir -p /s/mem; echo 60 > /s/mem/memory.swappiness; : > /s/mem/cgroup.procs; export QDR_MEMCG=/s/mem      # plain files: the kernel's own are not here
+stub mkdir '/usr/bin/mkdir "$@" || exit; for d; do case "$d" in /s/mem/*) echo 60 > "$d/memory.swappiness"; echo 4711 > "$d/cgroup.procs" ;; esac; done'
+stub rmdir 'case "$1" in /s/mem/*) rm "$1"/{memory.swappiness,cgroup.procs} ;; esac; exec /usr/bin/rmdir "$@"'
 stub sysctl 'case "$1" in -n) cat "/s/$2" ;; -q) echo "${3#*=}" > "/s/${3%%=*}"; echo "$3" >> /s/sysctl.log ;; esac'
 stub systemctl 'case "$*" in "is-active -q firewalld") [ -e /s/firewalld ] ;; *" -q abrt-ccpp") [ -e /s/abrt ] ;; "disable --now abrt-ccpp") rm -f /s/abrt; echo "|/usr/lib/systemd/systemd-coredump %P %u" > /s/kernel.core_pattern ;; "enable --now abrt-ccpp") : > /s/abrt; echo "|/usr/libexec/abrt-hook-ccpp %P" > /s/kernel.core_pattern ;; *) exit 1 ;; esac'
 : > /s/rules
@@ -48,6 +51,7 @@ is "check: something is missing" $rc 1
 want "check: the core setting" "MISSING  kernel.core_pattern=core .*abrt-hook-ccpp"
 want "check: abrt-ccpp" "MISSING  abrt-ccpp off"
 want "check: the account" "MISSING  user shell"
+want "check: the memory group" "MISSING  /s/mem/qahome_regression: the memory group"
 want "check: the command to run" "As root: .* apply --account shell --tester-user jun2 --port 8090$"
 want "check: builder_tester is elsewhere" "note     builder_tester is not in /: "
 out=$($s check --tester-user jun2 --dir $bt 2>&1)
@@ -61,6 +65,8 @@ out=$($s apply --tester-user jun2 --dir $bt < /dev/null 2>&1); rc=$?
 want "apply: the core setting" "done     kernel.core_pattern=core \(was '\|/usr/lib"
 is "the core setting" "$(cat /s/kernel.core_pattern)" core
 want "apply: abrt-ccpp" "done     abrt-ccpp stopped"
+is "the memory group" "$(cat /s/mem/qahome_regression/memory.swappiness) $(stat -c %U /s/mem/qahome_regression/cgroup.procs) $(cat /s/mem/memory.swappiness)" "0 jun2 60"
+is "the memory group at boot" "$(cut -d" " -f1,2,3,4 /etc/tmpfiles.d/qahome-regression-memory.conf | paste -sd";")" "d /s/mem/qahome_regression 0755 root;w /s/mem/qahome_regression/memory.swappiness - -;z /s/mem/qahome_regression/cgroup.procs 0644 jun2"
 is "ERROR_BACKUP" "$(stat -c '%U %G %a' /home/shell/ERROR_BACKUP)" "shell jun2 2775"
 su - jun2 -c 'touch /home/shell/ERROR_BACKUP/AUTO_x.tar.gz && rm /home/shell/ERROR_BACKUP/AUTO_x.tar.gz && echo written' > /s/w 2>&1; is "the tester's user can write archives there" "$(cat /s/w)" written
 is "the account's login has CTP and java" "$(su - shell -c '[ -f "$CTP_HOME/common/script/analyzer.sh" ] && [ -x "$JAVA_HOME/bin/java" ] && command -v dos2unix > /dev/null && echo yes')" yes
@@ -103,6 +109,8 @@ is "the core setting as before" "$(cat /s/kernel.core_pattern)" '|/usr/libexec/a
 is "huge pages as before" "$(cat /s/thp)" always
 is "abrt-ccpp again, no rule, no files" "$(ls /s/abrt /etc/sysctl.d/99-zz* /etc/tmpfiles.d/qahome* /etc/cron.d/qahome* 2>/dev/null; cat /s/rules)" /s/abrt
 is "the account stays" "$(id -un shell)" shell
+is "no memory group, its program is outside" "$(ls /s/mem) $(cat /s/mem/cgroup.procs)" "cgroup.procs
+memory.swappiness 4711"
 out=$($s undo 2>&1); want "undo twice" "nothing to undo"
 [ $bad = 0 ] && echo "ROOT SETUP PASSED"
 exit $bad

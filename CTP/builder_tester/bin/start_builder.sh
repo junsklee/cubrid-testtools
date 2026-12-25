@@ -60,6 +60,11 @@ fi
 # the program without that file; the collections stand in the answer of /health ("jvm").
 JAVA_OPTS=${BUILDER_JAVA_OPTS--Xmn256m -XX:ParallelGCThreads=4 -XX:+PerfDisableSharedMem}
 
+# tester_root_setup.sh makes a memory group that Linux keeps out of the swap file. This script goes into it, and Java with it.
+# Without it Java waited for minutes behind a very slow disk, in the middle of a collection, for one page after the other.
+GROUP=${QDR_MEMCG:-/sys/fs/cgroup/memory}/qahome_regression/cgroup.procs
+if [ -w "$GROUP" ]; then echo $$ > "$GROUP" || echo "Warning: cannot go into $(dirname "$GROUP"): Java's memory may go into the swap file" >&2; fi
+
 # Start in background
 # UTF-8 regardless of the login locale: under LC_ALL=en_US the JVM default is ISO-8859-1,
 # which mangles non-Latin-1 text (Korean in custom scripts, test output) in files and HTTP bodies.
