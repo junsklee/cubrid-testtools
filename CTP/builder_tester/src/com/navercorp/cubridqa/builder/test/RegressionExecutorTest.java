@@ -5,6 +5,7 @@ import com.navercorp.cubridqa.builder.Tester;
 import com.navercorp.cubridqa.builder.cache.BuildCache;
 import com.navercorp.cubridqa.builder.config.Config;
 import com.navercorp.cubridqa.builder.ctp.CtpProvisioner;
+import com.navercorp.cubridqa.builder.docker.DockerImageBuilder;
 import com.navercorp.cubridqa.builder.exec.DockerCtl;
 import com.navercorp.cubridqa.builder.exec.MemoryEviction;
 import com.navercorp.cubridqa.builder.exec.RegressionExecutor;
@@ -30,6 +31,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -67,6 +69,7 @@ public class RegressionExecutorTest {
             statsHang(root.resolve("stats"));
             noCheckout(root.resolve("checkout"));
             ctpOfTheRun(root.resolve("ctp"));
+            newImage(root.resolve("image"));
             noDocker(root.resolve("nodocker"));
             clientGone(root.resolve("client"));
             filesInRam(root.resolve("ram"));
@@ -602,6 +605,41 @@ public class RegressionExecutorTest {
         check(shared.of(null, LOG).ctp.getParent().getParent().equals(d.ctp.getParent().getParent()), "without a commit: the head of the tester's branch");
     }
 
+    /** The cases of a new build start as soon as its image is there: what Docker has to delete then may take it minutes. */
+    private static void newImage(Path dir) throws Exception {
+        stage(dir, "");
+        write(dir.resolve("tester.conf"), text(dir.resolve("tester.conf")) + "build_cache_size=1\nimage_evict_grace_minutes=0\n");
+        write(dir.resolve(image("old")), "");
+        write(dir.resolve("minute"), "250");
+        write(dir.resolve("bin/docker"), "#!/bin/bash\ncd " + dir + "\ncase \"$1\" in\n"
+            + "images) echo " + image("old") + ";;\n"
+            + "image) [ ! -f hangs ] || exec sleep 60; case \"$5\" in cubrid-test:*) [ -f \"$5\" ];; esac || { echo Error: No such image: $5; exit 1; }; echo sha256:0123456789abcdef;;\n"
+            + "commit) touch \"${@: -1}\"; echo \"${@: -1}\" >> done;;\n"
+            + "rm|rmi) touch busy; for i in {1..3000}; do [ ! -f go ] && [ -f busy ] || break; sleep 0.05; done; rm -f \"$3\"; echo \"$*\" >> done;;\n"
+            + "esac\n");
+        check(run("image", dir) == 0, "only who wants the old image waits");
+        check(text(dir.resolve("done")).matches("(?s)" + image("new") + "\nrm -f cubrid_img_new_\\S+\nrmi -f " + image("old") + "\n" + image("old") + "\n.*"),
+            "nothing is forgotten: " + text(dir.resolve("done")));
+    }
+
+    private static String image(String build) {
+        return "cubrid-test:" + build + "_v_0123456789ab";
+    }
+
+    /** A case gets the image of its build, as RegressionExecutor does it. */
+    private static Thread gets(DockerImageBuilder images, String build, Path pkg, List<String> got) {
+        Thread t = new Thread(() -> {
+            try {
+                got.add(images.getOrBuildImage(build, "v", images.hasImage(build, "v") ? null : pkg));
+            } catch (IOException e) {
+                got.add(e.toString());
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        return t;
+    }
+
     // ------------------------------------------------------------------ docker fails
 
     /** Docker cannot even be started: a system fault, and nothing goes on or stays behind. */
@@ -859,6 +897,30 @@ public class RegressionExecutorTest {
                 String others = ctp.preparePayload(commit, LOG).baseSha;
                 check(others.equals(config.getCtpSqlPin()), "other requests keep to the pin: " + others);
                 sharedCtp(new SharedCtp(ctp, dir.resolve("work"), 18990, "p"), commit);
+                break;
+            }
+            case "image": {
+                DockerImageBuilder images = new DockerImageBuilder(new Config(dir.resolve("tester.conf").toString()));
+                Path pkg = dir.resolve("package");
+                List<String> got = java.util.Collections.synchronizedList(new ArrayList<>());
+                Thread first = gets(images, "new", pkg, got), second = gets(images, "new", pkg, got);
+                first.join(30_000);
+                second.join(30_000);
+                check(got.equals(Arrays.asList(image("new"), image("new"))), "both cases have it: " + got);
+                Thread late = gets(images, "old", pkg, got);
+                for (int i = 0; i < 600 && late.isAlive() && Arrays.stream(late.getStackTrace()).noneMatch(e -> e.getMethodName().equals("awaitDone")); i++) Thread.sleep(50);
+                check(late.isAlive(), "Docker deletes the image that this one wants: " + got);
+                write(dir.resolve("go"), "");
+                late.join(30_000);
+                check(got.size() == 3 && got.get(2).equals(image("old")) && Files.exists(dir.resolve(image("old"))), "it is built again, and stays: " + got);
+                write(dir.resolve("hangs"), "");
+                String why = "";
+                try {
+                    images.hasImage("new", "v");
+                } catch (java.io.UncheckedIOException e) {
+                    why = e.getMessage();
+                }
+                check(why.endsWith("docker did not answer in 5 s"), "a Docker that hangs holds no case for ever: " + why);
                 break;
             }
             case "goes": {

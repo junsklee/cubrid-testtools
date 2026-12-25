@@ -12,6 +12,7 @@ import java.util.concurrent.*;
 import java.util.logging.*;
 
 import com.navercorp.cubridqa.builder.BuilderConfig;
+import com.navercorp.cubridqa.builder.exec.DockerCtl;
 
 /**
  * DockerImageBuilder - Builds and manages Docker images with pre-installed CUBRID builds
@@ -29,11 +30,21 @@ public class DockerImageBuilder {
     private final Map<String, Long> imageBuildTime = new ConcurrentHashMap<>();
     private final int maxCachedImages;
     private final Object buildLock = new Object();
+    /** Deletes, one after another: all tests of a new build wait for the build lock, and on a busy disk Docker deletes for minutes. */
+    private final ExecutorService cleanup = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "image-cleanup");
+        t.setDaemon(true);
+        return t;
+    });
+    /** What it deletes, by name. Who wants such an image waits until it is gone, and builds it anew. */
+    private final Map<String, Future<?>> leaving = new ConcurrentHashMap<>();
     private final ThreadLocal<Boolean> lastOperationCacheHit = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     // The base image id only changes when something pulls the tag, so it is re-read at most this
     // often rather than with a docker subprocess per call.
     private static final long BASE_IMAGE_ID_TTL_MS = 30_000L;
+    /** 20 minutes, as for a container's start: while Docker deletes an image on a busy disk it does not say what others it has. */
+    private static final int INSPECT_LIMIT_SECONDS = (int) Math.max(1, Long.getLong("bt.regression.minute.ms", 60_000L) * 20 / 1000);
     private volatile String baseImageId = "";
     private volatile long baseImageIdResolvedAt;
     private final Object pullLock = new Object();
@@ -152,25 +163,7 @@ public class DockerImageBuilder {
         if (!cached.isEmpty() && now - baseImageIdResolvedAt < BASE_IMAGE_ID_TTL_MS) {
             return cached;
         }
-        String id = "";
-        try {
-            Process p = new ProcessBuilder("docker", "image", "inspect", "--format", "{{.Id}}",
-                                           config.getDockerTestImage()).redirectErrorStream(true).start();
-            String line;
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                line = r.readLine();
-                while (r.readLine() != null) {
-                    // drain
-                }
-            }
-            if (p.waitFor() == 0 && line != null && line.trim().startsWith("sha256:")) {
-                id = line.trim();
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (IOException e) {
-            logger.warning("Could not resolve test image id: " + e.getMessage());
-        }
+        String id = imageId(config.getDockerTestImage());
         if (!id.isEmpty()) {
             if (!id.equals(cached)) {
                 logger.info("Test image " + config.getDockerTestImage() + " is " + id);
@@ -342,9 +335,7 @@ public class DockerImageBuilder {
         } catch (IOException e) {
             throw e;
         } finally {
-            try {
-                runCommand(Arrays.asList("docker", "rm", "-f", containerName), null);
-            } catch (Exception ignore) { }
+            remove("rm", containerName);
             try { deleteDirectory(stagingDir); } catch (Exception ignore) {}
         }
     }
@@ -545,26 +536,34 @@ public class DockerImageBuilder {
      * Check if Docker image exists
      */
     private boolean imageExists(String imageName) {
+        Future<?> deletion = leaving.get(imageName);
         try {
-            ProcessBuilder pb = new ProcessBuilder("docker", "image", "inspect", imageName);
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
-            
-            // Consume output to prevent blocking
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()))) {
-                while (reader.readLine() != null) {
-                    // Just consume
-                }
-            }
-            
-            int exitCode = process.waitFor();
-            return exitCode == 0;
-            
-        } catch (Exception e) {
-            logger.warning("Failed to check if image exists: " + e.getMessage());
-            return false;
+            if (deletion != null) deletion.get();   // until then Docker says yes
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException e) {
+            // it says why itself
         }
+        return !imageId(imageName).isEmpty();
+    }
+
+    /**
+     * The id of an image, empty when Docker has none of this name.
+     *
+     * @throws UncheckedIOException when Docker does not answer: that is no reason to build an image, and nobody waits for ever
+     */
+    private static String imageId(String image) {
+        try {
+            String id = DockerCtl.output(INSPECT_LIMIT_SECONDS, Arrays.asList("docker", "image", "inspect", "--format", "{{.Id}}", image));
+            return id.startsWith("sha256:") ? id : "";
+        } catch (DockerCtl.NoAnswer e) {
+            throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException e) {
+            if (!String.valueOf(e.getMessage()).contains("No such image")) logger.warning("Could not look for the image " + image + ": " + e.getMessage());
+        }
+        return "";
     }
     
     /**
@@ -661,26 +660,28 @@ public class DockerImageBuilder {
             String imageName = imageCache.remove(oldestImageKey);
             imageBuildTime.remove(oldestImageKey);
             
-            // Remove Docker image
+            remove("rmi", imageName);
+        }
+    }
+
+    /** @param command rm for a container, rmi for an image */
+    private void remove(String command, String name) {
+        FutureTask<?> deletion = new FutureTask<>(() -> {
             try {
-                ProcessBuilder pb = new ProcessBuilder("docker", "rmi", "-f", imageName);
-                pb.redirectErrorStream(true);
-                Process process = pb.start();
-                
-                // Consume output
-                try (BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(process.getInputStream()))) {
-                    while (reader.readLine() != null) {
-                        // Just consume
-                    }
-                }
-                
-                process.waitFor();
-                logger.info("Evicted old Docker image: " + imageName);
-                
+                runCommand(Arrays.asList("docker", command, "-f", name), null);
+                logger.info("Removed " + name);
             } catch (Exception e) {
-                logger.warning("Failed to remove evicted image: " + e.getMessage());
+                logger.warning("Could not remove " + name + ": " + e.getMessage());
+            } finally {
+                leaving.remove(name);
             }
+        }, null);
+        leaving.put(name, deletion);
+        try {
+            cleanup.execute(deletion);
+        } catch (Throwable e) {   // as "unable to create new native thread": nobody must wait for it
+            leaving.remove(name);
+            logger.warning("Could not remove " + name + ": " + e);
         }
     }
     

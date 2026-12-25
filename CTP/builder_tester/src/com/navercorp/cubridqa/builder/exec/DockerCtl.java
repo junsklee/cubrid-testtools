@@ -10,16 +10,23 @@ import java.util.logging.Logger;
 
 public class DockerCtl {
 
+    /** Docker did not end a command in time. */
+    public static final class NoAnswer extends IOException {
+        NoAnswer(int seconds) {
+            super("docker did not answer in " + seconds + " s");
+        }
+    }
+
     /**
      * What a docker command prints. That must be little: it stays in the pipe until the command has ended.
      *
-     * @throws IOException also when the command fails or does not end in time
+     * @throws IOException also when the command fails or does not end in time ({@link NoAnswer})
      */
     public static String output(int seconds, List<String> command) throws IOException, InterruptedException {
         Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
         if (!p.waitFor(seconds, TimeUnit.SECONDS)) {
             p.destroyForcibly();
-            throw new IOException("docker did not answer in " + seconds + " s");
+            throw new NoAnswer(seconds);
         }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
