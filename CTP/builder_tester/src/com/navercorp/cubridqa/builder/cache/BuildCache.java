@@ -52,6 +52,103 @@ public class BuildCache {
         return name.startsWith(".") ? "_" + name : name;
     }
 
+    /** A download answered with an HTTP status other than 200. */
+    public static class HttpStatusException extends IOException {
+        public final int status;
+        public HttpStatusException(int status) {
+            super("Failed to download build package. HTTP response: " + status);
+            this.status = status;
+        }
+    }
+
+    /** A 4xx answer will not change on a second try; everything else (cut transfers, 5xx, timeouts, bad gzip) may. */
+    public static boolean retryable(IOException e) {
+        return !(e instanceof HttpStatusException) || ((HttpStatusException) e).status >= 500;
+    }
+
+    static int downloadAttempts() {
+        return Math.max(1, Integer.getInteger("builder.download_attempts", 3));
+    }
+
+    static long downloadRetryPauseMs() {
+        return Math.max(0L, Long.getLong("builder.download_retry_pause_ms", 5000L));
+    }
+
+    /**
+     * One attempt to fetch a package into a temporary file, with its size and gzip checks.
+     */
+    static void fetchOnce(URL url, Path tempDownloadPath, Logger testLogger) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(300000); // 5 minutes for large files
+        
+        int responseCode = conn.getResponseCode();
+        if (responseCode != 200) {
+            throw new HttpStatusException(responseCode);
+        }
+        
+        long contentLength = conn.getContentLengthLong();
+        testLogger.info("Downloading " + (contentLength > 0 ? contentLength / (1024*1024) + " MB" : "unknown size"));
+        
+        try (InputStream in = conn.getInputStream();
+             OutputStream out = Files.newOutputStream(tempDownloadPath)) {
+            byte[] buffer = new byte[8192];
+            int bytesRead;
+            long totalBytes = 0;
+            long lastLogTime = System.currentTimeMillis();
+            
+            while ((bytesRead = in.read(buffer)) != -1) {
+                out.write(buffer, 0, bytesRead);
+                totalBytes += bytesRead;
+                
+                // Log progress every 5 seconds
+                long now = System.currentTimeMillis();
+                if (now - lastLogTime > 5000) {
+                    if (contentLength > 0) {
+                        int percent = (int) ((totalBytes * 100) / contentLength);
+                        testLogger.info("Download progress: " + percent + "%");
+                    } else {
+                        testLogger.info("Downloaded " + (totalBytes / (1024*1024)) + " MB");
+                    }
+                    lastLogTime = now;
+                }
+            }
+            
+            // Verify download completed successfully
+            if (contentLength > 0 && totalBytes != contentLength) {
+                throw new IOException("Download incomplete: expected " + contentLength + " bytes, got " + totalBytes);
+            }
+        }
+        
+        // Verify file integrity before moving to final location
+        testLogger.info("Verifying downloaded file integrity...");
+        try {
+            ProcessBuilder pb = new ProcessBuilder("gzip", "-t", tempDownloadPath.toString());
+            pb.redirectErrorStream(true);
+            Process process = pb.start();
+            
+            // Consume output to prevent blocking
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!line.trim().isEmpty()) {
+                        testLogger.warning("Gzip validation error: " + line);
+                    }
+                }
+            }
+            
+            int exitCode = process.waitFor();
+            if (exitCode != 0) {
+                throw new IOException("Downloaded file failed gzip integrity check");
+            }
+        } catch (Exception e) {
+            testLogger.warning("Failed to verify file integrity: " + e.getMessage());
+            throw new IOException("Downloaded file integrity verification failed", e);
+        }
+    }
+
     /**
      * Download build package if it's a URL, otherwise return the local path.
      * Caches downloaded packages to avoid re-downloading.
@@ -134,77 +231,24 @@ public class BuildCache {
                 }
                 
                 try {
-                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                    conn.setRequestMethod("GET");
-                    conn.setConnectTimeout(10000);
-                    conn.setReadTimeout(300000); // 5 minutes for large files
-                    
-                    int responseCode = conn.getResponseCode();
-                    if (responseCode != 200) {
-                        throw new IOException("Failed to download build package. HTTP response: " + responseCode);
-                    }
-                    
-                    long contentLength = conn.getContentLengthLong();
-                    testLogger.info("Downloading " + (contentLength > 0 ? contentLength / (1024*1024) + " MB" : "unknown size"));
-                    
                     // Use atomic download to prevent partial files
                     Path tempDownloadPath = downloadPath.resolveSibling(downloadPath.getFileName() + ".tmp");
-                    
-                    try (InputStream in = conn.getInputStream();
-                         OutputStream out = Files.newOutputStream(tempDownloadPath)) {
-                        byte[] buffer = new byte[8192];
-                        int bytesRead;
-                        long totalBytes = 0;
-                        long lastLogTime = System.currentTimeMillis();
-                        
-                        while ((bytesRead = in.read(buffer)) != -1) {
-                            out.write(buffer, 0, bytesRead);
-                            totalBytes += bytesRead;
-                            
-                            // Log progress every 5 seconds
-                            long now = System.currentTimeMillis();
-                            if (now - lastLogTime > 5000) {
-                                if (contentLength > 0) {
-                                    int percent = (int) ((totalBytes * 100) / contentLength);
-                                    testLogger.info("Download progress: " + percent + "%");
-                                } else {
-                                    testLogger.info("Downloaded " + (totalBytes / (1024*1024)) + " MB");
-                                }
-                                lastLogTime = now;
+                    // A build store that serves many testers at once sometimes ends a transfer early (F182): try again
+                    for (int attempt = 1; ; attempt++) {
+                        try {
+                            fetchOnce(url, tempDownloadPath, testLogger);
+                            break;
+                        } catch (IOException e) {
+                            Files.deleteIfExists(tempDownloadPath);
+                            int attempts = downloadAttempts();
+                            if (attempt >= attempts || !retryable(e)) {
+                                throw e;
                             }
+                            long pause = downloadRetryPauseMs() * attempt;
+                            testLogger.warning("Download attempt " + attempt + " of " + attempts + " failed (" + e.getMessage()
+                                    + "), trying again in " + pause + " ms");
+                            Thread.sleep(pause);
                         }
-                        
-                        // Verify download completed successfully
-                        if (contentLength > 0 && totalBytes != contentLength) {
-                            throw new IOException("Download incomplete: expected " + contentLength + " bytes, got " + totalBytes);
-                        }
-                    }
-                    
-                    // Verify file integrity before moving to final location
-                    testLogger.info("Verifying downloaded file integrity...");
-                    try {
-                        ProcessBuilder pb = new ProcessBuilder("gzip", "-t", tempDownloadPath.toString());
-                        pb.redirectErrorStream(true);
-                        Process process = pb.start();
-                        
-                        // Consume output to prevent blocking
-                        try (BufferedReader reader = new BufferedReader(
-                                new InputStreamReader(process.getInputStream()))) {
-                            String line;
-                            while ((line = reader.readLine()) != null) {
-                                if (!line.trim().isEmpty()) {
-                                    testLogger.warning("Gzip validation error: " + line);
-                                }
-                            }
-                        }
-                        
-                        int exitCode = process.waitFor();
-                        if (exitCode != 0) {
-                            throw new IOException("Downloaded file failed gzip integrity check");
-                        }
-                    } catch (Exception e) {
-                        testLogger.warning("Failed to verify file integrity: " + e.getMessage());
-                        throw new IOException("Downloaded file integrity verification failed", e);
                     }
                     
                     // Atomically move temp file to final location
