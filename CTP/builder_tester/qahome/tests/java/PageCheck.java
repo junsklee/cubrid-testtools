@@ -121,12 +121,13 @@ public final class PageCheck {
     /**
      * The row of one failure in the tag-free, space-free text of the failure list: name[retry count], the
      * row's links up to its own "[AI Analysis]" (never across into the next row: rows are listed by id, so
-     * their order follows the order in which cases ended), "fail num", once the run has been rerun the
-     * Rerun column's word, and "is new" (F176).
+     * their order follows the order in which cases ended), "[rerun]" and "[verify]" for a logged-in user,
+     * "fail num", once the run has been rerun the Rerun column's word (a finished rerun's badge is followed by
+     * its "files" link), and "is new" (F176, F178).
      */
     static Pattern failureRow(String sceId) {
-        return Pattern.compile(Pattern.quote(sceId) + "\\[(\\d+)\\](?:(?!\\[AIAnalysis\\]).)*?\\[AIAnalysis\\](\\d+)"
-                + "(?:inprogress|cancelled|pass|fail|error)?([YN])");
+        return Pattern.compile(Pattern.quote(sceId) + "\\[(\\d+)\\](?:(?!\\[AIAnalysis\\]).)*?\\[AIAnalysis\\]"
+                + "(?:(?:&nbsp;)*\\[(?:rerun|verify)\\])*(\\d+)(?:inprogress|cancelled|(?:pass|fail|error)(?:files)?)?([YN])");
     }
 
     /** @return pages looked at, pages that show the last passed run */
