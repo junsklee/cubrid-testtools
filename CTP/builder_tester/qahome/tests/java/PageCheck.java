@@ -107,8 +107,7 @@ public final class PageCheck {
         String text = page.replaceAll("(?is)<script.*?</script>|<[^>]*>", "").replaceAll("\\s+", "");
         List<Map<String, Object>> items = Db.rows("select sce_id, is_new from verify_item where main_id=?", run.get("verify_id"));
         for (Map<String, Object> item : items) {
-            // name[retry count] and then, after the links, "fail num" and "is new"
-            Matcher m = Pattern.compile(Pattern.quote(item.get("sce_id").toString()) + "\\[(\\d+)\\].*?\\[AIAnalysis\\](\\d+)([YN])").matcher(text);
+            Matcher m = failureRow(item.get("sce_id").toString()).matcher(text);
             if (!m.find()) {
                 differ(run, "the failure list lacks " + item.get("sce_id"));
             } else {
@@ -117,6 +116,17 @@ public final class PageCheck {
         }
         same(run, "number of failures", ((Number) run.get("fail_num")).intValue(), items.size());
         return items.size();
+    }
+
+    /**
+     * The row of one failure in the tag-free, space-free text of the failure list: name[retry count], the
+     * row's links up to its own "[AI Analysis]" (never across into the next row: rows are listed by id, so
+     * their order follows the order in which cases ended), "fail num", once the run has been rerun the
+     * Rerun column's word, and "is new" (F176).
+     */
+    static Pattern failureRow(String sceId) {
+        return Pattern.compile(Pattern.quote(sceId) + "\\[(\\d+)\\](?:(?!\\[AIAnalysis\\]).)*?\\[AIAnalysis\\](\\d+)"
+                + "(?:inprogress|cancelled|pass|fail|error)?([YN])");
     }
 
     /** @return pages looked at, pages that show the last passed run */
