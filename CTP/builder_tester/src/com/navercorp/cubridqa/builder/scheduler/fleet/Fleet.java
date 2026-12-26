@@ -35,7 +35,10 @@ public final class Fleet {
         public int look = 1500;
         /** Seconds after its first case during which a tester of unknown speed gets no long ones on trust. */
         public double measureSeconds = 180;
-        /** By storage: the work it may have at once, as the sum of the parts of the running cases' time that wait for it. None: no limit. */
+        /**
+         * By storage: the work it may have at once, as the sum of the parts of the running cases' time that wait for it. "*" is for
+         * every storage with a name that is not here. None: no limit.
+         */
         public final Map<String, Double> storageWork = new HashMap<>();
         /** Whether the suite's expected end also counts how long the CPUs need for all the computing. */
         public boolean cpuEnd = true;
@@ -152,8 +155,10 @@ public final class Fleet {
         return n == null ? 0 : n.running.size();
     }
 
-    double storageLimit(String storage) {
-        return settings.storageWork.getOrDefault(storage, Double.POSITIVE_INFINITY);
+    public double storageLimit(String storage) {
+        Double own = settings.storageWork.get(storage);
+        if (own == null && !storage.isEmpty()) own = settings.storageWork.get("*");
+        return own == null ? Double.POSITIVE_INFINITY : own;
     }
 
     /** The sum of the storage parts of what runs on it. */

@@ -1149,7 +1149,8 @@ public class BuilderConfig {
     /**
      * regression_storage_work (Builder, with regression_scheduling=fleet): NAME:N[,NAME:N...], the work that all testers with this
      * storage_name may have on their storage at once. N counts cases by the part of their time that waits for the storage; 45 is what
-     * a storage takes that serves about 40. A name that is not here has no limit. Empty by default; what is not NAME:N is left out.
+     * a storage takes that serves about 40. *:N is for every storage_name that is not here; without it such a storage has no limit.
+     * Empty by default; what is not NAME:N is left out.
      */
     public Map<String, Double> getRegressionStorageWork() {
         Map<String, Double> work = new HashMap<>();

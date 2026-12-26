@@ -337,7 +337,7 @@ that has no room for them while another one is idle.
   averages and 1.5 times the root of the sum of the squares of what each may need above it (all of them never peak together);
   and, with `regression_storage_work=NAME:N`, the work of one storage, which several testers may share (`storage_name=NAME` in each
   tester's configuration). N is a fixed number, a little above what the storage serves at once: 45 for one that serves about 40.
-  The time of a small synced write is no guide to it: over 16 full runs it did not go with how slow the cases were. `maxPerTester` and the tester's slots stay upper limits. When the case that decides the end needs more
+  Each storage has its own limit; `*:N` is the one of every `storage_name` that is not listed. The time of a small synced write is no guide to it: over 16 full runs it did not go with how slow the cases were. `maxPerTester` and the tester's slots stay upper limits. When the case that decides the end needs more
   memory than any tester has free, one tester keeps the room for it.
 - **Start at once or refuse.** A case comes to the tester with `startWithinMs` (2,000). When it cannot start in that time, because
   the disk is busy or the memory guard holds new cases, the tester answers `rejected` with `noRoom`, what kept it. The case waits again and goes to
@@ -357,6 +357,21 @@ tester how long the case took, its CPU time and its memory. A kind is the CPU's 
 a new tester of a known kind is known at once. The newest run counts a third; a repeat that had its tester nearly to itself does not count, and a failed run only until
 one has passed. The testers say what a case took in their answer (`executionMetrics`, `used` in `/results`). A case that a kind never had is converted from another one's figures by the median of the cases both had, apart for computing and
 waiting; a case nobody had counts as a long one. The Builder writes it in both settings, so it is there on the day the new one is switched on.
+
+#### Adding testers or a storage
+
+Nothing is compiled in; the Builder takes from each tester's `/health` how fast its kind is, how many CPUs and how much memory it has, and on which
+storage it works.
+
+1. **A tester** on a machine like the others: install it (section 13), give it the same `storage_name` as the machines whose storage it uses, and add it to
+   `testers=` in the runner's `shell_docker.conf`. The next run uses it. A kind of machine that is new is tried carefully first (*Learning*).
+2. **A storage** that shares no disks with the others: give it a new name and put that into `storage_name` of every tester that works on it. With
+   `regression_storage_work=*:N` it has a limit at once; when it is much quicker or slower than the others, give it its own, `NAME:N`.
+   Two virtual disks on the same physical storage are one storage: the same name for both.
+3. **Spread the testers evenly** over the storages. When they are not, the limits keep the full storage from being overrun, and the cases that wait for a disk go to the other one.
+4. A tester with a disk that no other machine uses needs no name, and has no limit.
+
+A storage that gets slow takes only its own testers out of the runs alone (`slowDisks`), and a tester that has three system faults in a row rests; the others go on.
 
 ### Tester
 

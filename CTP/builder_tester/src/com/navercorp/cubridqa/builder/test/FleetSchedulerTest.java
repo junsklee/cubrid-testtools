@@ -234,6 +234,9 @@ public class FleetSchedulerTest {
         check(storageSetting("regression_storage_work=one:45\n").equals(want), "one storage");
         want.put("the:second", 7.5);
         check(storageSetting("regression_storage_work= one:45, the:second : 7.5 ,\n").equals(want), "two, the last colon counts");
+        want.put("*", 45.0);
+        check(storageSetting("regression_storage_work=one:45,the:second:7.5,*:45\n").equals(want), "and every other one");
+        want.remove("*");
         check(storageSetting("regression_storage_work=one:45,the:second:7.5,three,four:,five:x,six:0,seven:-1,eight:NaN,:9, :9\n").equals(want), "what is no limit is left out");
     }
 

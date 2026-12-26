@@ -49,6 +49,7 @@ public class FleetQueueTest {
         testerThatRests();
         roomOfAnotherRequest();
         storage();
+        storages();
         ownLimit();
         twoRequests();
         comesBack();
@@ -443,6 +444,29 @@ public class FleetQueueTest {
             check(w.at("c").size() == 40, "the third one has its own");
             check(w.fleet.storageInUse("disk") == shared, "the books: " + w.fleet.storageInUse("disk"));
         }
+    }
+
+    private static void storages() {
+        // Two storages with a limit each, the second one's by "*", and a tester with a disk of its own
+        World w = new World();
+        w.fleet.settings.storageWork.put("one", 10.0);
+        w.fleet.settings.storageWork.put("*", 25.0);
+        w.tester("a", "K", 800, 1000000, 40, "one");
+        w.tester("b", "K", 800, 1000000, 40, "one");
+        w.tester("c", "K", 800, 1000000, 40, "two");
+        w.tester("d", "K", 800, 1000000, 40, "two");
+        w.tester("e", "K", 800, 1000000, 40, "");
+        for (int i = 0; i < 400; i++) w.add("K", new FleetCase(100, 1, 1, 1, 100, true));
+        for (int i = 0; i < 400; i++) w.add("K", new FleetCase(50, 1, 1, 1, 0, true));
+        w.ready();
+        w.start(0);
+        check(w.fleet.storageInUse("one") == 10 && w.fleet.storageInUse("two") == 25, "each storage up to its own limit: " + w.fleet.storageInUse("one") + ", " + w.fleet.storageInUse("two"));
+        for (String t : new String[] {"a", "b", "c", "d"}) check(w.at(t).size() == 40, "the rest of its places has cases that leave the storage alone: " + t + " " + w.at(t).size());
+        int waits = 0;
+        for (int i : w.at("e")) if (i < 400) waits++;
+        check(waits == 40, "a disk of its own has no limit: " + waits);
+        w.tester("f", "K", 800, 1000000, 40, "three");
+        check(w.fleet.storageLimit("three") == 25 && w.fleet.storageLimit("") == Double.POSITIVE_INFINITY, "one that is added later has a limit at once");
     }
 
     private static void ownLimit() {
