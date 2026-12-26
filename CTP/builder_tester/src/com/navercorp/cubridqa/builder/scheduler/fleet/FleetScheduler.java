@@ -140,7 +140,8 @@ public final class FleetScheduler extends SchedulerService {
             queue.started(c.id, c.tester, now());
             where.put(c.id, c.tester);
             Assignment a = new Assignment(cases.get(c.id), c.tester, c.seconds);
-            a.setNote(String.format("expected %.0f s, the suite's end in %.1f min, %d wait", c.seconds, c.suiteEndsIn / 60, queue.waiting()));
+            a.setNote(String.format("expected %.0f s, the suite's end in %.1f min, %d wait%s", c.seconds, c.suiteEndsIn / 60, queue.waiting(),
+                c.quiet ? "; the suite is expected to end with it: only small cases beside it" : ""));
             return Optional.of(a);
         }
     }

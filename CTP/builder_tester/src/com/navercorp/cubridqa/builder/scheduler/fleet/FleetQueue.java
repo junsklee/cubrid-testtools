@@ -28,13 +28,20 @@ public final class FleetQueue {
         public final String tester;
         /** For the log: how long it is expected to take there, and when the suite is expected to end, in seconds from now. */
         public final double seconds, suiteEndsIn;
+        /** The suite is expected to end with it: its tester gets only small cases beside it while it runs (Fleet.Settings.quietShare). */
+        public final boolean quiet;
 
         Choice(int id, String test, String tester, double seconds, double suiteEndsIn) {
+            this(id, test, tester, seconds, suiteEndsIn, false);
+        }
+
+        Choice(int id, String test, String tester, double seconds, double suiteEndsIn, boolean quiet) {
             this.id = id;
             this.test = test;
             this.tester = tester;
             this.seconds = seconds;
             this.suiteEndsIn = suiteEndsIn;
+            this.quiet = quiet;
         }
     }
 
@@ -77,6 +84,11 @@ public final class FleetQueue {
     private int keptCase = -1;
     private String keptOn;
     private double keptUntil;
+    /** The last choice wants a quiet place: the case and its tester, until it has started. */
+    private int quietId = -1;
+    private String quietOn;
+    /** Testers with a quiet case where the others cannot do the rest of this request's work before it ends: no quiet place there now. */
+    private final Set<String> quietLifted = new java.util.HashSet<>();
 
     public FleetQueue(Fleet fleet, Collection<String> testers, List<String> tests, CaseTimes times) {
         this(fleet, testers, tests, times, 0);
@@ -225,6 +237,7 @@ public final class FleetQueue {
 
         double end = suiteEnd(there, now);
         keepRoom(there, now, end);
+        liftQuiet(there, now);
 
         int look = Math.min(set.look, waitingCount);
         int[] ids = new int[look];
@@ -276,8 +289,10 @@ public final class FleetQueue {
                 double careful = takes[a] * (1 + freeSeen[a].doubt) * (takes[a] > 1.2 * best ? set.slowerReserve : 1);
                 boolean kept = id == keptCase && n.name.equals(keptOn);
                 if (now + careful > end && !kept && !(known[a] && takes[a] <= other * 1.05)) continue;
+                if (quietBlocks(n, freeSeen[a], id, takes[a], now) && !nobodyElse(a, id, takes, freeSeen, known, soon, fullSeen, quietEnd(n, now))) continue;
                 if (!mayStart(n, freeSeen[a], id, takes[a], inUse[a], used[a], limit[a], decides, now)) continue;
                 double cost = takes[a] * (1 + set.crowd * n.busy());
+                if (wantsQuiet(freeSeen[a], id, takes[a], end, now) && !quietThere(n, now)) cost += 1e12;   // a quiet place if there is one
                 if (cost < chosenCost) {
                     chosenCost = cost;
                     chosen = a;
@@ -297,7 +312,8 @@ public final class FleetQueue {
             for (Fleet.Node n : there) if (known(n, now)) return null;
             int id = shortestWaiting();
             for (int a = 0; a < f; a++) {
-                if (mayStart(free.get(a), freeSeen[a], id, expected(freeSeen[a], id), inUse[a], used[a], limit[a], false, now)
+                if (!quietBlocks(free.get(a), freeSeen[a], id, expected(freeSeen[a], id), now)
+                    && mayStart(free.get(a), freeSeen[a], id, expected(freeSeen[a], id), inUse[a], used[a], limit[a], false, now)
                     && (at < 0 || free.get(a).busy() < free.get(at).busy())) at = a;
             }
             return at < 0 ? null : choice(id, free.get(at), end, now);
@@ -345,7 +361,71 @@ public final class FleetQueue {
     }
 
     private Choice choice(int id, Fleet.Node n, double end, double now) {
-        return new Choice(id, tests[id], n.name, expected(n, id), end - now);
+        double takes = expected(n, id);
+        boolean quiet = wantsQuiet(seen(n), id, takes, end, now);
+        quietId = quiet ? id : -1;
+        quietOn = n.name;
+        return new Choice(id, tests[id], n.name, takes, end - now, quiet);
+    }
+
+    /** Whether the suite is expected to end with this case: its figures are known and it takes most of the time the suite has left. */
+    private boolean wantsQuiet(Seen s, int id, double takes, double end, double now) {
+        double share = fleet.settings.quietShare;
+        return share > 0 && s.cases[id].known && end > now && takes >= share * (end - now);
+    }
+
+    /**
+     * A quiet place costs the places beside the case: it holds only while the other testers can do the rest of the work before that
+     * case ends. When they cannot, the suite would wait for the work held back, and its tester takes any case again.
+     */
+    private void liftQuiet(List<Fleet.Node> there, double now) {
+        quietLifted.clear();
+        if (fleet.settings.quietShare <= 0) return;
+        double waitingWork = waitingSeconds();
+        for (Fleet.Node q : there) {
+            double ends = -1;
+            for (Fleet.Running r : q.running) if (r.quiet) ends = Math.max(ends, r.remaining(q, now));
+            if (ends < 0) continue;
+            double places = 0, work = waitingWork;
+            for (Fleet.Node n : there) {
+                if (n == q) continue;
+                places += places(n);
+                for (Fleet.Running r : n.running) work += r.remaining(n, now);
+            }
+            if (places <= 0 || work / places > ends) quietLifted.add(q.name);
+        }
+    }
+
+    /** Whether a quiet place holds this case back there: the case the suite ends with runs there, and this one is no small case. */
+    private boolean quietBlocks(Fleet.Node n, Seen s, int id, double takes, double now) {
+        Fleet.Settings set = fleet.settings;
+        if (set.quietShare <= 0 || takes <= set.quietSeconds && cpus(s, id, takes) < set.quietCpus || quietLifted.contains(n.name)) return false;
+        return quietEnd(n, now) >= 0;
+    }
+
+    /** In how many seconds the quiet case there is expected to end; -1 if none runs there. */
+    private static double quietEnd(Fleet.Node n, double now) {
+        double ends = -1;
+        for (Fleet.Running r : n.running) if (r.quiet) ends = Math.max(ends, r.remaining(n, now));
+        return ends;
+    }
+
+    /** Whether no other tester would end this case before the quiet case on tester a ends (one of unknown speed: with its doubt). */
+    private static boolean nobodyElse(int a, int id, double[] takes, Seen[] freeSeen, boolean[] known, double[] soon, Seen[] fullSeen, double quietEnds) {
+        for (int b = 0; b < takes.length; b++) {
+            if (b != a && takes[b] * (known[b] ? 1 : 1 + freeSeen[b].doubt) <= quietEnds) return false;
+        }
+        for (int q = 0; q < soon.length; q++) if (soon[q] + expected(fullSeen[q], id) <= quietEnds) return false;
+        return true;
+    }
+
+    /** Whether only small cases run there, or none: a quiet place. */
+    private boolean quietThere(Fleet.Node n, double now) {
+        Fleet.Settings set = fleet.settings;
+        for (Fleet.Running r : n.running) {
+            if (r.quiet || r.cpus >= set.quietCpus || r.remaining(n, now) > set.quietSeconds) return false;
+        }
+        return true;
     }
 
     private int shortestWaiting() {
@@ -459,6 +539,8 @@ public final class FleetQueue {
         waitingCount--;
         if (id == keptCase) keptCase = -1;
         Fleet.Running r = new Fleet.Running(this, id, now, 0, c.meanMb, c.peakMb - c.meanMb, cpus(s, id, expected(s, id)), order == null ? 0 : storagePart[id]);
+        r.quiet = id == quietId && tester.equals(quietOn);
+        quietId = -1;
         n.running.add(r);
         running.put(id, r);
     }
