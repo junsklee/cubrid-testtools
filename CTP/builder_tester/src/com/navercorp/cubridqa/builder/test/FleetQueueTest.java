@@ -30,6 +30,7 @@ public class FleetQueueTest {
                 World w = randomWorld(new Random(Integer.parseInt(args[0])));
                 w.plain = way == 1;
                 w.trouble = way == 0 && Integer.parseInt(args[0]) % 3 == 0 ? new Random(Integer.parseInt(args[0])) : null;
+                if (way == 0 && args.length > 1) w.fleet.settings.quietShare = Double.parseDouble(args[1]);
                 w.told = true;
                 System.out.println((way == 0 ? "the rule: " : "the longest first to whoever is free: ") + w.unknown + " " + w.describe());
                 System.out.println("over at " + w.go());
@@ -53,6 +54,7 @@ public class FleetQueueTest {
         ownLimit();
         twoRequests();
         comesBack();
+        quietPlace();
         random(3000);
         System.out.println("FleetQueueTest: " + checks + " checks passed");
     }
@@ -538,6 +540,122 @@ public class FleetQueueTest {
 
     // ------------------------------------------------------------------ random situations
 
+    /** A world with one case of 2,000 s that decides the end, 100 small ones, 50 of 200 s and 20 short ones that compute on two CPUs. */
+    private static World quietWorld(double share) {
+        World w = new World();
+        w.fleet.settings.quietShare = share;
+        w.tester("a", "K", 8, 1000000, 12, "");
+        w.tester("b", "K", 8, 1000000, 12, "");
+        w.add("K", new FleetCase(2000, 1900, 10, 10, 0, true));
+        for (int i = 0; i < 100; i++) w.add("K", new FleetCase(30, 3, 10, 10, 0, true));
+        for (int i = 0; i < 50; i++) w.add("K", new FleetCase(200, 150, 10, 10, 0, true));
+        for (int i = 0; i < 20; i++) w.add("K", new FleetCase(40, 80, 10, 10, 0, true));
+        w.ready();
+        return w;
+    }
+
+    private static boolean small(World w, int id) {
+        FleetCase c = w.figures.get("K").get(id);
+        return c.seconds <= 60 && c.cpuSeconds / c.seconds < 1;
+    }
+
+    private static void quietPlace() {
+        for (double share : new double[] {.6, 0}) {
+            World w = quietWorld(share);
+            FleetQueue.Choice c = w.queue.next(0, t -> true);
+            check(c.id == 0 && c.quiet == (share > 0), "the case that decides the end comes first, and wants a quiet place when that is on: " + c.quiet);
+            w.start(0);
+            String on = w.where.get(0);
+            int big = 0;
+            for (int id : w.at(on)) if (id != 0 && !small(w, id)) big++;
+            if (share > 0) {
+                check(big == 0 && w.at(on).size() > 1, "while it runs only small cases beside it: " + w.at(on));
+                // to the end: whenever its tester gets a case, that one is small
+                while (!w.ends.isEmpty() && w.where.containsKey(0)) {
+                    double[] e = w.ends.poll();
+                    w.finish((int) e[1], e[0]);
+                    w.start(w.now);
+                    for (int id : w.at(on)) check(id == 0 || small(w, id), "beside it, at " + w.now + ": only small cases, not " + id);
+                }
+                w.go();
+                check(w.done.size() == w.count, "every case ran: " + w.done.size());
+                check(w.now <= 2000 + 60, "and the suite ends with that case: " + w.now);
+            } else {
+                check(big > 0, "off: big ones beside it too");
+            }
+        }
+
+        // A quiet place if there is one: b runs a case of 200 s, a is empty
+        World w = quietWorld(.6);
+        w.queue.started(101, "b", 0);
+        w.put(101, "b", 200);
+        FleetQueue.Choice c = w.queue.next(0, t -> true);
+        check(c.id == 0 && c.tester.equals("a"), "the long case goes to the tester without a big one: " + c.tester);
+        // ... and where there is none, it starts all the same
+        w = quietWorld(.6);
+        w.queue.started(101, "a", 0);
+        w.queue.started(102, "b", 0);
+        c = w.queue.next(0, t -> true);
+        check(c != null && c.id == 0, "no quiet place anywhere: it starts all the same");
+        w.queue.started(c.id, c.tester, 0);
+        String other = c.tester.equals("a") ? "b" : "a";
+        c = w.queue.next(0, t -> true);
+        check(c != null && (c.tester.equals(other) || small(w, c.id)), "the next big one goes to the other tester: " + (c == null ? null : c.tester + " " + c.id));
+
+        // ... even when the busy one is a little faster: a runs a case of 200 s, b is empty and 4.5% slower
+        w = new World();
+        w.fleet.settings.quietShare = .6;
+        w.tester("a", "F", 8, 1000000, 12, "");
+        w.tester("b", "S", 8, 1000000, 12, "");
+        w.add("F", new FleetCase(2000, 1900, 10, 10, 0, true));
+        w.add("S", new FleetCase(2090, 1990, 10, 10, 0, true));
+        for (int i = 0; i < 10; i++) {
+            w.add("F", new FleetCase(200, 150, 10, 10, 0, true));
+            w.add("S", new FleetCase(200, 150, 10, 10, 0, true));
+        }
+        w.ready();
+        w.queue.started(1, "a", 0);
+        c = w.queue.next(0, t -> true);
+        check(c.id == 0 && c.tester.equals("b") && c.quiet, "the quiet place on b, not beside a big one on a: " + c.tester);
+
+        // Too few places elsewhere for the rest: b has one, and 20 cases of 200 s wait (4,000 s of work against 2,000)
+        w = new World();
+        w.fleet.settings.quietShare = .6;
+        w.tester("a", "K", 8, 1000000, 12, "");
+        w.tester("b", "K", 8, 1000000, 1, "");
+        w.add("K", new FleetCase(2000, 1900, 10, 10, 0, true));
+        for (int i = 0; i < 20; i++) w.add("K", new FleetCase(200, 150, 10, 10, 0, true));
+        w.ready();
+        w.start(0);
+        check(w.where.get(0).equals("a") && w.at("a").size() > 1, "the quiet place is lifted when the others cannot do the rest in time: " + w.at("a"));
+
+        // A case without figures is no case for a quiet place: its time is a guess
+        w = new World();
+        w.fleet.settings.quietShare = .6;
+        w.tester("a", "K", 8, 1000000, 12, "");
+        w.tester("b", "K", 8, 1000000, 12, "");
+        w.add("K", new FleetCase(2000, 1900, 10, 10, 0, false));
+        for (int i = 0; i < 20; i++) w.add("K", new FleetCase(200, 150, 10, 10, 0, true));
+        w.ready();
+        c = w.queue.next(0, t -> true);
+        check(c.id == 0 && !c.quiet, "a case without figures gets no quiet place");
+
+        // Another request's case on the quiet tester must be small too
+        w = quietWorld(.6);
+        FleetQueue other2 = new FleetQueue(w.fleet, w.testers.keySet(), Arrays.asList("101", "1"), w);
+        c = w.queue.next(0, t -> t.equals("a"));
+        w.queue.started(c.id, "a", 0);
+        w.queue.started(102, "b", 0);                         // b is full for the moment, but there
+        FleetQueue.Choice o = other2.next(0, t -> true, t -> t.equals("a"));
+        check(o != null && o.test.equals("1") && o.tester.equals("a"), "a request of somebody else gets only its small case there: " + (o == null ? null : o.test));
+        other2.started(o.id, "a", 0);
+        check(other2.next(0, t -> true, t -> t.equals("a")) == null, "and not its big one: it can wait for b");
+        // with nobody else to do it, the quiet place is lifted
+        o = other2.next(0, t -> t.equals("a"), t -> t.equals("a"));
+        check(o != null && o.test.equals("101"), "no other tester: the big one starts beside the long case all the same");
+        other2.close();
+    }
+
     private static void random(int situations) {
         double rule = 0, plain = 0;
         for (int seed = 0; seed < situations; seed++) {
@@ -546,6 +664,7 @@ public class FleetQueueTest {
             for (int way = 0; way < 2; way++) {
                 World w = randomWorld(new Random(seed));
                 unknownKinds = w.unknown.size();
+                if (way == 0 && seed % 5 == 1) w.fleet.settings.quietShare = .6;
                 if (way == 1) w.plain = true;
                 else w.trouble = seed % 3 == 0 ? new Random(seed) : null;
                 ends[way] = w.go();

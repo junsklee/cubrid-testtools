@@ -44,6 +44,13 @@ public final class Fleet {
         public boolean cpuEnd = true;
         /** All budgets, and the room kept for the case that decides the end: each can be left out. */
         public boolean budgets = true, keepRoom = true;
+        /**
+         * A quiet place for the case the suite is expected to end with: a case whose figures are known and whose expected time is at
+         * least this part of the time the suite has left when it starts. While it runs, its tester gets only cases shorter than
+         * {@link #quietSeconds} that keep less than {@link #quietCpus} busy. 0: off.
+         */
+        public double quietShare = 0;
+        public double quietSeconds = 60, quietCpus = 1;
     }
 
     /** What a tester is. Testers of one kind take the same time for a case. */
@@ -72,6 +79,8 @@ public final class Fleet {
         final double since, meanMb, aboveMb, cpus, storagePart;
         /** For a test that is in no queue: how long it takes. */
         final double seconds;
+        /** The suite is expected to end with it: only small cases beside it (Settings.quietShare). */
+        boolean quiet;
 
         Running(FleetQueue queue, int id, double since, double seconds, double meanMb, double aboveMb, double cpus, double storagePart) {
             this.queue = queue;

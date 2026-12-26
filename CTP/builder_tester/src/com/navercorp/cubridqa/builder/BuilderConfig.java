@@ -1170,6 +1170,26 @@ public class BuilderConfig {
     }
 
     /**
+     * regression_long_case_quiet (Builder, with regression_scheduling=fleet): a quiet place for the case the suite is expected to end
+     * with. While it runs, its tester gets only cases under 60 s that keep less than one CPU busy. Such a case is one whose figures are
+     * in the profile and whose expected time is at least regression_long_case_share of the time the suite has left when it starts.
+     * false (default): off.
+     */
+    public boolean isRegressionLongCaseQuiet() {
+        return "true".equalsIgnoreCase(properties.getProperty("regression_long_case_quiet", "false").trim());
+    }
+
+    /** regression_long_case_share (Builder): see regression_long_case_quiet; 0.6 by default. */
+    public double getRegressionLongCaseShare() {
+        try {
+            double v = Double.parseDouble(properties.getProperty("regression_long_case_share", "0.6").trim());
+            return v > 0 && v <= 1 ? v : 0.6;
+        } catch (NumberFormatException e) {
+            return 0.6;
+        }
+    }
+
+    /**
      * regression_tester_rest_seconds (Builder): how long a tester gets no case of a regression request after three
      * system faults of it in a row there (300 by default). After that it gets up to three cases to try.
      */

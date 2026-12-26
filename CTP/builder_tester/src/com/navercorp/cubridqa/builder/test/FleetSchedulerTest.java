@@ -74,6 +74,7 @@ public class FleetSchedulerTest {
         testers();
         storage();
         storageSetting();
+        quietSetting();
         rests();
         twoRequests();
         ruleFails();
@@ -238,6 +239,41 @@ public class FleetSchedulerTest {
         check(storageSetting("regression_storage_work=one:45,the:second:7.5,*:45\n").equals(want), "and every other one");
         want.remove("*");
         check(storageSetting("regression_storage_work=one:45,the:second:7.5,three,four:,five:x,six:0,seven:-1,eight:NaN,:9, :9\n").equals(want), "what is no limit is left out");
+    }
+
+    /** regression_long_case_quiet and regression_long_case_share reach the books of the testers; the log names the quiet case. */
+    private static void quietSetting() throws IOException {
+        String[][] cases = {{"", "0.0"}, {"regression_long_case_quiet=true\n", "0.6"}, {"regression_long_case_quiet=TRUE\nregression_long_case_share=.8\n", "0.8"},
+            {"regression_long_case_quiet=yes\nregression_long_case_share=.8\n", "0.0"}, {"regression_long_case_quiet=true\nregression_long_case_share=0\n", "0.6"},
+            {"regression_long_case_quiet=true\nregression_long_case_share=1.5\n", "0.6"}, {"regression_long_case_quiet=true\nregression_long_case_share=x\n", "0.6"},
+            {"regression_long_case_quiet=false\nregression_long_case_share=1\n", "0.0"}, {"regression_long_case_quiet=true\nregression_long_case_share=1\n", "1.0"}};
+        for (String[] c : cases) {
+            Path f = Files.createTempFile("fleet_scheduler_test", ".conf");
+            try {
+                Files.write(f, ("cubrid_src_dir=" + f + ".src\nshell_tc_dir=" + f.getParent() + "\n" + c[0]).getBytes(StandardCharsets.UTF_8));
+                double share = new com.navercorp.cubridqa.builder.scheduler.ClusterScheduler(new BuilderConfig(f.toString()), null, x -> false).fleet().settings.quietShare;
+                check(share == Double.parseDouble(c[1]), c[0] + ": " + share);
+            } finally {
+                Files.delete(f);
+            }
+        }
+        Fleet.Settings set = new Fleet.Settings();
+        set.quietShare = .6;
+        FleetScheduler s = new FleetScheduler(new Fleet(set), Arrays.asList("a", "b"), TESTERS, new CaseTimes() {
+            @Override
+            public FleetCase on(String kind, String test) {
+                return new FleetCase(test.equals("t900") ? 900 : 30, 1, 10, 10, 0, true);
+            }
+
+            @Override
+            public boolean knows(String kind) {
+                return true;
+            }
+        }, 0, () -> 0);
+        List<TestInstance> t = tests(900, 30, 31);
+        s.offer(t);
+        Assignment one = s.assignNext().get(), two = s.assignNext().get();
+        check(one.toString().contains("only small cases beside it") && !two.toString().contains("beside it"), "the log names the quiet case: " + one + " / " + two);
     }
 
     private static Map<String, Double> storageSetting(String conf) throws IOException {

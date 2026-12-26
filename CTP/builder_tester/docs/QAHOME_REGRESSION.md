@@ -339,6 +339,14 @@ that has no room for them while another one is idle.
   tester's configuration). N is a fixed number, a little above what the storage serves at once: 45 for one that serves about 40.
   Each storage has its own limit; `*:N` is the one of every `storage_name` that is not listed. The time of a small synced write is no guide to it: over 16 full runs it did not go with how slow the cases were. `maxPerTester` and the tester's slots stay upper limits. When the case that decides the end needs more
   memory than any tester has free, one tester keeps the room for it.
+- **A quiet place for the case the suite ends with** (`regression_long_case_quiet=true`, off by default). A case whose figures are in
+  the profile and whose expected time is at least `regression_long_case_share` (0.6) of the time the suite has left when it starts goes,
+  if there is one, to a tester where only small cases run or none. While it runs, that tester gets only small cases: under 60 s, keeping
+  less than one CPU busy, from any request. The rule holds a bigger case back from it only while another tester would end that case before the
+  long one ends, and only while the other testers can do the rest of the request's work by then; otherwise the suite would wait for what
+  was held back. The Builder's log names such a case: "... the suite is expected to end with it: only small cases beside it". Why: in the
+  debug suite of December 2026 the longest case (33 to 36 min on one CPU) decided the end, and it took 1 to 2.5 min longer with big cases
+  beside it; a CPU weight for it did not help (step 5b of the scheduling plan).
 - **Start at once or refuse.** A case comes to the tester with `startWithinMs` (2,000). When it cannot start in that time, because
   the disk is busy or the memory guard holds new cases, the tester answers `rejected` with `noRoom`, what kept it. The case waits again and goes to
   another tester; this one is asked again when one of its cases has ended, or after 10 s. A refusal is no fault and no result. Because the last
