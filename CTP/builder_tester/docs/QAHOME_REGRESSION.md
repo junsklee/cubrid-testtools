@@ -747,7 +747,7 @@ Everything stays on the disk; no RAM disk (`scratch=disk`), except in comparison
 | Cores, RAM | 16 vCPUs, 31 GB | 8, 16 GB |
 | Used by | Builder, developers' tests, regression | Regression only |
 | Configuration | `conf/tester_func45_add.conf`, appended to its `tester.conf` | `conf/tester_8core_16gb.conf` |
-| Regression cases at once | 16 (`max_per_tester`), of 28 for everybody | 8 (`max_concurrent_tests`) |
+| Regression cases at once | 27 (`max_per_tester` in the run's conf; with `regression_scheduling=fleet` 24 and 30 were slower in debug, 27 December 2026), of 30 for everybody (`max_concurrent_tests`) | 8 (`max_concurrent_tests`) |
 | No new case under | 11,264 MB of available memory | 5,120 MB |
 | A case is ended and run again under | 7,168 MB | 3,072 MB |
 | No new case under | 40 GB of free disk | 40 GB |
