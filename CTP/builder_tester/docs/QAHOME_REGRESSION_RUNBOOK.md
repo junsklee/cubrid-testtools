@@ -667,6 +667,10 @@ left out by their `LINUX_NOT_SUPPORTED` line and 97 by the exclusion list; the r
 | `shell_debug` | 2 h 41 min | 4 hours |
 | `shell` | 2 h 36 min | 4 hours |
 
+With 27 cases at once and the fleet order (`regression_scheduling=fleet`, the setting since 27 December 2026, D171), func45
+alone: `shell` (build 3515) 1 h 44 min until the suite's last case and 2 h 19 min with the repeats of failed cases at the end;
+`shell_debug` (build 3643) 2 h 09 min and 2 h 22 min. The debug suite is held back by memory, not by the order.
+
 The longest cases start first, so `DONE` grows slowly at the beginning: about 200 after half an hour, 650 to 700 after an
 hour, 1,450 after an hour and a half, 2,100 to 2,500 after two hours. Each failed case runs again at the end, alone, once
 or twice, which adds its own time.
