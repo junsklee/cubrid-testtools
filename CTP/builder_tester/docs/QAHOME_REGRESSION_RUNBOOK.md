@@ -594,7 +594,11 @@ tail -n 3 ~/nohup.out                                                         # 
 ### 3.5 Check the chain without QAHome
 
 This gives a few cases to the Builder as a rerun does. Nothing goes to QAHome. While it runs, each tester named here
-takes at most 4 tests in all, the developers' too, so use short cases. On the controller:
+takes at most 4 tests in all, the developers' too, so use short cases. **Not while a daily run goes on:** the limit
+holds from the moment the check is sent, so the run drains to 4 cases and stands until the check has had its turn
+(seen once: a debug run fell from 20 cases at once to 4 while three repeats waited 16 minutes for a place). For a
+check beside a run set
+`alone_tester_max_tests=0` in the copy of the settings. On the controller:
 
 ```
 export CTP_HOME=~/CTP
@@ -1345,7 +1349,10 @@ Only the reruns change: they now run on the VMs again, also those of builds that
 - **CTP on the controller must not update itself** (`--without-sync`) until the changes of `apply.sh` are in its
   `develop`.
 - **While failed cases run alone, a tester takes at most 4 tests in all.** On func45 the developers feel that. The same
-  holds for reruns.
+  holds for reruns. The limit begins when such a request is sent, not when its first case starts. One consumer never
+  sends a rerun during its own daily run (1.13). A second sender on the same testers (a consumer started with
+  `--rerun-only`, a second queue, a check by hand as in 3.5) drains a run in progress to 4 cases until its own cases
+  are through.
 - **One big request at a time.** A developer's request with 1,000 cases or more and the regression wait for each other.
   With more testers, `max_concurrent_bulk_requests` in the Builder's settings can go to 2.
 - **Processes killed for memory are counted for the whole machine.** Somebody else's container that runs out of memory
