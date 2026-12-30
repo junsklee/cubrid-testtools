@@ -321,6 +321,12 @@ public class RegressionTesterTest {
             refused.refusedWrites = 2;
             check(refused.fault().equals("the RAM device under the case's files refused 2 write(s) while it ran"), "whatever it says, a crash too: " + refused.fault());
             check(refused.toJson().getJSONObject("health").getLong("refusedWrites") == 2 && refused.toJson().getJSONObject("health").getBoolean("scratch"), "the answer has both");
+            RegressionAnswer lost = ran(text);
+            lost.scratch = true;
+            check(!lost.toJson().getJSONObject("health").getBoolean("scratchLost"), "a device that stayed is no fault");
+            lost.scratchLost = true;
+            check("the RAM device under the case's files was gone or made anew when it ended".equals(lost.fault()), "whatever it says, a device that went: " + lost.fault());
+            check(lost.toJson().getJSONObject("health").getBoolean("scratchLost"), "the answer says so");
         }
         check(stalled.fault() == null, "a slow disk is no fault");
         stalled.diskSyncMaxMs = 42_000;

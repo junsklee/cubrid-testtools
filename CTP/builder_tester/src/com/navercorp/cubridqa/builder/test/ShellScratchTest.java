@@ -56,6 +56,18 @@ public class ShellScratchTest {
             Files.write(io, "0 3 0 5\n".getBytes("US-ASCII"));
             check(ShellScratch.refusedWrites(root) == 3 && !ShellScratch.fitsRegression(root, false, 1, 4096, log), "one that refused some is not used again");
 
+            // F238: a filesystem that shut itself down, full, cannot be asked for its device any more; its count is read by the name taken before
+            Path shut = Files.createDirectories(root.resolve("shut"));
+            String name = ShellScratch.deviceName(shut);
+            check(name != null && ("/dev/" + name).equals(Files.getFileStore(root).name()), "the device's name: " + name);
+            check(ShellScratch.refusedWritesOfDevice(name) == 3, "its count by the name");
+            Files.delete(shut);
+            check(ShellScratch.refusedWrites(shut) == -1, "a directory that cannot be read any more says nothing");
+            check(ShellScratch.refusedWritesOfDevice(name) == 3, "its device still says how many writes it refused");
+            check(ShellScratch.deviceName(shut) == null, "and has no device");
+            check(ShellScratch.refusedWritesOfDevice(null) == -1 && ShellScratch.refusedWritesOfDevice("no_such_device") == -1
+                && ShellScratch.refusedWritesOfDevice("") == -1 && ShellScratch.refusedWritesOfDevice("../../etc") == -1, "no name, or one of no device: unknown");
+
             check(ShellScratch.predictedWriteMb(30L * 1024 * 1024, 100_000) == 3000, "30 MiB/s for 100 s is 3,000 MiB");
             check(ShellScratch.predictedWriteMb(0, 100_000) == -1 && ShellScratch.predictedWriteMb(1024, 0) == -1
                 && ShellScratch.predictedWriteMb(-5, -5) == -1, "no write rate or no duration: volume unknown");

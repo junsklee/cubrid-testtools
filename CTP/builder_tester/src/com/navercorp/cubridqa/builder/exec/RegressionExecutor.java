@@ -604,7 +604,9 @@ public final class RegressionExecutor {
         String container = config.getRegressionContainerPrefix() + "_" + safeName + "_" + Long.toString(System.nanoTime(), 36);
         a.container = container;
         Path scratchRoot = Paths.get(config.getShellScratchDir().trim());
-        long refusedBefore = ShellScratch.refusedWrites(scratchRoot);
+        // By the device's name: at the end its filesystem may have shut down, full (F238)
+        String scratchDevice = ShellScratch.deviceName(scratchRoot);
+        long refusedBefore = ShellScratch.refusedWritesOfDevice(scratchDevice);
         boolean scratchOnTester = "tester".equals(opts.optString("scratch", "disk")) && ShellScratch.fitsRegression(scratchRoot,
             opts.optBoolean("alone"), request.getObservedWriteMb(), config.getShellScratchMaxCaseWriteMb(), log);
         Path scratch = scratchOnTester
@@ -788,7 +790,10 @@ public final class RegressionExecutor {
         a.diskSyncMaxMs = health.diskSyncMaxMs();
         a.diskSlowPercent = health.diskSlowPercent();
         a.diskAloneStallMs = opts.optBoolean("alone") ? config.getRegressionDiskAloneStallMs() : 0;
-        a.refusedWrites = scratch == null ? 0 : Math.max(0, ShellScratch.refusedWrites(scratchRoot) - Math.max(0, refusedBefore));
+        long refusedAfter = scratch == null ? 0 : ShellScratch.refusedWritesOfDevice(scratchDevice);
+        a.refusedWrites = scratch == null ? 0 : Math.max(0, refusedAfter - Math.max(0, refusedBefore));
+        // A RAM device that was there at the start and is gone or made anew at the end: the case's files went with it
+        a.scratchLost = scratch != null && refusedBefore >= 0 && (refusedAfter < 0 || refusedAfter < refusedBefore);
         // The host's count includes kills in the container's memory cgroup
         a.oomKills = Math.max(health.hostOomKills(), counters[0]);
         a.pidsLimitHits = counters[1];

@@ -154,6 +154,24 @@ public final class ShellScratch {
     }
 
     /**
+     * The name of the block device {@code dir} is on (for example {@code zram0}), or null. A run takes it before its case starts: a filesystem
+     * that shut itself down when the device was full can no longer be asked which device it is on, the device's counters can still be read (F238).
+     */
+    public static String deviceName(Path dir) {
+        try {
+            String device = Files.getFileStore(dir).name();
+            return device != null && device.startsWith("/dev/") && device.length() > "/dev/".length() ? device.substring("/dev/".length()) : null;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** As {@link #refusedWrites(String)}, of the block device of this name; -1 when it is null, gone or no RAM device. */
+    public static long refusedWritesOfDevice(String device) {
+        return device == null ? -1 : refusedWrites(sysStat(device, "io_stat"));
+    }
+
+    /**
      * Whether a regression case may have its files on {@code shell_scratch_dir}; why not goes to the log. Stricter than for
      * other requests, for no failure may come from the device: a case whose write volume is not known stays on the disk
      * like a large one, a failed case that runs again alone does so on the disk, and a device that ever refused a write
@@ -186,7 +204,16 @@ public final class ShellScratch {
         try {
             String device = Files.getFileStore(dir).name();   // for example /dev/zram0
             if (device == null || !device.startsWith("/dev/")) return null;
-            Path stat = SYS_BLOCK.resolve(device.substring("/dev/".length())).resolve(name);
+            return sysStat(device.substring("/dev/".length()), name);
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String sysStat(String device, String name) {
+        try {
+            if (device.isEmpty() || device.contains("..")) return null;
+            Path stat = SYS_BLOCK.resolve(device).resolve(name);
             if (!Files.isReadable(stat)) return null;
             return new String(Files.readAllBytes(stat), java.nio.charset.StandardCharsets.US_ASCII);
         } catch (IOException | RuntimeException e) {
