@@ -792,8 +792,8 @@ public final class RegressionExecutor {
         a.diskAloneStallMs = opts.optBoolean("alone") ? config.getRegressionDiskAloneStallMs() : 0;
         long refusedAfter = scratch == null ? 0 : ShellScratch.refusedWritesOfDevice(scratchDevice);
         a.refusedWrites = scratch == null ? 0 : Math.max(0, refusedAfter - Math.max(0, refusedBefore));
-        // A RAM device that was there at the start and is gone or made anew at the end: the case's files went with it
-        a.scratchLost = scratch != null && refusedBefore >= 0 && (refusedAfter < 0 || refusedAfter < refusedBefore);
+        // A RAM device that was there at the start and cannot be read at the end: the case's files went with it
+        a.scratchLost = scratch != null && refusedBefore >= 0 && refusedAfter < 0;
         // The host's count includes kills in the container's memory cgroup
         a.oomKills = Math.max(health.hostOomKills(), counters[0]);
         a.pidsLimitHits = counters[1];

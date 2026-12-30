@@ -325,7 +325,7 @@ public class RegressionTesterTest {
             lost.scratch = true;
             check(!lost.toJson().getJSONObject("health").getBoolean("scratchLost"), "a device that stayed is no fault");
             lost.scratchLost = true;
-            check("the RAM device under the case's files was gone or made anew when it ended".equals(lost.fault()), "whatever it says, a device that went: " + lost.fault());
+            check("the RAM device under the case's files was gone when it ended".equals(lost.fault()), "whatever it says, a device that went: " + lost.fault());
             check(lost.toJson().getJSONObject("health").getBoolean("scratchLost"), "the answer says so");
         }
         check(stalled.fault() == null, "a slow disk is no fault");

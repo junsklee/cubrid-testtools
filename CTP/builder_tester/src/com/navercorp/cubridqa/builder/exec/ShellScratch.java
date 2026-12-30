@@ -212,7 +212,7 @@ public final class ShellScratch {
 
     private static String sysStat(String device, String name) {
         try {
-            if (device.isEmpty() || device.contains("..")) return null;
+            if (device.isEmpty() || device.startsWith("/") || device.contains("..")) return null;
             Path stat = SYS_BLOCK.resolve(device).resolve(name);
             if (!Files.isReadable(stat)) return null;
             return new String(Files.readAllBytes(stat), java.nio.charset.StandardCharsets.US_ASCII);

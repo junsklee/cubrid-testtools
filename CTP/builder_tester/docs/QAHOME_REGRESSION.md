@@ -399,7 +399,9 @@ fault** in the answer, and the runner sends the case elsewhere.
   runs again alone, and every case once the device has refused a write. A device at its memory limit does that while its file
   system shows free space, and neither the program nor its `sync` hears of it: on func45's kernel 8,226 writes were lost with
   exit code 0. The kernel counts them (`io_stat`). A case that ran meanwhile is a system fault, a crash too, and runs again on
-  the disk. The device is used again once it was made anew.
+  the disk. The device is used again once it was made anew. The count is read by the device's name taken before the case
+  starts: full, the device's file system may shut itself down before the case ends and then cannot say which device it is on
+  (F238). A device that was there at the start and cannot be read at the end is a system fault as well.
 - **What is left behind.** A tester that starts, once it has its port, removes the containers and work directories
   that an earlier process of the same instance left (instances share Docker, so only its own). Its log names their
   cases: after a crash of the host, what ran then. Whose a directory is stands in a file beside the case's files, written

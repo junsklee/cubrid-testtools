@@ -56,7 +56,7 @@ public final class RegressionAnswer {
     /** The case had its files on the tester's shell_scratch_dir, and how many writes the RAM device under it refused meanwhile. */
     public boolean scratch;
     public long refusedWrites;
-    /** The RAM device under the case's files was there when it started and gone (or made anew) when it ended. */
+    /** The RAM device under the case's files was there when it started and could not be read when it ended. */
     public boolean scratchLost;
     /** The case passed. */
     public boolean passed;
@@ -139,7 +139,7 @@ public final class RegressionAnswer {
             unhealthy = "the RAM device under the case's files refused " + refusedWrites + " write(s) while it ran";
         }
         if (unhealthy == null && scratchLost) {
-            unhealthy = "the RAM device under the case's files was gone or made anew when it ended";
+            unhealthy = "the RAM device under the case's files was gone when it ended";
         }
         if (unhealthy == null) {
             // Full between two samples: a pass counts no more than a failure, for its NOK may not have been written.

@@ -687,7 +687,8 @@ public class RegressionExecutorTest {
 
     /** Which cases have their files on the RAM device, and one that refuses writes while a case runs. */
     private static void filesInRam(Path dir) throws Exception {
-        stage(dir, "say START; echo 'x-1 : OK' > $W/regression/result; [ ! -f refuse ] || echo '0 4 0 0' > $(cat refuse); say END 0; say DONE\n");
+        stage(dir, "say START; echo 'x-1 : OK' > $W/regression/result; [ ! -f refuse ] || echo '0 4 0 0' > $(cat refuse);"
+            + " [ ! -f shut ] || mv $(cat shut) $(cat shut).off; [ ! -f gone ] || rm $(cat gone); say END 0; say DONE\n");
         Path scratch = Files.createDirectories(dir.resolve("scratch"));
         write(dir.resolve("tester.conf"), text(dir.resolve("tester.conf")) + "shell_scratch_dir=" + scratch + "\nshell_scratch_max_case_write_mb=4096\n");
         Path io = Files.createDirectories(dir.resolve("sys").resolve(Files.getFileStore(dir).name().substring("/dev/".length()))).resolve("io_stat");
@@ -707,6 +708,27 @@ public class RegressionExecutorTest {
         JSONObject again = ramAnswer(dir);
         check(again.getString("fault").isEmpty() && !again.getJSONObject("health").getBoolean("scratch"), "it runs again on the disk, and counts");
         check(scratch.toFile().list().length == 0, "nothing is left on the device");
+
+        // F238: full, the device's filesystem shut itself down before the case ended; it cannot be asked for its device any more
+        write(io, "0 0 0 0\n");   // made anew
+        write(dir.resolve("shut"), scratch.toString());
+        fault = ramAnswer(dir).getString("fault");
+        check(fault.equals("the RAM device under the case's files refused 4 write(s) while it ran"), "the count by the device's name: " + fault);
+        Files.delete(dir.resolve("shut"));
+        Path off = scratch.resolveSibling("scratch.off");
+        try (java.util.stream.Stream<Path> w = Files.walk(off)) {
+            w.sorted(java.util.Comparator.reverseOrder()).filter(p -> !p.equals(off)).forEach(p -> p.toFile().delete());
+        }
+        Files.move(off, scratch);
+        // the device itself went away while the case ran
+        write(io, "0 0 0 0\n");
+        write(dir.resolve("gone"), io.toString());
+        fault = ramAnswer(dir).getString("fault");
+        check(fault.equals("the RAM device under the case's files was gone when it ended"), "a device that went: " + fault);
+        Files.delete(dir.resolve("gone"));
+        Files.delete(dir.resolve("refuse"));
+        write(io, "0 0 0 0\n");
+        check(ramAnswer(dir).getString("fault").isEmpty(), "a device that stayed and took every write: no fault");
     }
 
     private static JSONObject ramAnswer(Path dir) throws Exception {
