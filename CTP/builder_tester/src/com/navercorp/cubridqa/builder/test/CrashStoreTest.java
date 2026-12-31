@@ -751,7 +751,7 @@ public class CrashStoreTest {
             check(said.size() == 1 && said.get(0).contains("not all of it is this account's") && s.health().getInt("notDeleted") > 0, "said once: " + said);
             disk.set(25 * GB);
             s.sweep();
-            check(Files.isDirectory(u) && archives().size() == 1, "nor for space, and its bytes do not count: " + archives());
+            check(Files.isDirectory(u) && archives().size() == 1, "nor for space: " + archives());
             now.addAndGet(16 * DAY);
             s.sweep();
             check(archives().isEmpty() && Files.exists(u.resolve("core.1647")), "its archive goes when old, the directory stays whole for the cron line");

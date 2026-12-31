@@ -17,6 +17,7 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
@@ -174,9 +175,10 @@ public final class CrashStore {
     private boolean indexRead;
     private String problem;
     private volatile int notDeleted;
-    /** Under the lock {@code deleting}: when the store first saw an unpacked archive, and those it may not delete. */
+    /** Under the lock {@code deleting}: when the store first saw an unpacked archive, those not ours, those said once. */
     private final Map<String, Long> unpackedSeen = new HashMap<>();
     private final Set<String> unpackedStuck = new HashSet<>();
+    private final Set<String> unpackedSaid = new HashSet<>();
 
     /** @param instance tells the testers of one host apart (its port): each keeps an index of its own archives */
     public CrashStore(Path errorBackup, String instance, int keepDays, long floorBytes, Logger log) {
@@ -633,6 +635,7 @@ public final class CrashStore {
             }
             unpackedSeen.keySet().retainAll(names);
             unpackedStuck.retainAll(names);
+            unpackedSaid.retainAll(names);
             freeSpace(floorBytes);
             lastSeen.values().removeIf(t -> now - t > 10 * RUN_IDLE_MS);
         }
@@ -767,6 +770,7 @@ public final class CrashStore {
                     return ok[0] ? FileVisitResult.CONTINUE : FileVisitResult.TERMINATE;
                 }
                 @Override public FileVisitResult visitFileFailed(Path f, IOException e) {
+                    if (e instanceof NoSuchFileException) return FileVisitResult.CONTINUE;   // gone meanwhile
                     ok[0] = false;
                     return FileVisitResult.TERMINATE;
                 }
@@ -778,24 +782,32 @@ public final class CrashStore {
     }
 
     private static boolean ours(Path p, String me) throws IOException {
-        return me != null && me.equals(Files.getOwner(p, LinkOption.NOFOLLOW_LINKS).getName());
+        try {
+            return me != null && me.equals(Files.getOwner(p, LinkOption.NOFOLLOW_LINKS).getName());
+        } catch (NoSuchFileException e) {
+            return true;   // gone meanwhile
+        }
     }
 
     private void forgetUnpacked(String name) {
         unpackedSeen.remove(name);
         unpackedStuck.remove(name);
+        unpackedSaid.remove(name);
     }
 
     /** The directory only, and only all of it; whether its archive stays is the caller's. */
     private boolean deleteUnpacked(String name, Path u, String why) {
-        String no = !mine(u) ? "not all of it is this account's; the root setup's cron line deletes it" : null;
-        if (no == null) {
-            SafeIo.deleteDirectory(u.toFile());
+        String no = null;
+        if (!mine(u)) {
+            no = "not all of it is this account's; the root setup's cron line deletes it";
+            unpackedStuck.add(name);   // not looked through again
+        } else {
+            SafeIo.deleteDirectory(u.toFile());   // what fails here is tried again at the next sweep
             if (Files.exists(u, LinkOption.NOFOLLOW_LINKS)) no = "it could not be deleted";
         }
         if (no != null) {
             notDeleted++;
-            if (unpackedStuck.add(name)) {   // once, not at every sweep
+            if (unpackedSaid.add(name)) {   // once, not at every sweep
                 log.warning("The unpacked crash archive " + u + " stays (" + why + "): " + no);
             }
             return false;
