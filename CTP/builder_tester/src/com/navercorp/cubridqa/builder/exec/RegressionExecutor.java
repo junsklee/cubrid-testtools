@@ -169,7 +169,7 @@ public final class RegressionExecutor {
         this.instance = instanceId(config);
         this.address = Address.of(config);
         this.crashes = new CrashStore(Paths.get(config.getRegressionErrorBackupDir()), String.valueOf(config.getTesterPort()),
-            config.getRegressionCrashKeepDays(), config.getRegressionCrashDiskFreeMinGb() * 1024 * MB,
+            config.getRegressionCrashKeepDays(), config.getRegressionCrashUnpackedKeepHours(), config.getRegressionCrashDiskFreeMinGb() * 1024 * MB,
             Logger.getLogger(CrashStore.class.getName()));
         this.sharedCtp = ctpProvisioner == null || !config.isShellCtpFromRepo() ? null
             : new SharedCtp(ctpProvisioner, Paths.get(config.getWorkDir()), config.getTesterPort(), process);

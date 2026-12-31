@@ -1300,6 +1300,15 @@ public class BuilderConfig {
     }
 
     /**
+     * regression_crash_unpacked_keep_hours: QAHome's "Analyze Failure" unpacks a crash archive beside it (about seven
+     * times its size); the unpacked directory goes this many hours after its last use, the archive stays and can be
+     * analysed again (72 by default: from a Friday's analysis to a Monday's report).
+     */
+    public int getRegressionCrashUnpackedKeepHours() {
+        return intProperty("regression_crash_unpacked_keep_hours", 72, 1, 3650 * 24);
+    }
+
+    /**
      * regression_crash_disk_free_min_gb: below this free space the oldest crash archives go first, and a new
      * crash keeps only its stacks (20 by default).
      */

@@ -11,6 +11,7 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -69,6 +70,9 @@ public class CrashStoreTest {
             new CrashStoreTest(root).lostArchives();
             new CrashStoreTest(root).unusable();
             new CrashStoreTest(root).twoTesters();
+            new CrashStoreTest(root).unpacked();
+            new CrashStoreTest(root).unpackedForSpace();
+            new CrashStoreTest(root).unpackedNotOurs();
         } finally {
             SafeIo.deleteDirectory(root.toFile());
         }
@@ -612,6 +616,148 @@ public class CrashStoreTest {
         check(archives().equals(Arrays.asList(y.claim.name + ".tar.gz")), "each cleans up its own: " + archives());
         b.sweep();
         check(archives().isEmpty(), "both have");
+    }
+
+    // ------------------------------------------------------------------ unpacked by QAHome's analysis (F240)
+
+    /** Free bytes where each archive is 1 GB and each unpacked one 7 GB, as a debug build's 424 MB gave 3.1 GB. */
+    private CrashStore unpackedStore(Logger log) {
+        return new CrashStore(dir, "8090", 15, 72, 20 * GB, p -> disk.get() - archives().size() * GB - unpackedDirs().size() * 7 * GB, now::get, log);
+    }
+
+    private List<String> unpackedDirs() {
+        List<String> out = new ArrayList<>();
+        try (DirectoryStream<Path> s = Files.newDirectoryStream(dir, "AUTO_*")) {
+            for (Path p : s) if (Files.isDirectory(p)) out.add(p.getFileName().toString());
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+        return out;
+    }
+
+    /** What analyze_failure.sh leaves: the archive's files with their old times, and its JSON written at the analysis. */
+    private Path unpack(String name, long unpackedAt, long analysedAt) throws IOException {
+        Path u = Files.createDirectories(dir.resolve(name));
+        Path db = Files.createDirectories(u.resolve("CUBRID/databases"));
+        try (RandomAccessFile f = new RandomAccessFile(u.resolve("core.1647").toFile(), "rw")) {
+            f.setLength(7 * GB);
+        }
+        Files.write(db.resolve("db_lgat"), "x".getBytes(StandardCharsets.UTF_8));
+        for (Path p : new Path[] {db.resolve("db_lgat"), db, u.resolve("CUBRID"), u.resolve("core.1647")}) {
+            Files.setLastModifiedTime(p, FileTime.fromMillis(unpackedAt));
+        }
+        if (analysedAt > 0) analysed(u, analysedAt);
+        else Files.setLastModifiedTime(u, FileTime.fromMillis(unpackedAt));
+        return u;
+    }
+
+    private static void analysed(Path u, long at) throws IOException {
+        Path json = u.resolve(u.getFileName() + "_CORE1647_CREATE.json");
+        Files.write(json, "{}".getBytes(StandardCharsets.UTF_8));
+        Files.setLastModifiedTime(json, FileTime.fromMillis(at));
+        Files.setLastModifiedTime(u, FileTime.fromMillis(at));
+    }
+
+    /** It goes 72 hours after its last use; the archive stays; nothing the index does not name. */
+    private void unpacked() throws Exception {
+        CrashStore s = unpackedStore(LOG);
+        Case a = done(s, crash(s, "r1", "/opt/cubrid/core.1", "f()"));
+        Path u = unpack(a.claim.name, now.get() - DAY, now.get());
+        Path foreign = unpack("AUTO_11.5.0.2856-1b26459_20240101_000000", now.get() - 30 * DAY, now.get() - 30 * DAY);
+        s.sweep();
+        check(Files.isDirectory(u), "an archive just analysed stays unpacked");
+        now.addAndGet(71 * HOUR);
+        s.sweep();
+        check(Files.isDirectory(u), "for 71 hours");
+        analysed(u, now.get());
+        now.addAndGet(71 * HOUR);
+        s.sweep();
+        check(Files.isDirectory(u), "analysed again: 72 hours from its last use, not from the first");
+        now.addAndGet(HOUR + 1);
+        s.sweep();
+        check(!Files.exists(u) && archives().contains(a.claim.name + ".tar.gz") && s.names().contains(a.claim.name),
+            "then it goes and its archive stays: " + archives() + " " + unpackedDirs());
+        check(Files.isDirectory(foreign), "never one whose archive the index does not name");
+        Path again = unpack(a.claim.name, now.get() - 10 * DAY, 0);
+        s.sweep();
+        now.addAndGet(71 * HOUR);
+        s.sweep();
+        check(Files.isDirectory(again), "unpacked with old times and not analysed: 72 hours from when the store saw it");
+        now.addAndGet(HOUR + 1);
+        s.sweep();
+        check(!Files.exists(again), "then it goes");
+        now.addAndGet(16 * DAY);
+        Path last = unpack(a.claim.name, now.get(), now.get());
+        s.sweep();
+        check(archives().isEmpty() && !Files.exists(last) && Files.isDirectory(foreign), "an old archive goes with its unpacked directory however new");
+    }
+
+    /** A short disk loses what was unpacked first, but not what a person may read now, nor an archive whose unpacked one that is. */
+    private void unpackedForSpace() throws Exception {
+        CrashStore s = unpackedStore(LOG);
+        Case a = done(s, crash(s, "going", "/opt/cubrid/core.1", "f()"));
+        now.addAndGet(HOUR);
+        Case b = done(s, crash(s, "going", "/opt/cubrid/core.1", "g()"));
+        Path ua = unpack(a.claim.name, now.get() - 2 * DAY, now.get() - 2 * HOUR);
+        Path ub = unpack(b.claim.name, now.get() - 2 * DAY, now.get() - 2 * HOUR);
+        disk.set(30 * GB);   // 14 free, 21 without one unpacked
+        s.sweep();
+        check(Files.isDirectory(ua) && Files.isDirectory(ub) && archives().size() == 2,
+            "one found just now stays within the hour although its times are old (tar gives them, the analysis writes at its end): " + unpackedDirs());
+        now.addAndGet(HOUR / 2);
+        analysed(ub, now.get());
+        now.addAndGet(HOUR / 2 + 1);
+        s.sweep();
+        check(!Files.exists(ua) && Files.isDirectory(ub) && archives().size() == 2,
+            "then the one not used for an hour goes, before any archive, even of a running run; not the one read half an hour ago: " + archives() + " " + unpackedDirs());
+        disk.set(26 * GB);   // 17 free
+        s.sweep();
+        check(Files.isDirectory(ub) && archives().size() == 2, "nor a running run's archive: " + archives());
+        now.addAndGet(4 * HOUR);
+        analysed(ub, now.get());
+        disk.set(27 * GB);   // 18 free: both archives would be enough, the one without b's is not
+        s.sweep();
+        check(Files.isDirectory(ub) && archives().size() == 2, "an archive whose unpacked one was used within the hour stays too (a report may follow): " + archives());
+        now.addAndGet(HOUR + 1);
+        s.sweep();
+        check(!Files.exists(ub) && archives().size() == 2, "an hour later the unpacked one goes first, and that is enough: " + archives());
+    }
+
+    /** Unpacked by QAHome's account: the store takes all of it or nothing, and says so once. */
+    private void unpackedNotOurs() throws Exception {
+        List<String> said = new ArrayList<>();
+        Logger log = Logger.getAnonymousLogger();
+        log.setUseParentHandlers(false);
+        log.addHandler(new Handler() {
+            @Override public void publish(LogRecord r) { if (r.getLevel() == Level.WARNING) said.add(r.getMessage()); }
+            @Override public void flush() { }
+            @Override public void close() { }
+        });
+        CrashStore s = unpackedStore(log);
+        Case a = done(s, crash(s, "r", "/opt/cubrid/core.1", "f()"));
+        Path u = unpack(a.claim.name, now.get() - DAY, now.get());
+        Path db = u.resolve("CUBRID/databases");
+        db.toFile().setWritable(false);
+        try {
+            if (Files.isWritable(db)) {
+                System.out.println("CrashStoreTest: unpackedNotOurs skipped (this account writes to read-only directories)");
+                return;
+            }
+            s.sweep();
+            now.addAndGet(73 * HOUR);
+            for (int i = 0; i < 3; i++) s.sweep();
+            check(Files.exists(u.resolve(a.claim.name + "_CORE1647_CREATE.json")) && Files.exists(u.resolve("core.1647")) && Files.exists(db.resolve("db_lgat")),
+                "a directory this account may not delete all of stays whole");
+            check(said.size() == 1 && said.get(0).contains("not all of it is this account's") && s.health().getInt("notDeleted") > 0, "said once: " + said);
+            disk.set(25 * GB);
+            s.sweep();
+            check(Files.isDirectory(u) && archives().size() == 1, "nor for space, and its bytes do not count: " + archives());
+            now.addAndGet(16 * DAY);
+            s.sweep();
+            check(archives().isEmpty() && Files.exists(u.resolve("core.1647")), "its archive goes when old, the directory stays whole for the cron line");
+        } finally {
+            db.toFile().setWritable(true);
+        }
     }
 
     private static void check(boolean ok, String what) {

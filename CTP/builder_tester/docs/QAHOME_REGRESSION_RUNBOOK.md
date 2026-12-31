@@ -405,7 +405,8 @@ bash $S check --account shell --tester-user jun2          # once more: does ever
   machine. A developer's shell test that crashes a server then leaves a core and fails, as on the VMs. The service
   `abrt-ccpp`, which would change that back, is switched off.
 - The account `shell` for QAHome's logins, with CTP, and `/home/shell/ERROR_BACKUP`, which `jun2` can write to.
-- A nightly job that deletes what the analysis unpacked, after 15 days.
+- A nightly job that deletes what the analysis unpacked, 3 days after the analysis last unpacked or wrote in it (15 days before F240; `check` names the old line,
+  `apply` replaces it). The archive stays, so a later "Analyze Failure" unpacks it again.
 - A nightly job that starts builder-tester's own logs anew when they are larger than 500 MB, and keeps two old ones.
 
 Good: every line of the last `check` starts with `ok` or `note`, and it ends with `Nothing is missing.` It cannot repair
@@ -933,7 +934,7 @@ Tester, `bin/tester_output.log`:
 | `Crash archive ... deleted: older than 15 days`, `... deleted: free disk space is N MB` | Old archives go. The second one: the disk is getting full (6.9) |
 | `Free disk space is N MB, M MB are wanted; the K crash archives of finished runs have only L MB and stay` | Deleting all archives would not be enough, so none is deleted. Free something else (6.9) |
 | `Crash archive ...: the archive could not be moved to ...`, `Crash archives: the index could not be written: ...` | The tester cannot write to `ERROR_BACKUP`: disk space or rights (3.2, step 5) |
-| `Crash archive ... could not be deleted`, `The unpacked crash archive ... could not be deleted` | Files of another account. The nightly job of `shell` deletes them |
+| `Crash archive ... could not be deleted`, `The unpacked crash archive ... stays` | Files of another account (the tester takes an unpacked directory whole or not at all). The nightly job of `shell` deletes them |
 
 Builder, `bin/builder_output.log` and the request's own log:
 

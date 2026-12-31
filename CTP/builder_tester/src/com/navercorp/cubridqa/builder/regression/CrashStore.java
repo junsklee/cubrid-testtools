@@ -5,7 +5,6 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -14,13 +13,18 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.FileVisitResult;
+import java.nio.file.LinkOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -40,6 +44,9 @@ import java.util.regex.Pattern;
  * run, the first crashes with a SUMMARY are kept as CTP keeps them; repeats keep their stacks, and the link QAHome
  * shows for them opens the first archive ({@link #finish}). Archives go after {@code keepDays}, the oldest sooner when that
  * brings the free disk space back above its floor, but none of a run that is still going ({@link #sweep}).
+ * QAHome's "Analyze Failure" unpacks an archive beside it (about seven times its size); that directory goes after
+ * {@code unpackedKeepHours} without use, and before any archive when the disk is short: the archive can give it again.
+ * Only one this account unpacked itself is deleted, and only whole.
  *
  * <p>Only archives named in the store's own index are ever deleted: whatever else is in the directory is not
  * the store's. Everything the store needs after a restart is in {@code .regression} in that directory. Nothing
@@ -50,6 +57,10 @@ public final class CrashStore {
     public static final String DIR_NAME = "ERROR_BACKUP";
     /** A run is taken for finished when none of its cases ran here for this long. */
     static final long RUN_IDLE_MS = 3 * 60 * 60_000L;
+    /** An unpacked archive touched within this time may be read by a person now: it does not go for space. */
+    static final long UNPACKED_BUSY_MS = 60 * 60_000L;
+    /** regression_crash_unpacked_keep_hours by default: from a Friday's analysis to a Monday's report. */
+    public static final int DEFAULT_UNPACKED_KEEP_HOURS = 72;
     /** The key of a crash without a core: it has no SUMMARY, its first FATAL ERROR line stands in. */
     private static final String FATAL = "FATAL ERROR";
 
@@ -143,6 +154,7 @@ public final class CrashStore {
     private final Path own;
     private final Path index;
     private final int keepDays;
+    private final long unpackedKeepMs;
     private final long floorBytes;
     private final Space space;
     private final LongSupplier clock;
@@ -162,17 +174,31 @@ public final class CrashStore {
     private boolean indexRead;
     private String problem;
     private volatile int notDeleted;
+    /** Under the lock {@code deleting}: when the store first saw an unpacked archive, and those it may not delete. */
+    private final Map<String, Long> unpackedSeen = new HashMap<>();
+    private final Set<String> unpackedStuck = new HashSet<>();
 
     /** @param instance tells the testers of one host apart (its port): each keeps an index of its own archives */
     public CrashStore(Path errorBackup, String instance, int keepDays, long floorBytes, Logger log) {
-        this(errorBackup, instance, keepDays, floorBytes, CrashStore::usable, System::currentTimeMillis, log);
+        this(errorBackup, instance, keepDays, DEFAULT_UNPACKED_KEEP_HOURS, floorBytes, log);
+    }
+
+    /** @param unpackedKeepHours an archive unpacked by QAHome's analysis stays unpacked this long after its last use */
+    public CrashStore(Path errorBackup, String instance, int keepDays, int unpackedKeepHours, long floorBytes, Logger log) {
+        this(errorBackup, instance, keepDays, unpackedKeepHours, floorBytes, CrashStore::usable, System::currentTimeMillis, log);
     }
 
     public CrashStore(Path errorBackup, String instance, int keepDays, long floorBytes, Space space, LongSupplier clock, Logger log) {
+        this(errorBackup, instance, keepDays, DEFAULT_UNPACKED_KEEP_HOURS, floorBytes, space, clock, log);
+    }
+
+    public CrashStore(Path errorBackup, String instance, int keepDays, int unpackedKeepHours, long floorBytes, Space space,
+                      LongSupplier clock, Logger log) {
         this.dir = errorBackup.toAbsolutePath().normalize();
         this.own = dir.resolve(".regression");
         this.index = own.resolve("index-" + instance.replaceAll("[^A-Za-z0-9_-]", "_") + ".jsonl");
         this.keepDays = keepDays;
+        this.unpackedKeepMs = unpackedKeepHours * 60 * 60_000L;
         this.floorBytes = floorBytes;
         this.space = space;
         this.clock = clock;
@@ -591,6 +617,22 @@ public final class CrashStore {
                 log.fine("Crash archives: old names: " + e);
             }
             if (changed) writeIndex();
+            Set<String> names = new HashSet<>();
+            for (Kept k : kept()) {
+                names.add(k.name);
+                Path u = unpacked(k.name);
+                if (u == null) {
+                    forgetUnpacked(k.name);
+                } else if (now - lastUse(k.name, u, now) < unpackedKeepMs) {
+                    continue;
+                } else if (unpackedStuck.contains(k.name)) {
+                    notDeleted++;   // still there for /health, but not looked through again every few minutes
+                } else {
+                    deleteUnpacked(k.name, u, "not used for " + unpackedKeepMs / (60 * 60_000L) + " hours; its archive stays");
+                }
+            }
+            unpackedSeen.keySet().retainAll(names);
+            unpackedStuck.retainAll(names);
             freeSpace(floorBytes);
             lastSeen.values().removeIf(t -> now - t > 10 * RUN_IDLE_MS);
         }
@@ -609,11 +651,31 @@ public final class CrashStore {
                 saidTooLittle = false;
                 return;
             }
+            // First what QAHome's analysis unpacked, least lately used first: its archive can give it again. Not one
+            // found within the hour: tar gives it old times, and the analysis writes in it only at its end.
+            List<Object[]> folders = new ArrayList<>();
+            for (Kept k : kept()) {
+                Path u = unpacked(k.name);
+                long used = u == null ? Long.MAX_VALUE : lastUse(k.name, u, now);
+                if (now - used >= UNPACKED_BUSY_MS && !unpackedStuck.contains(k.name)) folders.add(new Object[] {k.name, u, used});
+            }
+            folders.sort((a, b) -> Long.compare((Long) a[2], (Long) b[2]));
+            for (Object[] f : folders) {
+                if (!deleteUnpacked((String) f[0], (Path) f[1], "free disk space is " + mb(free) + " MB; its archive stays")) continue;
+                free = space.free(dir);
+                if (free < 0 || free >= wanted) {
+                    saidTooLittle = false;
+                    return;
+                }
+            }
             List<Kept> over = new ArrayList<>();
             long bytes = 0;
             for (Kept k : kept()) {
                 // after a start nobody knows which runs are going
                 if (going(k.run, Math.max(k.at, started), now)) continue;
+                // nor one whose unpacked archive was used within the hour: "Submit To Jira" may follow
+                Path u = unpacked(k.name);
+                if (u != null && now - lastUse(k.name, u, now) < UNPACKED_BUSY_MS) continue;
                 over.add(k);
                 bytes += k.bytes;
             }
@@ -651,18 +713,95 @@ public final class CrashStore {
             log.warning("Crash archive " + k.name + " could not be deleted: " + e);
             return false;
         }
-        File unpacked = dir.resolve(k.name).toFile();
-        if (unpacked.isDirectory()) {
-            SafeIo.deleteDirectory(unpacked);
-            if (unpacked.exists()) {
-                notDeleted++;   // unpacked by an account whose files are not ours to delete (runbook)
-                log.warning("The unpacked crash archive " + unpacked + " could not be deleted");
-            }
-        }
+        Path u = unpacked(k.name);
+        if (u != null) deleteUnpacked(k.name, u, why);
         synchronized (this) {
             archives.remove(k.name);
         }
         log.info("Crash archive " + k.name + " deleted: " + why);
+        return true;
+    }
+
+    /** The directory QAHome's analysis unpacked an archive of the index to, or null. */
+    private Path unpacked(String name) {
+        Path u = dir.resolve(name);
+        return Files.isDirectory(u, LinkOption.NOFOLLOW_LINKS) ? u : null;
+    }
+
+    /** The last time the analysis wrote in it: its own time and that of its entries (tar gives the unpacked ones their old times). */
+    private static long touched(Path u) {
+        long t = 0;
+        try {
+            t = Files.getLastModifiedTime(u, LinkOption.NOFOLLOW_LINKS).toMillis();
+            try (DirectoryStream<Path> s = Files.newDirectoryStream(u)) {
+                for (Path p : s) t = Math.max(t, Files.getLastModifiedTime(p, LinkOption.NOFOLLOW_LINKS).toMillis());
+            }
+        } catch (IOException | SecurityException e) {
+            // what could be read
+        }
+        return t;
+    }
+
+    /** Its last use as far as the store knows: not before it saw it first, for an unpacked archive keeps its old time. */
+    private long lastUse(String name, Path u, long now) {
+        return Math.max(unpackedSeen.computeIfAbsent(name, x -> now), touched(u));
+    }
+
+    /**
+     * Whether all of it is this account's and can go: every entry its own, every directory open to it. The analysis
+     * runs as QAHome's account; where that is not the tester's user, the files are not ours, and a directory deleted
+     * in part would be worse than one left whole: analyze_failure.sh takes an existing one for unpacked and then misses
+     * its core. The root setup's cron line deletes those (qahome/bin/tester_root_setup.sh).
+     */
+    private static boolean mine(Path u) {
+        boolean[] ok = {true};
+        String me = System.getProperty("user.name");
+        try {
+            Files.walkFileTree(u, new SimpleFileVisitor<Path>() {
+                @Override public FileVisitResult preVisitDirectory(Path d, BasicFileAttributes a) throws IOException {
+                    ok[0] = ours(d, me) && Files.isWritable(d) && Files.isExecutable(d) && Files.isReadable(d);
+                    return ok[0] ? FileVisitResult.CONTINUE : FileVisitResult.TERMINATE;
+                }
+                @Override public FileVisitResult visitFile(Path f, BasicFileAttributes a) throws IOException {
+                    ok[0] = ours(f, me);
+                    return ok[0] ? FileVisitResult.CONTINUE : FileVisitResult.TERMINATE;
+                }
+                @Override public FileVisitResult visitFileFailed(Path f, IOException e) {
+                    ok[0] = false;
+                    return FileVisitResult.TERMINATE;
+                }
+            });
+        } catch (IOException | SecurityException | UnsupportedOperationException e) {
+            return false;
+        }
+        return ok[0];
+    }
+
+    private static boolean ours(Path p, String me) throws IOException {
+        return me != null && me.equals(Files.getOwner(p, LinkOption.NOFOLLOW_LINKS).getName());
+    }
+
+    private void forgetUnpacked(String name) {
+        unpackedSeen.remove(name);
+        unpackedStuck.remove(name);
+    }
+
+    /** The directory only, and only all of it; whether its archive stays is the caller's. */
+    private boolean deleteUnpacked(String name, Path u, String why) {
+        String no = !mine(u) ? "not all of it is this account's; the root setup's cron line deletes it" : null;
+        if (no == null) {
+            SafeIo.deleteDirectory(u.toFile());
+            if (Files.exists(u, LinkOption.NOFOLLOW_LINKS)) no = "it could not be deleted";
+        }
+        if (no != null) {
+            notDeleted++;
+            if (unpackedStuck.add(name)) {   // once, not at every sweep
+                log.warning("The unpacked crash archive " + u + " stays (" + why + "): " + no);
+            }
+            return false;
+        }
+        forgetUnpacked(name);
+        log.info("The unpacked crash archive " + u + " deleted: " + why);
         return true;
     }
 
@@ -686,7 +825,7 @@ public final class CrashStore {
         long free = space.free(dir);
         return new JSONObject().put("dir", dir.toString()).put("ok", p == null).put("problem", p == null ? "" : p)
             .put("archives", archives.size()).put("mb", mb(bytes)).put("freeMb", free < 0 ? -1 : mb(free))
-            .put("floorMb", mb(floorBytes)).put("notDeleted", notDeleted);
+            .put("floorMb", mb(floorBytes)).put("notDeleted", notDeleted).put("unpackedKeepHours", unpackedKeepMs / (60 * 60_000L));
     }
 
     /** Names of the archives in the index, oldest first (for tests and the report). */

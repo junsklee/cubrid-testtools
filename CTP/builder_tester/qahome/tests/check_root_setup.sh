@@ -84,7 +84,19 @@ su shell -c 'mkdir -m 755 ~shell/ERROR_BACKUP/.regression && touch -d "20 days a
 su shell -c "$(sed -n 's/^15 5 \* \* \* shell //p' /etc/cron.d/qahome-regression)"
 su jun2 -c "$(sed -n 's/^25 5 \* \* \* jun2 //p' /etc/cron.d/qahome-regression-logs)"
 is "the nightly job for the logs" "$(cat $bt/log/seen)" "jun2 $bt -s log/logrotate.state qahome/conf/logrotate.conf"
-is "the nightly clean-up takes old unpacked archives only" "$(ls -A /home/shell/ERROR_BACKUP | LC_ALL=C sort | tr '\n' ' ')" ".regression AUTO_new "
+is "the nightly clean-up: an old time is not enough (tar gives it to what it unpacks now)" "$(ls -A /home/shell/ERROR_BACKUP | LC_ALL=C sort | tr '\n' ' ')" ".regression AUTO_new AUTO_old "
+# its 3 days of change time cannot be set back in a test: the same line with 1 minute instead, after more than 2
+sleep 125; su shell -c 'mkdir /home/shell/ERROR_BACKUP/AUTO_fresh'
+line=$(sed -n 's/^15 5 \* \* \* shell //p' /etc/cron.d/qahome-regression)
+is "the age is 3 days of change time" "$(grep -c -- ' -cmin +4320 ' <<< "$line")" 1
+su shell -c "${line/-cmin +4320/-cmin +1}"
+is "the nightly clean-up takes what was unpacked or written in before that only" "$(ls -A /home/shell/ERROR_BACKUP | LC_ALL=C sort | tr '\n' ' ')" ".regression AUTO_fresh "
+# a host set up before F240 has the 15-day line: check names it, apply replaces it, undo still gives back the first content
+sed -i 's/-cmin +4320/-mtime +15/' /etc/cron.d/qahome-regression
+out=$($s check --tester-user jun2 --dir $bt 2>&1)
+want "check: the 15-day line" "MISSING  /etc/cron.d/qahome-regression deletes what the analysis unpacked only after 15 days"
+out=$($s apply --tester-user jun2 --dir $bt < /dev/null 2>&1)
+is "apply: the 3-day line" "$(grep -c -- '-user shell -cmin +4320 -exec' /etc/cron.d/qahome-regression)" 1
 
 out=$($s apply --new-tester --builder 10.1.2.3 --port 8091 < /dev/null 2>&1)
 want "a new tester: huge pages" "done     huge pages: madvise \(was always\)"

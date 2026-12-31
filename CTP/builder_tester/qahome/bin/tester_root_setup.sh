@@ -172,11 +172,16 @@ for c in dos2unix git java; do
     elif dnf install -y -q dos2unix; then did "dos2unix installed"; stays "dos2unix (dnf remove dos2unix)"
     else fail "dos2unix cannot be installed"; fi
 done
-if [ -f "$cron_file" ] && grep -q " $account " "$cron_file"; then ok "$cron_file deletes what the analysis unpacked, after 15 days"
+# 3 days after the analysis last unpacked or wrote in it (regression_crash_unpacked_keep_hours=72 of the tester; F240): a
+# debug build's archive of 424 MB unpacks to 3.1 GB, and the archive stays for another analysis. The change time, for tar
+# gives what it unpacks the archive's old modification times, and an analysis of a FATAL ERROR writes nothing in it.
+unpacked_age=-cmin\ +4320
+if [ -f "$cron_file" ] && grep -q " $account .*$unpacked_age " "$cron_file"; then ok "$cron_file deletes what the analysis unpacked, 3 days after its last use"
+elif [ "$mode" = check ] && [ -f "$cron_file" ] && grep -q " $account " "$cron_file"; then miss "$cron_file deletes what the analysis unpacked only after 15 days (apply makes it 3)"
 elif [ "$mode" = check ]; then miss "$cron_file: what the analysis unpacks belongs to $account, and nobody else deletes it"
 else
     keep "$cron_file"
-    printf '# QAHome shell regression: directories the crash analysis unpacked. The tester deletes the archives itself.\n15 5 * * * %s find %s -mindepth 1 -maxdepth 1 -type d -name "AUTO_*" -user %s -mtime +15 -exec rm -rf {} +\n' "$account" "$backup" "$account" > "$cron_file" \
+    printf '# QAHome shell regression: directories the crash analysis unpacked. The tester deletes the archives itself.\n15 5 * * * %s find %s -mindepth 1 -maxdepth 1 -type d -name "AUTO_*" -user %s %s -exec rm -rf {} +\n' "$account" "$backup" "$account" "$unpacked_age" > "$cron_file" \
         && did "$cron_file" || fail "$cron_file"
 fi
 if [ "$(id -u)" = 0 ] && command -v sshd > /dev/null; then

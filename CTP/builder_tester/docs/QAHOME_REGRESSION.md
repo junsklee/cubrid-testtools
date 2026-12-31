@@ -636,6 +636,18 @@ after its start a tester takes none for space, because it does not know which ru
 only its stacks. A tester deletes only what its own index names (`ERROR_BACKUP/.regression/`), together with the
 directory that QAHome's analysis unpacked next to it.
 
+**Unpacked archives** (F240): "Analyze Failure" unpacks an archive next to it, about seven times its size (3.1 GB for a
+debug build's 424 MB), and its JSON there is what "Submit To Jira" sends and what the issue names as "All Info". The
+directory goes `regression_crash_unpacked_keep_hours` (72: a Friday's analysis, a Monday's report) after its last use,
+the archive stays; its last use is the newest time of the directory and its entries, but not before the tester first saw
+it (tar gives the unpacked files their old times). When free disk is below the floor, unpacked directories not used for an
+hour (and not found within the hour) go first, least lately used first, before any archive and also of a running run; an
+archive whose directory was used within the hour stays (a report may follow). A tester deletes such a directory only
+whole and only when every entry is its own user's: where the analysis runs as another account (func45: `shell`) the
+files are not the tester's, and a directory deleted in part would be worse than one left, since `analyze_failure.sh`
+takes an existing one for unpacked and then misses its core. Those go by the root setup's nightly line, after the same
+3 days of change time.
+
 ## 9. The case set
 
 The plan uses CTP's rules (`Dispatch`), at the testcase commit of the run:
@@ -782,7 +794,8 @@ work on func45 (`docs/perf/PLAN.md`):
   developers' shell runs on it then find cores too. `abrt-ccpp` is switched off before that, because it sets the
   pattern when it starts and when it stops.
 - The account QAHome logs in to, with CTP, `JAVA_HOME`, `dos2unix`, and an `ERROR_BACKUP` the tester's user can
-  write to. A nightly cleanup of the directories (`AUTO_*`) that the analysis unpacked: they belong to that account.
+  write to. A nightly cleanup of the directories (`AUTO_*`) that the analysis unpacked, 3 days after it last unpacked or
+  wrote in them (`-cmin +4320`: tar gives what it unpacks old modification times): they belong to that account.
 - A nightly `logrotate` for builder-tester's own logs (`qahome/conf/logrotate.conf`), which nothing else cuts.
 - The tester's user in the group `docker`.
 - A memory group (`/sys/fs/cgroup/memory/qahome_regression`, also at boot) whose memory Linux does not put into the swap
